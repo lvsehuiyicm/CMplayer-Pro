@@ -263,6 +263,53 @@ abstract final class Pref {
   static void setReaderFontFolder(String v) =>
       _setting.put(SettingBoxKey.readerFontFolder, v);
 
+  // ===== 搜索记录（Pro 0.0.30，xu：搜书没有搜索记录）=====
+  // JSON 数组落盘，最近在前，去重，上限 20 条。
+  static List<String> _searchHistory(String key) {
+    final raw = _setting.get(key, defaultValue: '');
+    if (raw is! String || raw.isEmpty) return const [];
+    final list = JsonUtils.parseList(raw);
+    if (list == null) return const [];
+    return [for (final e in list) if (e is String && e.isNotEmpty) e];
+  }
+
+  static List<String> _addSearchHistory(String key, String kw) {
+    final word = kw.trim();
+    if (word.isEmpty) return _searchHistory(key);
+    final list = [word, ..._searchHistory(key).where((e) => e != word)];
+    final capped = list.take(20).toList();
+    _setting.put(key, JsonUtils.encode(capped));
+    return capped;
+  }
+
+  static List<String> get bookSearchHistory =>
+      _searchHistory(SettingBoxKey.bookSearchHistory);
+
+  static List<String> addBookSearchHistory(String kw) =>
+      _addSearchHistory(SettingBoxKey.bookSearchHistory, kw);
+
+  static void clearBookSearchHistory() =>
+      _setting.put(SettingBoxKey.bookSearchHistory, '');
+
+  static void removeBookSearchHistory(String kw) => _setting.put(
+      SettingBoxKey.bookSearchHistory,
+      JsonUtils.encode(
+          bookSearchHistory.where((e) => e != kw).toList()));
+
+  static List<String> get musicSearchHistory =>
+      _searchHistory(SettingBoxKey.musicSearchHistory);
+
+  static List<String> addMusicSearchHistory(String kw) =>
+      _addSearchHistory(SettingBoxKey.musicSearchHistory, kw);
+
+  static void clearMusicSearchHistory() =>
+      _setting.put(SettingBoxKey.musicSearchHistory, '');
+
+  static void removeMusicSearchHistory(String kw) => _setting.put(
+      SettingBoxKey.musicSearchHistory,
+      JsonUtils.encode(
+          musicSearchHistory.where((e) => e != kw).toList()));
+
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static int get episodeColumns =>
       _setting.get(SettingBoxKey.episodeColumns, defaultValue: 4);

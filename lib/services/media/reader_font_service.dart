@@ -8,8 +8,10 @@ import 'package:ds_player/utils/storage_pref.dart';
 import 'package:get/get.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// 可下载阅读字体条目（注册表）：全部为 OFL/Apache 开源，GitHub 直链
-/// （github.com / githubusercontent.com 直链），运行时下载不进 APK（体积纪律）。
+/// 可下载阅读字体条目（注册表）：全部为 OFL/Apache 开源，运行时下载
+/// 不进 APK（体积纪律）。下载线路（Pro 0.0.30，xu：直接下载、国内
+/// 网络不用 VPN、不要自己去网页找）：jsDelivr / 淘宝 npmmirror 镜像
+/// 优先（国内可达），GitHub 直链兜底，逐条试到成功为止。
 class ReaderFontDescriptor {
   /// FontLoader 注册名 = `NovelReaderSettings.fontFamily` 落盘值
   final String family;
@@ -20,8 +22,11 @@ class ReaderFontDescriptor {
   /// 落盘文件名（字体目录下）
   final String fileName;
 
-  /// GitHub 直链
+  /// 首选下载直链（国内镜像）
   final String url;
+
+  /// 兜底直链（首选失败依次试）
+  final List<String> fallbackUrls;
 
   /// 大小徽标
   final String sizeLabel;
@@ -34,6 +39,7 @@ class ReaderFontDescriptor {
     required this.displayName,
     required this.fileName,
     required this.url,
+    this.fallbackUrls = const [],
     required this.sizeLabel,
     required this.desc,
   });
@@ -67,25 +73,33 @@ abstract final class ReaderFontService {
       displayName: '霞鹜文楷（楷体）',
       fileName: 'lxgw-wenkai.ttf',
       url:
-          'https://github.com/lxgw/LxgwWenKai/releases/download/v1.520/LXGWWenKai-Regular.ttf',
+          'https://cdn.jsdelivr.net/gh/lxgw/LxgwWenKai@v1.520/fonts/TTF/LXGWWenKai-Regular.ttf',
+      fallbackUrls: ['https://github.com/lxgw/LxgwWenKai/releases/download/v1.520/LXGWWenKai-Regular.ttf'],
       sizeLabel: '约 19MB',
       desc: '适合长时间阅读的楷体，开源 OFL · 下载后生效',
     ),
     ReaderFontDescriptor(
       family: 'Noto Serif SC',
       displayName: '思源宋体',
-      fileName: 'noto-serif-sc.ttf',
+      fileName: 'noto-serif-sc.woff2',
+      // 全量 ttf 23MB 超 jsDelivr 单文件上限（403 实锤）：首选淘宝
+      // npmmirror 的 fontsource 简体子集 woff2（约 1.5MB，国内直下），
+      // GitHub 全量 ttf 兜底
       url:
-          'https://github.com/google/fonts/raw/main/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf',
-      sizeLabel: '约 23MB',
-      desc: '宋体阅读经典（Google 版思源宋体），开源 OFL',
+          'https://cdn.npmmirror.com/packages/@fontsource/noto-serif-sc/5.2.5/files/files/noto-serif-sc-chinese-simplified-400-normal.woff2',
+      fallbackUrls: [
+        'https://github.com/google/fonts/raw/main/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf',
+      ],
+      sizeLabel: '约 1.5MB',
+      desc: '宋体阅读经典（思源宋体简体子集），开源 OFL',
     ),
     ReaderFontDescriptor(
       family: 'Noto Sans SC',
       displayName: '思源黑体',
       fileName: 'noto-sans-sc.ttf',
       url:
-          'https://github.com/google/fonts/raw/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf',
+      fallbackUrls: ['https://github.com/google/fonts/raw/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf'],
       sizeLabel: '约 16MB',
       desc: '现代黑体（Google 版思源黑体），开源 OFL',
     ),
@@ -94,7 +108,8 @@ abstract final class ReaderFontService {
       displayName: '马善政（毛笔体）',
       fileName: 'ma-shan-zheng.ttf',
       url:
-          'https://github.com/google/fonts/raw/main/ofl/mashanzheng/MaShanZheng-Regular.ttf',
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/mashanzheng/MaShanZheng-Regular.ttf',
+      fallbackUrls: ['https://github.com/google/fonts/raw/main/ofl/mashanzheng/MaShanZheng-Regular.ttf'],
       sizeLabel: '约 6MB',
       desc: '毛笔书法体，Google Fonts 开源 OFL',
     ),
@@ -103,7 +118,8 @@ abstract final class ReaderFontService {
       displayName: '志莽行书',
       fileName: 'zhi-mang-xing.ttf',
       url:
-          'https://github.com/google/fonts/raw/main/ofl/zhimangxing/ZhiMangXing-Regular.ttf',
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/zhimangxing/ZhiMangXing-Regular.ttf',
+      fallbackUrls: ['https://github.com/google/fonts/raw/main/ofl/zhimangxing/ZhiMangXing-Regular.ttf'],
       sizeLabel: '约 4MB',
       desc: '行书体，Google Fonts 开源 OFL',
     ),
@@ -112,7 +128,8 @@ abstract final class ReaderFontService {
       displayName: '龙藏体',
       fileName: 'long-cang.ttf',
       url:
-          'https://github.com/google/fonts/raw/main/ofl/longcang/LongCang-Regular.ttf',
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/longcang/LongCang-Regular.ttf',
+      fallbackUrls: ['https://github.com/google/fonts/raw/main/ofl/longcang/LongCang-Regular.ttf'],
       sizeLabel: '约 5MB',
       desc: '手写书法体，Google Fonts 开源 OFL',
     ),
@@ -121,7 +138,8 @@ abstract final class ReaderFontService {
       displayName: '思源宋体（繁）',
       fileName: 'noto-serif-tc.ttf',
       url:
-          'https://github.com/google/fonts/raw/main/ofl/notoseriftc/NotoSerifTC%5Bwght%5D.ttf',
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notoseriftc/NotoSerifTC%5Bwght%5D.ttf',
+      fallbackUrls: ['https://github.com/google/fonts/raw/main/ofl/notoseriftc/NotoSerifTC%5Bwght%5D.ttf'],
       sizeLabel: '约 16MB',
       desc: '繁体宋体，Google Fonts 开源 OFL',
     ),
@@ -130,7 +148,8 @@ abstract final class ReaderFontService {
       displayName: '思源黑体（繁）',
       fileName: 'noto-sans-tc.ttf',
       url:
-          'https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf',
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf',
+      fallbackUrls: ['https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf'],
       sizeLabel: '约 11MB',
       desc: '繁体黑体，Google Fonts 开源 OFL',
     ),
@@ -139,9 +158,47 @@ abstract final class ReaderFontService {
       displayName: '霞鹜文楷 GB',
       fileName: 'lxgw-wenkai-gb.ttf',
       url:
-          'https://github.com/lxgw/LxgwWenKaiGB/releases/download/v1.510/LXGWWenKaiGB-Regular.ttf',
+          'https://cdn.jsdelivr.net/gh/lxgw/LxgwWenKaiGB@v1.510/fonts/TTF/LXGWWenKaiGB-Regular.ttf',
+      fallbackUrls: ['https://github.com/lxgw/LxgwWenKaiGB/releases/download/v1.510/LXGWWenKaiGB-Regular.ttf'],
       sizeLabel: '约 24MB',
       desc: '文楷 GB 大字符集版，生僻字覆盖更全',
+    ),
+    // 西文字体（原书 Helvetica/Times/Courier 的开源对应款，Pro 0.0.30）
+    ReaderFontDescriptor(
+      family: 'Arimo',
+      displayName: 'Arimo（西文黑体）',
+      fileName: 'arimo.ttf',
+      url:
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/arimo/Arimo%5Bwght%5D.ttf',
+      fallbackUrls: [
+        'https://github.com/google/fonts/raw/main/ofl/arimo/Arimo%5Bwght%5D.ttf',
+      ],
+      sizeLabel: '约 0.5MB',
+      desc: '与 Helvetica/Arial 同宽的开源西文字体，Apache',
+    ),
+    ReaderFontDescriptor(
+      family: 'Tinos',
+      displayName: 'Tinos（西文衬线）',
+      fileName: 'tinos.ttf',
+      url:
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/tinos/Tinos-Regular.ttf',
+      fallbackUrls: [
+        'https://github.com/google/fonts/raw/main/ofl/tinos/Tinos-Regular.ttf',
+      ],
+      sizeLabel: '约 0.4MB',
+      desc: '与 Times New Roman 同宽的开源西文字体，Apache',
+    ),
+    ReaderFontDescriptor(
+      family: 'Cousine',
+      displayName: 'Cousine（西文等宽）',
+      fileName: 'cousine.ttf',
+      url:
+          'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/cousine/Cousine-Regular.ttf',
+      fallbackUrls: [
+        'https://github.com/google/fonts/raw/main/ofl/cousine/Cousine-Regular.ttf',
+      ],
+      sizeLabel: '约 0.3MB',
+      desc: '与 Courier 同宽的开源等宽字体，Apache',
     ),
   ];
 
@@ -259,10 +316,11 @@ abstract final class ReaderFontService {
         final name = e.uri.pathSegments.last;
         if (builtinNames.contains(name)) continue;
         if (!name.toLowerCase().endsWith('.ttf') &&
-            !name.toLowerCase().endsWith('.otf')) {
+            !name.toLowerCase().endsWith('.otf') &&
+            !name.toLowerCase().endsWith('.woff2')) {
           continue;
         }
-        final family = name.substring(0, name.length - 4);
+        final family = name.substring(0, name.lastIndexOf('.'));
         if (family.isEmpty || _registered.contains(family)) {
           debugPrint('[readerFont] scan skip $name (empty/registered)');
           continue;
@@ -285,7 +343,13 @@ abstract final class ReaderFontService {
     if (!file.existsSync() || file.lengthSync() < 16 * 1024) return false;
     final bytes = await file.readAsBytes();
     if (!_looksLikeFont(bytes)) return false;
-    await _register(family, bytes);
+    try {
+      await _register(family, bytes);
+    } catch (e) {
+      // woff2 等 FontLoader 不认的格式：WebView @font-face 照样能用，
+      // 仍算可用（txt 预览回落系统字体）
+      debugPrint('[readerFont] register $family skipped: $e');
+    }
     downloaded.add(family);
     fontPaths[family] = file.path;
     return true;
@@ -317,38 +381,48 @@ abstract final class ReaderFontService {
         // 20MB 级大文件：receiveTimeout 掐的是两段数据间空闲，放宽到 60s
         receiveTimeout: const Duration(seconds: 60),
       ));
-      // Pro：无插件市场 GitHub 代理链路，字体直链下载
-      final url = f.url;
       final dir = await fontDir();
       final part =
           File('${dir.path}${Platform.pathSeparator}${f.fileName}.part');
-      try {
-        await _dio!.download(
-          url,
-          part.path,
-          onReceiveProgress: (c, t) {
-            if (t > 0) progress.value = (c / t).clamp(0.0, 1.0);
-          },
-        );
-      } catch (e) {
-        // 网络中断留 .part 会占 20MB 空间（下次下载 truncate 重写，但
-        // 用户可能不再下）——异常即清（评审修正）
+      // 线路逐条试：国内镜像优先，失败自动换下一条（Pro 0.0.30）
+      Object? lastError;
+      var ok = false;
+      for (final url in [f.url, ...f.fallbackUrls]) {
+        try {
+          progress.value = 0;
+          await _dio!.download(
+            url,
+            part.path,
+            onReceiveProgress: (c, t) {
+              if (t > 0) progress.value = (c / t).clamp(0.0, 1.0);
+            },
+          );
+          final head = await part.openRead(0, 4).first;
+          if (part.lengthSync() >= 32 * 1024 && _looksLikeFont(head)) {
+            ok = true;
+            break;
+          }
+          lastError = '下载内容校验失败';
+        } catch (e) {
+          lastError = e;
+          debugPrint('[readerFont] download ${f.family} via $url: $e');
+        }
+      }
+      if (!ok) {
         try {
           if (part.existsSync()) await part.delete();
         } catch (_) {}
-        rethrow;
+        return '下载失败，请检查网络后重试（$lastError）';
       }
       final bytes = await part.readAsBytes();
-      // 下载完整性下限（20MB 级资产截断检测）——外部拷入小字体走
-      // _registerFileIfValid 的宽松下限，勿用这条
-      if (bytes.length < 1024 * 1024 || !_looksLikeFont(bytes)) {
-        await part.delete();
-        return '下载内容校验失败，请重试';
-      }
       final file = File('${dir.path}${Platform.pathSeparator}${f.fileName}');
       if (file.existsSync()) await file.delete();
       await part.rename(file.path); // 原子 rename：.part → 正式名
-      await _register(f.family, bytes);
+      try {
+        await _register(f.family, bytes);
+      } catch (e) {
+        debugPrint('[readerFont] register ${f.family} skipped: $e');
+      }
       downloaded.add(f.family);
       fontPaths[f.family] = file.path;
       return null;
@@ -360,11 +434,59 @@ abstract final class ReaderFontService {
     }
   }
 
+  /// CSS 转义字体名解码（Pro 0.0.30，xu 截图原书字体显示成
+  /// `\5B8B\4F53`）：`\XXXXXX` 十六进制转义 → 真字
+  /// （5B8B4F53 = 宋体），`\c` → c 本身。
+  static String decodeCssFontName(String raw) {
+    return raw.replaceAllMapped(
+      RegExp(r'\\([0-9a-fA-F]{1,6})[ \t]?|\\(.)'),
+      (m) {
+        final hex = m.group(1);
+        if (hex != null) {
+          final code = int.tryParse(hex, radix: 16);
+          if (code != null && code > 0 && code <= 0x10FFFF) {
+            return String.fromCharCode(code);
+          }
+          return '';
+        }
+        return m.group(2) ?? '';
+      },
+    ).trim();
+  }
+
+  /// 原书字体 → 字体库里最接近的可直下款（Pro 0.0.30，xu：
+  /// 你自己搜出来我直接下载）。按声明名关键词匹配，去重保序。
+  static List<ReaderFontDescriptor> matchBookFonts(
+      Iterable<String> declared) {
+    const rules = <(List<String>, String)>[
+      (['宋体', '新宋体', 'simsun', 'songti', 'song s', 'nsimsun', '明体', 'ming'], 'Noto Serif SC'),
+      (['黑体', 'simhei', 'heiti', '微软雅黑', 'yahei', 'pingfang', '苹方', '等线', 'dengxian'], 'Noto Sans SC'),
+      (['楷体', 'simkai', 'kaiti', '仿宋', 'fangsong', '华文楷'], 'LXGW WenKai'),
+      (['helvetica', 'arial', 'verdana', 'tahoma'], 'Arimo'),
+      (['times', 'tms rmn', 'georgia', 'garamond', 'book antiqua'], 'Tinos'),
+      (['courier', 'consolas', 'monaco'], 'Cousine'),
+    ];
+    final out = <ReaderFontDescriptor>[];
+    for (final raw in declared) {
+      final name = decodeCssFontName(raw).toLowerCase();
+      for (final (keys, family) in rules) {
+        if (keys.any(name.contains)) {
+          final d = descriptorOf(family);
+          if (d != null && !out.contains(d)) out.add(d);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
   static bool _looksLikeFont(List<int> b) {
     if (b.length < 4) return false;
     final tag = String.fromCharCodes(b.sublist(0, 4));
     return tag == 'true' ||
         tag == 'OTTO' ||
+        tag == 'wOF2' ||
+        tag == 'wOFF' ||
         (b[0] == 0 && b[1] == 1 && b[2] == 0 && b[3] == 0);
   }
 }

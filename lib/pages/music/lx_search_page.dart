@@ -46,6 +46,7 @@ class _LxSearchPageState extends State<LxSearchPage> {
   int _page = 1;
   bool _hasMore = false;
   String _lastKeyword = '';
+  final _history = RxList<String>(Pref.musicSearchHistory);
 
   @override
   void dispose() {
@@ -56,6 +57,7 @@ class _LxSearchPageState extends State<LxSearchPage> {
   Future<void> _search({bool more = false}) async {
     final kw = _keyword.text.trim();
     if (kw.isEmpty || _searching.value) return;
+    if (!more) _history.assignAll(Pref.addMusicSearchHistory(kw));
     _searching.value = true;
     _error.value = '';
     try {
@@ -281,15 +283,65 @@ class _LxSearchPageState extends State<LxSearchPage> {
         return const Center(child: CircularProgressIndicator());
       }
       if (results.isEmpty) {
-        return Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              error.isNotEmpty ? error : '输入歌名或歌手，点搜索',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: AppColors.text3),
+        if (error.isNotEmpty) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                error,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: AppColors.text3),
+              ),
             ),
-          ),
+          );
+        }
+        // 搜索记录（Pro 0.0.30，同搜书）：点一条直接再搜
+        final history = List<String>.of(_history);
+        if (history.isEmpty) {
+          return Center(
+            child: Text('输入歌名或歌手，点搜索',
+                style: TextStyle(fontSize: 13, color: AppColors.text3)),
+          );
+        }
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
+            Row(
+              children: [
+                Text('搜索记录',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.text2)),
+                const Spacer(),
+                TextButton(
+                  onPressed: () {
+                    Pref.clearMusicSearchHistory();
+                    _history.clear();
+                  },
+                  child: const Text('清空'),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final kw in history)
+                  InputChip(
+                    label: Text(kw),
+                    onPressed: () {
+                      _keyword.text = kw;
+                      unawaited(_search());
+                    },
+                    onDeleted: () {
+                      Pref.removeMusicSearchHistory(kw);
+                      _history.remove(kw);
+                    },
+                  ),
+              ],
+            ),
+          ],
         );
       }
       return ListView.builder(

@@ -8,6 +8,7 @@ import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
+import 'package:ds_player/utils/storage_pref.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -29,6 +30,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   int _runId = 0;
   String _kw = '';
   final _scroll = ScrollController();
+  final _history = RxList<String>(Pref.bookSearchHistory);
 
   @override
   void initState() {
@@ -48,6 +50,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
     final kw = _keyword.text.trim();
     if (kw.isEmpty) return;
     _kw = kw;
+    _history.assignAll(Pref.addBookSearchHistory(kw));
     await LegadoSourceService.to.ensureLoaded();
     final run = ++_runId;
     _cancelled = false;
@@ -112,6 +115,60 @@ class _BookSearchPageState extends State<BookSearchPage> {
     if (r != 0) return r;
     final len = _norm(a.name).length.compareTo(_norm(b.name).length);
     return len != 0 ? len : a.name.compareTo(b.name);
+  }
+
+  /// 搜索记录（Pro 0.0.30）：没搜时显示，点一条直接再搜，
+  /// 叉删单条，右上清空全部
+  Widget _historyView() {
+    return Obx(() {
+      final history = List<String>.of(_history);
+      if (history.isEmpty) {
+        return Center(
+          child: Text('输入书名，点搜索',
+              style: TextStyle(color: BookTheme.text3)),
+        );
+      }
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          Row(
+            children: [
+              Text('搜索记录',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: BookTheme.text2)),
+              const Spacer(),
+              TextButton(
+                onPressed: () {
+                  Pref.clearBookSearchHistory();
+                  _history.clear();
+                },
+                child: const Text('清空'),
+              ),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final kw in history)
+                InputChip(
+                  label: Text(kw),
+                  onPressed: () {
+                    _keyword.text = kw;
+                    unawaited(_search());
+                  },
+                  onDeleted: () {
+                    Pref.removeBookSearchHistory(kw);
+                    _history.remove(kw);
+                  },
+                ),
+            ],
+          ),
+        ],
+      );
+    });
   }
 
   void _cancel() {
@@ -191,12 +248,13 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 );
               }
               if (results.isEmpty) {
-                return Center(
-                  child: Text(
-                    searching ? '正在搜索…' : '输入书名，点搜索',
-                    style: TextStyle(color: BookTheme.text3),
-                  ),
-                );
+                if (searching) {
+                  return Center(
+                    child: Text('正在搜索…',
+                        style: TextStyle(color: BookTheme.text3)),
+                  );
+                }
+                return _historyView();
               }
               return ListView.builder(
                 controller: _scroll,

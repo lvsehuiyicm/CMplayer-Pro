@@ -455,18 +455,20 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
         for (final m in RegExp(r'font-family\s*:\s*([^;}]+)')
             .allMatches(text)) {
           for (final part in m.group(1)!.split(',')) {
-            final name = part.trim().replaceAll(RegExp(r'''["']'''), '');
+            // CSS 转义解码（\5B8B\4F53 → 宋体，Pro 0.0.30）
+            final name = ReaderFontService.decodeCssFontName(
+                part.trim().replaceAll(RegExp(r'''["']'''), ''));
             if (name.isNotEmpty) declared.add(name);
           }
         }
         if (declared.length > 12) break;
       }
     } catch (_) {}
+    // 只跳过通用族；宋体/黑体/楷体等真字体名要匹配直下款
+    // （Pro 0.0.30，xu：你自己搜出来我直接下载）
     const generic = {
       'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy',
-      'inherit', 'initial', 'default', 'songti', 'simsun', 'fangsong',
-      'kaiti', 'simkai', 'simhei', 'microsoft yahei', 'pingfang sc',
-      'noto serif', 'noto sans', 'times new roman', 'georgia',
+      'inherit', 'initial', 'default', 'system-ui', '-apple-system',
     };
     final known = <String>{
       for (final f in ReaderFontService.fonts) f.family.toLowerCase(),
@@ -482,8 +484,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     await _showFontDownloadSheet(
       title: '这本书用的字体不在字体库',
       subtitle: '原书字体：${missing.take(3).join('、')}。'
-          '下载一款接近的字体到字体库，下载完点「套用」用上；'
-          '也可以去网页自己下载，放到 /sdcard/Fonts。',
+          '下面排最前的是最接近的，点「下载」直接下到字体库'
+          '（国内线路，不用 VPN），下完点「套用」用上。',
+      matched: ReaderFontService.matchBookFonts(missing),
     );
   }
 
@@ -492,6 +495,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
   Future<void> _showFontDownloadSheet({
     required String title,
     required String subtitle,
+    List<ReaderFontDescriptor> matched = const [],
   }) async {
     var appliedFamily = _bookFont;
     await showAppSheetBox<void>(
@@ -525,10 +529,16 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                     final progress = ReaderFontService.progress.value;
                     // 读 RxSet 使下载完成当场刷新成「套用」
                     final downloaded = ReaderFontService.downloaded.toSet();
+                    // 与原书字体接近的排最前（Pro 0.0.30）
+                    final ordered = [
+                      ...matched,
+                      for (final f in ReaderFontService.fonts)
+                        if (!matched.contains(f)) f,
+                    ];
                     return ListView(
                       shrinkWrap: true,
                       children: [
-                        for (final f in ReaderFontService.fonts)
+                        for (final f in ordered)
                           ListTile(
                             leading:
                                 const Icon(Icons.font_download_outlined),
@@ -538,7 +548,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                                   ? '正在用这款（这本书）'
                                   : downloaded.contains(f.family)
                                       ? '已下载 · 点「套用」用上'
-                                      : '${f.desc} · ${f.sizeLabel}',
+                                      : '${matched.contains(f) ? '与原书字体接近 · ' : ''}'
+                                          '${f.desc} · ${f.sizeLabel}',
                               style: const TextStyle(fontSize: 12),
                             ),
                             trailing: downloading == f.family
@@ -560,7 +571,13 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                                             ? '已套用'
                                             : '套用'),
                                       )
-                                    : const Icon(Icons.download_outlined),
+                                    : TextButton(
+                                        onPressed: downloading.isNotEmpty
+                                            ? null
+                                            : () => unawaited(
+                                                _downloadFont(f)),
+                                        child: const Text('下载'),
+                                      ),
                             onTap: downloading.isNotEmpty
                                 ? null
                                 : downloaded.contains(f.family)
@@ -573,9 +590,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                         const Divider(),
                         ListTile(
                           leading: const Icon(Icons.open_in_browser_outlined),
-                          title: const Text('去网页下载字体'),
+                          title: const Text('去网页下载字体（备用）'),
                           subtitle: const Text(
-                              '打开 Google Fonts 自己挑，下载后把 ttf/otf '
+                              '上面没有想要的再去网页挑，下载后把 ttf/otf '
                               '放到 /sdcard/Fonts，再回来选'),
                           onTap: () => unawaited(launchUrl(
                             Uri.parse('https://fonts.google.com'),
@@ -1350,55 +1367,15 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
       backgroundColor: palette.background,
       body: Stack(
         children: [
-          SafeArea(
-            child: Column(
-          children: [
-            if (_chrome)
-              SizedBox(
-                height: 48,
-                child: Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back),
-                      onPressed: Get.back,
-                    ),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(item.vodName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 14, fontWeight: FontWeight.w600)),
-                          Text(chapterTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 12, color: palette.subText)),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.search_outlined),
-                      tooltip: '全书搜索',
-                      onPressed: _showBookSearch,
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.bookmark_add_outlined),
-                      tooltip: '加书签',
-                      onPressed: () => unawaited(_addBookmark()),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.sticky_note_2_outlined),
-                      tooltip: '划线笔记',
-                      onPressed: _showAnnotations,
-                    ),
-                  ],
-                ),
+          // 上下栏浮层（Pro 0.0.30，xu：点击全屏屏幕会闪）：
+          // WebView 尺寸恒定不随栏显隐变化，不重排不重绘，
+          // 栏只做滑入淡出，和静读天下一样不闪
+          Positioned.fill(
+            child: Padding(
+              padding: EdgeInsets.only(
+                top: MediaQuery.viewPaddingOf(context).top,
+                bottom: 24,
               ),
-            Expanded(
               child: !_ready
                   ? const Center(child: CircularProgressIndicator())
                   : iaw.InAppWebView(
@@ -1578,20 +1555,85 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                       },
                     ),
             ),
-            if (_selection.trim().isNotEmpty)
-              SelectionActionBar(
-                selection: _selection,
-                onHighlight: () => unawaited(_highlightSelection()),
-                onNote: () => unawaited(_noteSelection()),
-                onLookup: () => unawaited(_lookup()),
-                onCopy: () async {
-                  await Clipboard.setData(
-                      ClipboardData(text: _selection.trim()));
-                  SmartDialog.showToast('已复制');
-                },
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(
+              ignoring: !_chrome,
+              child: AnimatedSlide(
+                offset: _chrome ? Offset.zero : const Offset(0, -1),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                child: AnimatedOpacity(
+                  opacity: _chrome ? 1 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  child: Material(
+                    color: palette.background.withValues(alpha: 0.95),
+                    child: SafeArea(
+                      bottom: false,
+                      child: SizedBox(height: 48, child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: Get.back,
+                    ),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(item.vodName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.w600)),
+                          Text(chapterTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 12, color: palette.subText)),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.search_outlined),
+                      tooltip: '全书搜索',
+                      onPressed: _showBookSearch,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.bookmark_add_outlined),
+                      tooltip: '加书签',
+                      onPressed: () => unawaited(_addBookmark()),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.sticky_note_2_outlined),
+                      tooltip: '划线笔记',
+                      onPressed: _showAnnotations,
+                    ),
+                  ],
+                ),),
+                    ),
+                  ),
+                ),
               ),
-            if (_chrome)
-              Material(
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(
+              ignoring: !_chrome,
+              child: AnimatedSlide(
+                offset: _chrome ? Offset.zero : const Offset(0, 1),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                child: AnimatedOpacity(
+                  opacity: _chrome ? 1 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  child: Material(
                 color: AppColors.bgSurface.withValues(alpha: 0.95),
                 child: SafeArea(
                   top: false,
@@ -1666,15 +1708,34 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                     ],
                   ),
                 ),
+                ),
               ),
-            ],
             ),
           ),
-          if (!_chrome)
+          if (_selection.trim().isNotEmpty)
             Positioned(
-              left: 14,
-              right: 14,
-              bottom: 8,
+              left: 0,
+              right: 0,
+              bottom: _chrome ? 118 : 24,
+              child: SelectionActionBar(
+                selection: _selection,
+                onHighlight: () => unawaited(_highlightSelection()),
+                onNote: () => unawaited(_noteSelection()),
+                onLookup: () => unawaited(_lookup()),
+                onCopy: () async {
+                  await Clipboard.setData(
+                      ClipboardData(text: _selection.trim()));
+                  SmartDialog.showToast('已复制');
+                },
+              ),
+            ),
+          Positioned(
+            left: 14,
+            right: 14,
+            bottom: 8,
+            child: AnimatedOpacity(
+              opacity: _chrome ? 0 : 1,
+              duration: const Duration(milliseconds: 180),
               child: IgnorePointer(
                 child: Row(
                   children: [
@@ -1707,6 +1768,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                 ),
               ),
             ),
+          ),
           if (_settings.dimLevel > 0)
             Positioned.fill(
               child: IgnorePointer(

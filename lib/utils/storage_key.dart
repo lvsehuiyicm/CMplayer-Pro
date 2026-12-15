@@ -81,6 +81,10 @@ abstract final class SettingBoxKey {
   static const String bookTheme = 'bookTheme';
   /// 用户自选字体库文件夹（阅读字体扫描，'' = 未选）
   static const String readerFontFolder = 'readerFontFolder';
+  /// 搜书记录（Pro 0.0.30，xu：搜书没有搜索记录）：JSON 数组，最近在前
+  static const String bookSearchHistory = 'bookSearchHistory';
+  /// 音乐搜索记录（同上）
+  static const String musicSearchHistory = 'musicSearchHistory';
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static const String episodeColumns = 'episodeColumns';
   /// 选集按钮高度（逻辑像素 28-72，默认 32；详情面板与播放器弹层共用）
