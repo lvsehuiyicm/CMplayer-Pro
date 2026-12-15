@@ -145,7 +145,8 @@ class LxPlatformSwitcher extends StatelessWidget {
         // 胶囊形与旁边歌单/排行榜一致（xu 2026-12-15：不要圆形）：
         // 同 padding/字号/圆角，底色保留平台色区分当前源
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(
             color: _dotColors[current] ?? AppColors.primary,
             borderRadius: BorderRadius.circular(999),

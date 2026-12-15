@@ -6,6 +6,7 @@ import 'package:ds_player/common/density.dart';
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/common/widgets/app_sheet.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
+import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/common/widgets/states.dart';
 import 'package:ds_player/common/widgets/vod_card.dart'
     show VodCardLayout, vodCardLayoutFromPref;
@@ -532,7 +533,7 @@ class _ShelfPageState extends State<ShelfPage> {
             icon: const Icon(Icons.person_outline, size: 20),
             tooltip: '我的（书源管理）',
             onPressed: () =>
-                unawaited(Get.to<void>(() => const BookMinePage())),
+                unawaited(pushInstant(context, const BookMinePage())),
           ),
         ],
       ),

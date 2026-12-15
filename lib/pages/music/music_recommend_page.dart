@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 
+import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/music/lx_search_page.dart';
 import 'package:ds_player/pages/music/music_settings_page.dart';
 import 'package:ds_player/pages/music/lx_song_list_page.dart';
@@ -63,26 +64,30 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            // 四个按钮一样大小、均匀一排（xu 2026-12-15：
+            // 齿轮改「设置」胶囊，与歌单/排行榜/源切换同样式）
             child: Row(
               children: [
-                _tabChip('歌单', !_showCharts,
-                    () => setState(() => _showCharts = false)),
+                Expanded(
+                  child: _tabChip('歌单', !_showCharts,
+                      () => setState(() => _showCharts = false)),
+                ),
                 const SizedBox(width: 8),
-                _tabChip('排行榜', _showCharts,
-                    () => setState(() => _showCharts = true)),
-                const Spacer(),
-                const LxPlatformSwitcher(),
-                const SizedBox(width: 4),
-                // 音乐设置入口（xu 2026-12-15 底栏改推荐/歌单/
-                // 本地/主页，原「我的」四板块设置挪到这里推入）
-                IconButton(
-                  icon: const Icon(Icons.settings_outlined, size: 21),
-                  tooltip: '音乐设置',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => unawaited(
-                    Get.to<void>(
-                      () => const MusicSettingsPage(embedded: false),
-                    ),
+                Expanded(
+                  child: _tabChip('排行榜', _showCharts,
+                      () => setState(() => _showCharts = true)),
+                ),
+                const SizedBox(width: 8),
+                const Expanded(child: LxPlatformSwitcher()),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _tabChip(
+                    '设置',
+                    false,
+                    () => unawaited(pushInstant(
+                      context,
+                      const MusicSettingsPage(embedded: false),
+                    )),
                   ),
                 ),
               ],
@@ -157,9 +162,9 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
+      child: Container(
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(vertical: 7),
         decoration: BoxDecoration(
           color: on ? AppColors.primary : AppColors.bgSurface,
           borderRadius: BorderRadius.circular(999),
