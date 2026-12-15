@@ -333,7 +333,7 @@ class _MusicSectionState extends State<_MusicSection> {
 }
 
 /// 书籍分区：下边 书架/发现/设置/主页（xu 2026-12-15，
-/// 设置放发现后边，书源管理+阅读记录在设置页；搜索入口
+/// 设置放发现后边，书源管理在设置页，阅读记录在书架；搜索入口
 /// 在书架筛选行末尾）。
 class _BookSection extends StatefulWidget {
   const _BookSection();

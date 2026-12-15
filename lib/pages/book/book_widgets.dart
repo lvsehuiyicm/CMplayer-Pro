@@ -15,43 +15,45 @@ class BookSpineCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFE6EDE2), Color(0xFFD3DECF)],
-        ),
-      ),
-      child: Stack(
-        children: [
-          const Positioned(
-            left: 5,
-            top: 0,
-            bottom: 0,
-            child: SizedBox(
-              width: 1,
-              child: ColoredBox(color: Color(0x33000000)),
-            ),
+    return SizedBox.expand(
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFE6EDE2), Color(0xFFD3DECF)],
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
-            child: Center(
-              child: Text(
-                title,
-                maxLines: 6,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 13,
-                  height: 1.35,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF33402F),
+        ),
+        child: Stack(
+          children: [
+            const Positioned(
+              left: 5,
+              top: 0,
+              bottom: 0,
+              child: SizedBox(
+                width: 1,
+                child: ColoredBox(color: Color(0x33000000)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+              child: Center(
+                child: Text(
+                  title,
+                  maxLines: 6,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF33402F),
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -67,12 +69,13 @@ class BookCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (coverUrl.isEmpty) return BookSpineCover(title: title);
+    // 不传 fallbackTitle：T4Image 失败时它优先于 placeholder
+    // 显示单字彩色块，书籍失败要回落书脊卡（全书名）。
     return T4Image(
       coverUrl,
       fit: BoxFit.cover,
       cacheWidth: 320,
       placeholder: BookSpineCover(title: title),
-      fallbackTitle: title,
     );
   }
 }

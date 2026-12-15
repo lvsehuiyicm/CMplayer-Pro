@@ -3,7 +3,7 @@ import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
 import 'package:ds_player/router/app_pages.dart' show Routes;
 
-import 'package:ds_player/common/t4_image.dart';
+import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
@@ -154,13 +154,10 @@ class _BookInfoPageState extends State<BookInfoPage> {
                     child: SizedBox(
                       width: 84,
                       height: 114,
-                      child: book.coverUrl.isEmpty
-                          ? ColoredBox(
-                              color: AppColors.bgHover,
-                              child: Icon(Icons.menu_book_outlined,
-                                  size: 36, color: AppColors.text3),
-                            )
-                          : T4Image(book.coverUrl, fit: BoxFit.cover),
+                      child: BookCover(
+                        coverUrl: book.coverUrl,
+                        title: book.name,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 14),

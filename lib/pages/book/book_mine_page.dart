@@ -1,19 +1,21 @@
 import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/instant_route.dart';
-import 'package:ds_player/pages/reader/novel_reader_page.dart';
 import 'package:ds_player/router/app_pages.dart' show Routes;
 
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
-import 'package:ds_player/pages/reader/reader_controller.dart';
+import 'package:ds_player/pages/downloads/downloads_page.dart';
+import 'package:ds_player/services/media/image_cache.dart';
+import 'package:ds_player/utils/extension/num_ext.dart' show formatBytes;
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/utils/app_background.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 书籍设置（底栏发现后边）：书源管理入口 + 阅读记录（书架续读）。
+/// 书籍设置（底栏发现后边）：书源管理 + 下载管理 + 存储占用。
+/// 阅读记录不在这里（xu 2026-12-15 挪到书架筛选行下边入口）。
 class BookMinePage extends StatefulWidget {
   const BookMinePage({super.key});
 
@@ -28,13 +30,73 @@ class _BookMinePageState extends State<BookMinePage> {
     unawaited(LegadoSourceService.to.ensureLoaded());
   }
 
-  void _openBook(NovelShelfItem item) {
-    if (!Get.isRegistered<ReaderController>()) {
-      Get.put(ReaderController());
-    }
-    Get.find<ReaderController>().enterOffline(item);
-    goInstant<void>(() => const NovelReaderPage(), name: Routes.reader);
+  Future<void> _showStorageStat() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('存储占用'),
+        content: SizedBox(
+          width: 280,
+          child: FutureBuilder<(int, int)>(
+            future: Future.wait([
+              NovelDownloadService.shelfDiskUsage(),
+              T4ImageCache.totalSize(),
+            ]).then((v) => (v[0], v[1])),
+            builder: (context, snap) {
+              if (!snap.hasData) {
+                return const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                );
+              }
+              final (books, images) = snap.data!;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _statRow('书籍正文', books),
+                  _statRow('图片缓存', images),
+                  const SizedBox(height: 10),
+                  TextButton.icon(
+                    icon: const Icon(Icons.cleaning_services, size: 18),
+                    label: const Text('清理图片缓存'),
+                    onPressed: () async {
+                      await T4ImageCache.clear();
+                      SmartDialog.showToast('图片缓存已清理');
+                      Get.back();
+                    },
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: Get.back, child: const Text('关闭')),
+        ],
+      ),
+    );
   }
+
+  Widget _statRow(String label, int bytes) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 3),
+    child: Row(
+      children: [
+        Text(label, style: const TextStyle(fontSize: 13)),
+        const Spacer(),
+        Text(
+          formatBytes(bytes),
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -44,10 +106,6 @@ class _BookMinePageState extends State<BookMinePage> {
       body: Obx(() {
         final sourceCount = LegadoSourceService.to.sources.length;
         final enabledCount = LegadoSourceService.to.enabled.length;
-        final items = NovelDownloadService.to.items.values
-            .where((e) => e.kind != ShelfKind.online)
-            .toList()
-          ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
         return ListView(
           children: [
             ListTile(
@@ -60,34 +118,22 @@ class _BookMinePageState extends State<BookMinePage> {
               onTap: () => goInstant(() => const BookSourceManagePage()),
             ),
             const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
-              child: Text('阅读记录',
-                  style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.text1)),
+            ListTile(
+              leading: const Icon(Icons.download_outlined),
+              title: const Text('下载管理'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => goInstant<void>(
+                () => const DownloadsPage(),
+                name: Routes.downloads,
+              ),
             ),
-            if (items.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text('书架里还没有书，去搜索或发现里找一本',
-                    style: TextStyle(color: AppColors.text3)),
-              ),
-            for (final item in items.take(20))
-              ListTile(
-                leading: const Icon(Icons.menu_book_outlined),
-                title: Text(item.vodName,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(
-                  item.chapterTotal == 0
-                      ? item.author
-                      : '读到 ${item.lastReadChapter + 1}/${item.chapterTotal} 章',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () => _openBook(item),
-              ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.storage_outlined),
+              title: const Text('存储占用'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _showStorageStat,
+            ),
           ],
         );
       }),

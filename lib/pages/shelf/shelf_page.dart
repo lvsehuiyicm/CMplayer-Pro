@@ -9,8 +9,8 @@ import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/common/widgets/states.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart' show DetailArgs;
 import 'package:ds_player/pages/book/book_info_page.dart';
+import 'package:ds_player/pages/book/book_reading_record_page.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
-import 'package:ds_player/pages/downloads/downloads_page.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
 import 'package:ds_player/pages/book/book_search_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
@@ -32,7 +32,6 @@ import 'package:ds_player/utils/txt_codec.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
-import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -56,8 +55,6 @@ class _ShelfPageState extends State<ShelfPage> {
   /// 来源一行筛选（xu 2026-12-15）：0 全部 / 1 在线
   /// （书源搜索出来的，含已下载）/ 2 本地（本地导入）
   int _sourceFilter = 0;
-  bool _searching = false;
-  final _searchCtrl = TextEditingController();
 
   // ===== 本地书文件夹导入（xu 2026-12-14：自己选本地文件夹）=====
   /// 已选导入文件夹物理路径（Pref 持久化，'' = 未选；页内镜像驱动行显隐）
@@ -78,7 +75,7 @@ class _ShelfPageState extends State<ShelfPage> {
     'shelf.import': _importLocal,
     'shelf.importFolder': _pickBookFolder,
     'shelf.rescanFolder': _rescanBookFolder,
-    'shelf.search': _toggleSearch,
+    'shelf.search': _openBookSearch,
     'shelf.stat': _showStorageStat,
     'shelf.open.online': _openFirstOnline,
   };
@@ -92,7 +89,6 @@ class _ShelfPageState extends State<ShelfPage> {
   @override
   void dispose() {
     UiActions.unbindOwner('shelf');
-    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -103,10 +99,8 @@ class _ShelfPageState extends State<ShelfPage> {
     Pref.setShelfLayoutMode(_shelfMode ? 'shelf' : 'list');
   }
 
-  void _toggleSearch() => setState(() {
-    _searching = !_searching;
-    if (!_searching) _searchCtrl.clear();
-  });
+  void _openBookSearch() =>
+      unawaited(goInstant(() => const BookSearchPage()));
 
   Future<void> _clearAll() async {
     final service = NovelDownloadService.to;
@@ -465,64 +459,12 @@ class _ShelfPageState extends State<ShelfPage> {
   Widget build(BuildContext context) {
     final service = NovelDownloadService.to;
     return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 48,
-        titleSpacing: 16,
-        title: _searching
-            ? ClearableTextField(
-                controller: _searchCtrl,
-                autofocus: true,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  hintText: '搜索书名/作者',
-                  isDense: true,
-                  border: InputBorder.none,
-                ),
-              )
-            : const Text('书架'),
-        actions: [
-          IconButton(
-            icon: Icon(_searching ? Icons.search_off : Icons.search, size: 20),
-            tooltip: '搜索',
-            onPressed: _toggleSearch,
-          ),
-          IconButton(
-            icon: const Icon(Icons.upload_file_outlined, size: 20),
-            tooltip: '导入本地书（txt/epub/mobi/azw3/pdf）',
-            onPressed: _importBusy ? null : _importLocal,
-          ),
-          IconButton(
-            icon: const Icon(Icons.storage_outlined, size: 20),
-            tooltip: '存储统计',
-            onPressed: _showStorageStat,
-          ),
-          IconButton(
-            icon: const Icon(Icons.download_outlined),
-            tooltip: '下载管理',
-            onPressed: () => goInstant<void>(
-                  () => const DownloadsPage(),
-                  name: Routes.downloads,
-                ),
-          ),
-          Obx(
-            () =>
-                // ignore: invalid_use_of_protected_member
-                service.items.value.isNotEmpty
-                ? IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 20),
-                    tooltip: '清空书架',
-                    onPressed: _clearAll,
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
-      ),
       body: SafeArea(
-        top: false,
         child: Column(
           children: [
             _bookFolderBar(),
             _filterBar(),
+            _readingRecordBar(),
             Expanded(child: _grid(service)),
           ],
         ),
@@ -566,7 +508,7 @@ class _ShelfPageState extends State<ShelfPage> {
                 _importStatus.isEmpty ? '正在导入…' : _importStatus,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, color: AppColors.text2),
+                style: TextStyle(fontSize: 13.5, color: AppColors.text2),
               ),
             ),
           ] else ...[
@@ -575,19 +517,44 @@ class _ShelfPageState extends State<ShelfPage> {
                 _bookFolder.isEmpty ? '本地书文件夹：未选择' : '本地书文件夹：$folderName',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, color: AppColors.text2),
+                style: TextStyle(fontSize: 13.5, color: AppColors.text2),
               ),
             ),
             if (_bookFolder.isNotEmpty)
               TextButton(
                 style: compact,
                 onPressed: _rescanBookFolder,
-                child: const Text('重新扫描', style: TextStyle(fontSize: 12.5)),
+                child: const Text('重新扫描', style: TextStyle(fontSize: 13.5)),
               ),
             TextButton(
               style: compact,
               onPressed: _pickBookFolder,
-              child: const Text('选择文件夹导入', style: TextStyle(fontSize: 12.5)),
+              child: const Text('选择文件夹导入', style: TextStyle(fontSize: 13.5)),
+            ),
+            IconButton(
+              icon: const Icon(Icons.upload_file_outlined, size: 19),
+              tooltip: '导入本地书（txt/epub/mobi/azw3/pdf）',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: _importBusy ? null : _importLocal,
+            ),
+            Obx(
+              () =>
+                  // ignore: invalid_use_of_protected_member
+                  NovelDownloadService.to.items.value.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.delete_outline, size: 19),
+                      tooltip: '清空书架',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: _clearAll,
+                    )
+                  : const SizedBox.shrink(),
             ),
           ],
         ],
@@ -649,6 +616,88 @@ class _ShelfPageState extends State<ShelfPage> {
     });
   }
 
+  /// 阅读记录入口（xu 2026-12-15 照示意图）：筛选行下边一行
+  /// 白色圆角卡，带最近读的那本，点进阅读记录页；没记录
+  /// 也保留这一行，副标题写暂无阅读记录。
+  Widget _readingRecordBar() {
+    return Obx(() {
+      final records = NovelDownloadService.to.items.values
+          .where((e) => e.kind != ShelfKind.online)
+          .toList()
+        ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
+      final latest = records.firstOrNull;
+      final subtitle = latest == null
+          ? '暂无阅读记录'
+          : latest.chapterTotal == 0
+          ? '最近读：${latest.vodName}'
+          : '最近读：${latest.vodName} · 读到 '
+                '${latest.lastReadChapter + 1}/${latest.chapterTotal} '
+                '${latest.format == 'pdf' ? '页' : '章'}';
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        child: Container(
+          decoration: BoxDecoration(
+            color: AppColors.bgSurface,
+            borderRadius: BorderRadius.circular(16),
+            border: AppColors.cardBorder,
+            boxShadow: AppColors.cardShadow,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () =>
+                  unawaited(goInstant(() => const BookReadingRecordPage())),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.history,
+                      size: 22,
+                      color: AppColors.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '阅读记录',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.text1,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: AppColors.text3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right,
+                      size: 22,
+                      color: AppColors.text3,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   Widget _filterButton(int i, int count) {
     return _rowButton(
       label: '${_sourceLabels[i]} $count',
@@ -689,7 +738,6 @@ class _ShelfPageState extends State<ShelfPage> {
       // ignore: invalid_use_of_protected_member
       final all = service.items.value.values.toList()
         ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
-      final query = _searchCtrl.text.trim().toLowerCase();
       var books = all.where((it) {
         // 来源一行筛选：在线 = 非本地导入（书源书含已下载）
         switch (_sourceFilter) {
@@ -698,18 +746,12 @@ class _ShelfPageState extends State<ShelfPage> {
           case 2:
             if (it.kind != ShelfKind.local) return false;
         }
-        // 搜索
-        if (query.isNotEmpty &&
-            !it.vodName.toLowerCase().contains(query) &&
-            !it.author.toLowerCase().contains(query)) {
-          return false;
-        }
         return true;
       }).toList();
 
       if (books.isEmpty && all.isEmpty) {
         return const EmptyState(
-          '书架还是空的——在小说源详情页点「下载」，或点上方「导入本地书」/「选择文件夹导入」收书进来（txt/epub/mobi/azw3/pdf）',
+          '书架还是空的——在小说源详情页点「下载」，或点文件夹行导入图标/「选择文件夹导入」收书进来（txt/epub/mobi/azw3/pdf）',
           icon: Icons.menu_book_outlined,
         );
       }
