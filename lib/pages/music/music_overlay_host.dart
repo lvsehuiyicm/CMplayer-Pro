@@ -260,10 +260,10 @@ class _WidgetRestorePill extends StatelessWidget {
   }
 }
 
-/// 播放方式提醒（xu 2026-12-15）：只显示四字方式名，字号 14
-/// （比原 15 小一号），半透明底看得清、无下划线；放被点按钮
-/// 右边与按钮垂直对齐，右边放不下翻到按钮左边；无锚点回落
-/// 底部控件上方居中。
+/// 播放方式提醒（xu 2026-12-15）：只显示四字方式名，字号 14，
+/// 半透明底看得清、无下划线；只给纯图标方式钮（播放页）用，
+/// 放按钮上方居中，不挡左右相邻按钮；带方式名的按钮不弹
+/// 提醒（按钮本身有字）；无锚点回落底部控件上方居中。
 class _ModeToast extends StatelessWidget {
   const _ModeToast({required this.text, required this.anchor});
 
@@ -283,10 +283,12 @@ class _ModeToast extends StatelessWidget {
       left = (size.width - toastW) / 2;
       top = size.height - MediaQuery.paddingOf(context).bottom - 150;
     } else {
-      left = a.right + 8;
-      if (left + toastW > size.width - 8) left = a.left - toastW - 8;
-      if (left < 8) left = 8;
-      top = (a.center.dy - toastH / 2).clamp(8.0, size.height - toastH - 8);
+      // 按钮上方居中：不挡左右相邻按钮（xu 2026-12-15 实锤
+      // 放右边挡住播放列表钮）；上方放不下翻到按钮下方
+      left = (a.center.dx - toastW / 2).clamp(8.0, size.width - toastW - 8);
+      top = a.top - toastH - 8;
+      if (top < 8) top = a.bottom + 8;
+      top = top.clamp(8.0, size.height - toastH - 8);
     }
     return Positioned(
       left: left,

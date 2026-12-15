@@ -71,6 +71,7 @@ class _LxSongListPageState extends State<LxSongListPage> {
   Future<void> _play(List<LxMusicInfo> songs, int index) async {
     if (_resolvingKey.isNotEmpty || songs.isEmpty) return;
     setState(() => _resolvingKey = songs[index].dedupeKey);
+    SmartDialog.showToast('正在播放：${songs[index].name}');
     try {
       await playLxList(songs, index);
     } catch (e) {

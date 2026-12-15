@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 import 'dart:math' show Random;
 
 import 'package:ds_player/common/t4_image.dart';
@@ -50,6 +50,19 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   /// 分区页内态：0=收藏 1=本地 2=历史
   late final _tab = widget.initialTab.obs;
 
+  /// 「播放全部」点按即时反馈（xu 2026-12-15 实锤点了没变化：
+  /// 首曲已在播时重装同曲画面几乎不变、又无提示，看着像没反应）
+  bool _playAllFlash = false;
+  Timer? _playAllFlashTimer;
+
+  void _flashPlayAll() {
+    _playAllFlashTimer?.cancel();
+    setState(() => _playAllFlash = true);
+    _playAllFlashTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _playAllFlash = false);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -71,6 +84,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 
   @override
   void dispose() {
+    _playAllFlashTimer?.cancel();
     UiActions.unbindOwner('music_lib');
     super.dispose();
   }
@@ -94,6 +108,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       c.selectMode(PlayRepeatMode.sequence);
       return;
     }
+    _flashPlayAll();
     if (_tab.value == 2) {
       final entries = MusicUserLibraryService.to.history;
       if (entries.isEmpty) return;
@@ -107,6 +122,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     } else if (_tab.value == 1) {
       final tracks = List<MusicTrack>.of(LocalMusicService.to.tracks);
       if (tracks.isEmpty) return;
+      // 立刻报正在播放哪首（起播前）：首曲已在播也要看得出点了
+      SmartDialog.showToast(
+          '正在播放：${shuffle ? '随机播放' : tracks.first.title}');
       if (shuffle) {
         c.setShuffle(true, remind: false);
         await c.openFromTracks(
@@ -120,6 +138,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     } else {
       final tracks = MusicFavoriteService.to.favorites;
       if (tracks.isEmpty) return;
+      SmartDialog.showToast(
+          '正在播放：${shuffle ? '随机播放' : tracks.first.title}');
       if (shuffle) {
         c.setShuffle(true, remind: false);
         await c.openFromFavorites(startIndex: Random().nextInt(tracks.length));
@@ -764,15 +784,23 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           Expanded(
             child: FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: AppColors.primary,
+                // 点按闪一下深色 + 图标换均衡器，立刻看得出点了
+                backgroundColor: _playAllFlash
+                    ? AppColors.primary.withValues(alpha: 0.65)
+                    : AppColors.primary,
                 foregroundColor: AppColors.bgSurface,
                 minimumSize: const Size(0, 36),
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 textStyle: const TextStyle(fontSize: 13),
               ),
-              icon: const Icon(Icons.play_arrow_rounded, size: 17),
-              label: const Text('播放全部'),
+              icon: Icon(
+                _playAllFlash
+                    ? Icons.equalizer_rounded
+                    : Icons.play_arrow_rounded,
+                size: 17,
+              ),
+              label: Text(_playAllFlash ? '正在播放' : '播放全部'),
               onPressed: () => unawaited(_playAll()),
             ),
           ),

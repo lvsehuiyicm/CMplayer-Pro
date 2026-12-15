@@ -142,20 +142,20 @@ class LxPlatformSwitcher extends StatelessWidget {
               ),
             ),
         ],
+        // 胶囊形与旁边歌单/排行榜一致（xu 2026-12-15：不要圆形）：
+        // 同 padding/字号/圆角，底色保留平台色区分当前源
         child: Container(
-          width: 38,
-          height: 38,
-          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
           decoration: BoxDecoration(
             color: _dotColors[current] ?? AppColors.primary,
-            shape: BoxShape.circle,
+            borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
             LxPlatform.shortNameOf(current),
             style: const TextStyle(
-              fontSize: 12,
+              fontSize: 13.5,
               color: Colors.white,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),

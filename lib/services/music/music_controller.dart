@@ -875,9 +875,9 @@ class MusicController extends GetxService {
 
   /// 播放方式一键循环切（四档环：顺序播放→列表循环→单曲循环→
   /// 随机播放，状态机见 [musicCycleMode]）
-  void cycleMode({Rect? anchor}) {
+  void cycleMode({bool remind = true, Rect? anchor}) {
     final next = musicCycleMode(mode.value, shuffle.value);
-    _applyMode(next.mode, next.shuffle, anchor: anchor);
+    _applyMode(next.mode, next.shuffle, remind: remind, anchor: anchor);
   }
 
   /// 直接选定播放方式（播放页长按菜单）：[shuffle] 为真即随机播放，

@@ -482,9 +482,9 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
     );
     if (picked == null) return;
     if (picked == 'shuffle') {
-      c.setShuffle(true);
+      c.setShuffle(true, remind: false);
     } else {
-      c.selectMode(PlayRepeatMode.values.byName(picked));
+      c.selectMode(PlayRepeatMode.values.byName(picked), remind: false);
     }
   }
 
