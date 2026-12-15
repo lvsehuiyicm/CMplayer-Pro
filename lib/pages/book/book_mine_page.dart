@@ -105,8 +105,7 @@ class _BookMinePageState extends State<BookMinePage> {
       valueListenable: BookTheme.revision,
       builder: (context, _, _) => Scaffold(
       backgroundColor: BookTheme.scaffoldColor,
-      appBar: AppBar(toolbarHeight: 48, title: const Text('设置')),
-      body: Obx(() {
+      body: SafeArea(bottom: false, child: Obx(() {
         final sourceCount = LegadoSourceService.to.sources.length;
         final enabledCount = LegadoSourceService.to.enabled.length;
         return ListView(
@@ -147,7 +146,7 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
           ],
         );
-      }),
+      })),
       ),
     );
   }

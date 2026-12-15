@@ -178,8 +178,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: BookTheme.scaffoldColor,
-      appBar: AppBar(toolbarHeight: 48, title: const Text('发现')),
-      body: Obx(() {
+      body: SafeArea(bottom: false, child: Obx(() {
         final loaded = LegadoSourceService.to.loaded.value;
         final query = _query.value.trim().toLowerCase();
         final expanded = _expandedKey.value;
@@ -271,7 +270,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
             ),
           ],
         );
-      }),
+      })),
     );
   }
 }
