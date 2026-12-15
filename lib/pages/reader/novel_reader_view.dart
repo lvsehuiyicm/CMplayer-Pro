@@ -9,10 +9,12 @@ import 'package:ds_player/pages/reader/widgets/chapter_picker_sheet.dart';
 import 'package:ds_player/pages/reader/widgets/novel_page_body.dart';
 import 'package:ds_player/pages/reader/widgets/reader_bottom_bar.dart';
 import 'package:ds_player/pages/reader/widgets/reader_chapter_sheet.dart';
+import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
 import 'package:ds_player/pages/reader/widgets/reader_footer.dart';
 import 'package:ds_player/pages/reader/widgets/reader_settings_sheet.dart';
 import 'package:ds_player/pages/reader/widgets/reader_top_bar.dart';
 import 'package:ds_player/pages/reader/widgets/tts_bar.dart';
+import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/book/reader_tts_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/site/site_service.dart';
@@ -21,7 +23,12 @@ import 'package:ds_player/utils/app_background.dart';
 import 'package:ds_player/utils/reader_theme.dart';
 import 'package:ds_player/utils/tv_keys.dart';
 import 'package:flutter/services.dart'
-    show KeyDownEvent, KeyRepeatEvent, KeyUpEvent;
+    show
+        Clipboard,
+        ClipboardData,
+        KeyDownEvent,
+        KeyRepeatEvent,
+        KeyUpEvent;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -513,7 +520,10 @@ class _NovelReaderViewState extends State<NovelReaderView>
     double mBottom,
   ) {
     final media = MediaQuery.sizeOf(context);
-    final contentW = (media.width - 2 * s.pageMargin).clamp(80.0, 640.0);
+    final maxW = (s.dualPage && media.width > media.height)
+        ? 1100.0
+        : 640.0;
+    final contentW = (media.width - 2 * s.pageMargin).clamp(80.0, maxW);
     final titleH = _ChapterHeader.heightOf(s, singleLine: true);
     // 版心公式与渲染实际严格同式（2026-10-13 修页内容恒定溢出 1.5~8.5px
     // 黄黑条）：渲染侧从屏高里实际扣掉的是——章题区（mTop + vMarginTop +
@@ -574,6 +584,11 @@ class _NovelReaderViewState extends State<NovelReaderView>
       settings: s,
       palette: p,
       cover: s.pageMode != ReaderPageMode.horizontal,
+      highlights: [
+        for (final a in ReaderExtras.loadAnnotations(_extrasBookKey))
+          if (a.chapter == _reader.chapterIndex) a.quote,
+      ],
+      onSelectionAction: _onSelectionAction,
       onPageChanged: (page) {
         _pageIndex = page;
         _reader.reportScrollRatio((page + 0.5) / _pageCount);
@@ -704,17 +719,21 @@ class _NovelReaderViewState extends State<NovelReaderView>
 
   void _syncAutoScroll() {
     final s = _reader.novelSettings.value;
-    final should =
-        s.autoScroll &&
-        s.pageMode == ReaderPageMode.scroll &&
+    final should = s.autoScroll &&
         _reader.novel.value != null &&
         _reader.error.value.isEmpty;
     if (should && _autoTimer == null) {
       _stuckTicks = 0;
       _autoFlipPending = false;
+      final paging = _paging(s);
       _autoTimer = Timer.periodic(
-        const Duration(milliseconds: 16),
-        (_) => _autoTick(),
+        paging
+            ? Duration(
+                milliseconds:
+                    ((14 - s.autoScrollSpeed / 10).clamp(3.0, 14.0) * 1000)
+                        .round())
+            : const Duration(milliseconds: 16),
+        (_) => paging ? _pageBy(1) : _autoTick(),
       );
     } else if (!should && _autoTimer != null) {
       _autoTimer?.cancel();
@@ -759,6 +778,103 @@ class _NovelReaderViewState extends State<NovelReaderView>
     if (s.autoScroll) {
       _reader.updateNovelSettings(s.copyWith(autoScroll: false));
     }
+  }
+
+  // ===== 阅读 extras（Pro 0.0.23）：搜索/书签/笔记/选字 =====
+
+  String get _extrasBookKey {
+    if (_reader.isOffline) return _reader.offlineKey.value;
+    final detail = Get.find<DetailController>();
+    return NovelDownloadService.shelfKey(
+        detail.site.key, detail.vod.vodId);
+  }
+
+  void _jumpToChapterRatio(int chapter, double ratio) {
+    _pendingRatio = ratio;
+    _reader.novelScrollRatio = ratio;
+    unawaited(_reader.openChapter(chapter));
+  }
+
+  void _showBookSearch() {
+    if (!_reader.isOffline) {
+      SmartDialog.showToast('全书搜索在本地/已下载书可用');
+      return;
+    }
+    unawaited(showBookSearchSheet(
+      context,
+      bookKey: _extrasBookKey,
+      chapterTotal: _reader.chapterTotal,
+      onJump: _jumpToChapterRatio,
+    ));
+  }
+
+  Future<void> _addBookmark() async {
+    final titles = _reader.chapterTitles;
+    final chapter = _reader.chapterIndex;
+    final marks = NovelDownloadService.loadBookmarks(_extrasBookKey)
+      ..add({
+        'chapter': chapter,
+        'ratio': _reader.novelScrollRatio,
+        'label': chapter < titles.length ? titles[chapter] : '第 ${chapter + 1} 章',
+        'time': DateTime.now().millisecondsSinceEpoch,
+      });
+    await NovelDownloadService.saveBookmarks(_extrasBookKey, marks);
+    SmartDialog.showToast('书签已添加');
+  }
+
+  void _showNotes() {
+    unawaited(showAnnotationsSheet(
+      context,
+      bookKey: _extrasBookKey,
+      bookTitle: _reader.offlineItem?.vodName ?? '本书',
+      chapterTitles: _reader.chapterTitles,
+      onJump: (chapter, quote) => _jumpToChapterRatio(chapter, 0),
+    ));
+  }
+
+  Future<void> _onSelectionAction(String action, String text) async {
+    final quote = text.trim();
+    if (quote.isEmpty) return;
+    switch (action) {
+      case 'highlight':
+        await ReaderExtras.addAnnotation(_extrasBookKey,
+            chapter: _reader.chapterIndex, quote: quote);
+        SmartDialog.showToast('已划线');
+        if (mounted) setState(() {});
+      case 'note':
+        final note = await showNoteInputDialog(context);
+        if (note == null) return;
+        await ReaderExtras.addAnnotation(_extrasBookKey,
+            chapter: _reader.chapterIndex, quote: quote, note: note);
+        SmartDialog.showToast('笔记已保存');
+        if (mounted) setState(() {});
+      case 'lookup':
+        final ok = await ReaderExtras.lookupWord(quote);
+        if (!ok) SmartDialog.showToast('没找到词典应用，已复制选中的字');
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: quote));
+        SmartDialog.showToast('已复制');
+    }
+  }
+
+  NovelChapterContent? _transformCache;
+  String _transformKey = '';
+
+  NovelChapterContent _transformed(
+      NovelChapterContent content, NovelReaderSettings settings) {
+    final key = '${content.hashCode}|${settings.toSimplified}'
+        '|${ReaderExtras.rulesRevision}';
+    if (_transformKey == key && _transformCache != null) {
+      return _transformCache!;
+    }
+    final out = NovelChapterContent(
+      title: content.title,
+      content: ReaderExtras.transform(content.content,
+          simplified: settings.toSimplified),
+    );
+    _transformKey = key;
+    _transformCache = out;
+    return out;
   }
 
   // ===== 下载（docs/reader/READER-DESIGN.md §八 P2 选章对话框）=====
@@ -811,7 +927,10 @@ class _NovelReaderViewState extends State<NovelReaderView>
       onKeyEvent: _onKey,
       child: Obx(() {
         final reader = _reader;
-        final content = reader.novel.value;
+        final rawContent = reader.novel.value;
+        final content = rawContent == null
+            ? null
+            : _transformed(rawContent, reader.novelSettings.value);
         final loading = reader.loading.value;
         final error = reader.error.value;
         final settings = reader.novelSettings.value;
@@ -906,6 +1025,13 @@ class _NovelReaderViewState extends State<NovelReaderView>
                                 pendingRatio: _pendingRatio,
                                 onRatioRestored: () => _pendingRatio = null,
                                 reader: reader,
+                                highlights: [
+                                  for (final a in ReaderExtras
+                                      .loadAnnotations(_extrasBookKey))
+                                    if (a.chapter == reader.chapterIndex)
+                                      a.quote,
+                                ],
+                                onSelectionAction: _onSelectionAction,
                               ),
                       ),
                     ),
@@ -992,6 +1118,9 @@ class _NovelReaderViewState extends State<NovelReaderView>
                           ? null
                           : () => Get.toNamed('/reader'),
                       onDownload: reader.isOffline ? null : _download,
+                      onSearch: _showBookSearch,
+                      onBookmark: () => unawaited(_addBookmark()),
+                      onNotes: _showNotes,
                       onTts: () {
                         final tts = ReaderTtsService.instance;
                         if (tts.active.value) {
@@ -1010,7 +1139,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
                 curve: Curves.easeInOut,
                 left: 0,
                 right: 0,
-                bottom: _chromeVisible ? 48 : 0,
+                bottom: _chromeVisible ? 96 : 0,
                 child: const ReaderTtsBar(),
               ),
               // chrome：底栏
@@ -1025,7 +1154,18 @@ class _NovelReaderViewState extends State<NovelReaderView>
                       duration: const Duration(milliseconds: 300),
                       curve: Curves.easeInOut,
                       offset: _chromeVisible ? Offset.zero : const Offset(0, 1),
-                      child: ReaderBottomBar(controller: reader),
+                      child: ReaderBottomBar(
+                        controller: reader,
+                        onTts: () {
+                          final tts = ReaderTtsService.instance;
+                          if (tts.active.value) {
+                            unawaited(tts.stop());
+                          } else {
+                            unawaited(tts.start(reader));
+                          }
+                        },
+                        onSettings: () => ReaderSettingsSheet.show(context),
+                      ),
                     ),
                   ),
                 ),
@@ -1064,6 +1204,8 @@ class _ChapterBody extends StatefulWidget {
     required this.pendingRatio,
     required this.onRatioRestored,
     required this.reader,
+    this.highlights = const [],
+    this.onSelectionAction,
   });
 
   final ScrollController scroll;
@@ -1080,6 +1222,8 @@ class _ChapterBody extends StatefulWidget {
   final double? pendingRatio;
   final VoidCallback onRatioRestored;
   final ReaderController reader;
+  final List<String> highlights;
+  final void Function(String action, String text)? onSelectionAction;
 
   @override
   State<_ChapterBody> createState() => _ChapterBodyState();
@@ -1141,6 +1285,67 @@ class _ChapterBodyState extends State<_ChapterBody> {
     Future.delayed(const Duration(milliseconds: 500), apply);
   }
 
+  TextSpan _highlightSpan(String para, TextStyle style) {
+    final quotes =
+        widget.highlights.where((q) => q.isNotEmpty && para.contains(q));
+    if (quotes.isEmpty) return TextSpan(text: para, style: style);
+    final spans = <TextSpan>[];
+    var rest = para;
+    while (rest.isNotEmpty) {
+      String? hit;
+      var at = -1;
+      for (final q in quotes) {
+        final i = rest.indexOf(q);
+        if (i >= 0 && (at < 0 || i < at)) {
+          at = i;
+          hit = q;
+        }
+      }
+      if (hit == null || at < 0) {
+        spans.add(TextSpan(text: rest, style: style));
+        break;
+      }
+      if (at > 0) spans.add(TextSpan(text: rest.substring(0, at), style: style));
+      spans.add(TextSpan(
+        text: hit,
+        style: style.copyWith(backgroundColor: const Color(0xFFFFE58A)),
+      ));
+      rest = rest.substring(at + hit.length);
+    }
+    return TextSpan(children: spans);
+  }
+
+  Widget _selectionMenu(BuildContext menuContext,
+      EditableTextState editableState, String para) {
+    final selection = editableState.textEditingValue.selection;
+    final selected = selection.isValid && !selection.isCollapsed
+        ? para.substring(
+            selection.start.clamp(0, para.length),
+            selection.end.clamp(0, para.length),
+          )
+        : '';
+    void act(String action) {
+      editableState.hideToolbar();
+      widget.onSelectionAction?.call(action, selected);
+    }
+
+    return AdaptiveTextSelectionToolbar(
+      anchors: editableState.contextMenuAnchors,
+      children: [
+        for (final (label, action) in const [
+          ('划线', 'highlight'),
+          ('笔记', 'note'),
+          ('查词', 'lookup'),
+          ('复制', 'copy'),
+        ])
+          TextButton(
+            onPressed: selected.isEmpty ? null : () => act(action),
+            child: Text(label),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.settings;
@@ -1198,7 +1403,13 @@ class _ChapterBodyState extends State<_ChapterBody> {
                       // 空行占位 = 一个行高（与翻页排版同语义）
                       return Center(
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 640),
+                          constraints: BoxConstraints(
+                              maxWidth: (s.dualPage &&
+                                      MediaQuery.sizeOf(context).width >
+                                          MediaQuery.sizeOf(context).height)
+                                  ? 1100
+                                  : 640,
+                            ),
                           child: Container(
                             width: double.infinity,
                             padding: EdgeInsets.only(
@@ -1206,7 +1417,15 @@ class _ChapterBodyState extends State<_ChapterBody> {
                             ),
                             child: para.trim().isEmpty
                                 ? SizedBox(height: s.fontSize * s.lineHeight)
-                                : Text(para, style: bodyStyle),
+                                : SelectableText.rich(
+                                    _highlightSpan(para, bodyStyle),
+                                    contextMenuBuilder:
+                                        (menuContext, editableState) =>
+                                            _selectionMenu(
+                                                menuContext,
+                                                editableState,
+                                                para),
+                                  ),
                           ),
                         ),
                       );

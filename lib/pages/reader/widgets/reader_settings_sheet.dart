@@ -6,6 +6,7 @@ import 'package:ds_player/pages/common/focus/ds_focus_scope.dart';
 import 'package:ds_player/pages/common/focus/ds_focusable.dart';
 import 'package:ds_player/pages/common/focus/tv_slider.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
+import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
 import 'package:ds_player/services/media/reader_font_service.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
 import 'package:ds_player/utils/app_colors.dart';
@@ -468,11 +469,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
       children: [
         const _SectionLabel('翻页模式'),
         _PageModeSeg(
-          // simul = Pro 预留：落盘值命中时按 cover 显示选中态（view 层
-          // 同款回落），三可选项恒有归属
-          value: s.pageMode == ReaderPageMode.simul
-              ? ReaderPageMode.cover
-              : s.pageMode,
+          value: s.pageMode,
           onChanged: (m) => update2(reader, (n) => n.copyWith(pageMode: m)),
         ),
         _SwitchRow(
@@ -505,24 +502,43 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
               update2(reader, (n) => n.copyWith(showProgress: v)),
         ),
         _SwitchRow(
-          label: '自动滚动',
-          hint: scrollOnly ? null : '仅滚动模式可用',
-          value: s.autoScroll && scrollOnly,
-          onChanged: scrollOnly
-              ? (v) => update2(reader, (n) => n.copyWith(autoScroll: v))
-              : null,
+          label: '自动翻页',
+          hint: scrollOnly ? '滚动模式自动滚动' : '翻页模式定时翻页',
+          value: s.autoScroll,
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(autoScroll: v)),
         ),
         // 置灰仍展示（知情性）：焦点跳过（onChanged null → 不进焦点链）
         _SliderRow(
-          label: '滚动速度',
+          label: '翻页速度',
           value: s.autoScrollSpeed,
           min: 1,
           max: 100,
           step: 1,
           display: s.autoScrollSpeed.round().toString(),
-          enabled: scrollOnly,
           onChanged: (v) =>
               update2(reader, (n) => n.copyWith(autoScrollSpeed: v)),
+        ),
+        _SwitchRow(
+          label: '繁体转简体',
+          value: s.toSimplified,
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(toSimplified: v)),
+        ),
+        _SwitchRow(
+          label: '横屏双页',
+          hint: '原版阅读横屏双栏；txt 横屏版心放宽',
+          value: s.dualPage,
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(dualPage: v)),
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.cleaning_services_outlined),
+          title: const Text('净化替换'),
+          subtitle: const Text('广告字/错字自己设规则换掉'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => unawaited(showReplaceRulesSheet(context)),
         ),
         // 只读行不进焦点链（TV 惯例：无动作项不抢焦点）
         Padding(
@@ -1225,6 +1241,7 @@ class _PageModeSeg extends StatelessWidget {
         opt(ReaderPageMode.scroll, _PageModeIconKind.scroll, '滚动'),
         opt(ReaderPageMode.horizontal, _PageModeIconKind.swipe, '左右滑动'),
         opt(ReaderPageMode.cover, _PageModeIconKind.cover, '覆盖'),
+        opt(ReaderPageMode.simul, _PageModeIconKind.book, '仿真'),
       ],
     );
   }

@@ -1,9 +1,12 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 import 'dart:convert' show latin1;
 import 'dart:io' show File;
 
+import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
+import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfx/pdfx.dart';
@@ -29,6 +32,9 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   /// PDF 书签目录（尽力解析 /Outlines；压缩对象流的 PDF 解析不到，
   /// 目录里只剩跳页——如实不装有）
   List<({String title, int page})> _outline = const [];
+  Timer? _autoTimer;
+  bool _autoPage = false;
+  double _autoSpeed = 50;
 
   @override
   void initState() {
@@ -70,6 +76,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
 
   @override
   void dispose() {
+    _autoTimer?.cancel();
     _controller?.dispose();
     super.dispose();
   }
@@ -130,9 +137,12 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
 
   Future<void> _showTocAndJump(PdfControllerPinch controller) async {
     final pageController = TextEditingController();
+    final searchController = TextEditingController();
+    var query = '';
     await showModalBottomSheet<void>(
       context: context,
-      builder: (sheetContext) => SafeArea(
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (_, setSheetState) => SafeArea(
         child: SizedBox(
           height: MediaQuery.sizeOf(sheetContext).height * 0.75,
           child: Column(
@@ -169,14 +179,31 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                   ],
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  controller: searchController,
+                  decoration: const InputDecoration(
+                    hintText: '搜目录标题…',
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setSheetState(() => query = v.trim()),
+                ),
+              ),
               Expanded(
                 child: _outline.isEmpty
                     ? const Center(
                         child: Text('这本 PDF 没有可读的书签目录，可用上方跳页'))
                     : ListView.builder(
-                        itemCount: _outline.length,
+                        itemCount: _outline
+                            .where((e) =>
+                                query.isEmpty || e.title.contains(query))
+                            .length,
                         itemBuilder: (_, i) {
-                          final e = _outline[i];
+                          final e = _outline
+                              .where((e) =>
+                                  query.isEmpty || e.title.contains(query))
+                              .elementAt(i);
                           return ListTile(
                             dense: true,
                             title: Text(e.title,
@@ -199,9 +226,127 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
             ],
           ),
         ),
+        ),
       ),
     );
     pageController.dispose();
+    searchController.dispose();
+  }
+
+  void _syncAutoPage() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    if (!_autoPage) return;
+    final seconds = (14 - _autoSpeed / 10).clamp(3.0, 14.0);
+    _autoTimer = Timer.periodic(
+      Duration(milliseconds: (seconds * 1000).round()),
+      (_) {
+        final controller = _controller;
+        if (controller == null) return;
+        if (_page >= _totalPages) {
+          setState(() => _autoPage = false);
+          _syncAutoPage();
+          SmartDialog.showToast('已是最后一页');
+          return;
+        }
+        unawaited(controller.nextPage(
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        ));
+      },
+    );
+  }
+
+  Future<void> _addBookmark() async {
+    final marks = NovelDownloadService.loadBookmarks(widget.item.key)
+      ..add({
+        'chapter': _page - 1,
+        'ratio': 0,
+        'label': '第 $_page 页',
+        'time': DateTime.now().millisecondsSinceEpoch,
+      });
+    await NovelDownloadService.saveBookmarks(widget.item.key, marks);
+    SmartDialog.showToast('书签已添加');
+  }
+
+  Future<void> _addNote() async {
+    final note = await showNoteInputDialog(context);
+    if (note == null || note.isEmpty) return;
+    await ReaderExtras.addAnnotation(widget.item.key,
+        chapter: _page - 1, quote: '第 $_page 页', note: note);
+    SmartDialog.showToast('笔记已保存');
+  }
+
+  void _showNotes() {
+    unawaited(showAnnotationsSheet(
+      context,
+      bookKey: widget.item.key,
+      bookTitle: widget.item.vodName,
+      chapterTitles: [
+        for (var i = 0; i < _totalPages; i++) '第 ${i + 1} 页',
+      ],
+      onJump: (chapter, quote) {
+        final controller = _controller;
+        if (controller == null) return;
+        unawaited(controller.animateToPage(
+          pageNumber: (chapter + 1).clamp(1, _totalPages),
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        ));
+      },
+    ));
+  }
+
+  Future<void> _showSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (_, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('自动翻页'),
+                  value: _autoPage,
+                  onChanged: (v) {
+                    setState(() => _autoPage = v);
+                    setSheetState(() {});
+                    _syncAutoPage();
+                  },
+                ),
+                Row(
+                  children: [
+                    const SizedBox(width: 72, child: Text('翻页速度')),
+                    Expanded(
+                      child: Slider(
+                        value: _autoSpeed,
+                        min: 1,
+                        max: 100,
+                        onChanged: (v) {
+                          setState(() => _autoSpeed = v);
+                          setSheetState(() {});
+                          _syncAutoPage();
+                        },
+                      ),
+                    ),
+                    SizedBox(
+                        width: 36, child: Text(_autoSpeed.round().toString())),
+                  ],
+                ),
+                const Text(
+                  'PDF 是原版页面：划线/繁转简/净化/双页不适用于 PDF，'
+                  '双指缩放看图，书签笔记按页保存。',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _onPageChanged(int page) {
@@ -228,6 +373,26 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
           style: const TextStyle(fontSize: 15),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.bookmark_add_outlined),
+            tooltip: '加书签',
+            onPressed: () => unawaited(_addBookmark()),
+          ),
+          IconButton(
+            icon: const Icon(Icons.note_add_outlined),
+            tooltip: '写笔记',
+            onPressed: () => unawaited(_addNote()),
+          ),
+          IconButton(
+            icon: const Icon(Icons.sticky_note_2_outlined),
+            tooltip: '笔记列表',
+            onPressed: _showNotes,
+          ),
+          IconButton(
+            icon: const Icon(Icons.tune_outlined),
+            tooltip: '设置',
+            onPressed: () => unawaited(_showSettings()),
+          ),
           if (_controller != null)
             IconButton(
               icon: const Icon(Icons.list_alt_outlined),
@@ -283,6 +448,27 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
           height: 48,
           child: Row(
             children: [
+              Expanded(
+                flex: 2,
+                child: Slider(
+                  value: _totalPages <= 1
+                      ? 0
+                      : (_page - 1) / (_totalPages - 1),
+                  onChanged: _totalPages <= 1
+                      ? null
+                      : (v) {
+                          final target =
+                              (v * (_totalPages - 1)).round() + 1;
+                          if (target != _page) {
+                            unawaited(controller.animateToPage(
+                              pageNumber: target,
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeOut,
+                            ));
+                          }
+                        },
+                ),
+              ),
               Expanded(
                 child: TextButton(
                   onPressed: _page > 1

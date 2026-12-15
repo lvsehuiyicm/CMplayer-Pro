@@ -14,6 +14,9 @@ class ReaderTopBar extends StatelessWidget {
     this.onFullscreen,
     this.onDownload,
     this.onTts,
+    this.onSearch,
+    this.onBookmark,
+    this.onNotes,
     this.seedNode,
   });
 
@@ -33,6 +36,9 @@ class ReaderTopBar extends StatelessWidget {
 
   /// 听书（系统 TTS，Pro）
   final VoidCallback? onTts;
+  final VoidCallback? onSearch;
+  final VoidCallback? onBookmark;
+  final VoidCallback? onNotes;
 
   /// chrome 焦点移交种子（升级稿 §8.2）：OK 唤出 chrome 时焦点落
   /// 第一个可见按钮，方向键自然落入 SDK 默认遍历（修 TV 不可达实锤）
@@ -77,6 +83,27 @@ class ReaderTopBar extends StatelessWidget {
                 tooltip: '章节列表',
                 onPressed: onChapters,
               ),
+              if (onSearch != null)
+                IconButton(
+                  icon: const Icon(Icons.search_outlined),
+                  color: AppColors.text1,
+                  tooltip: '全书搜索',
+                  onPressed: onSearch,
+                ),
+              if (onBookmark != null)
+                IconButton(
+                  icon: const Icon(Icons.bookmark_add_outlined),
+                  color: AppColors.text1,
+                  tooltip: '加书签',
+                  onPressed: onBookmark,
+                ),
+              if (onNotes != null)
+                IconButton(
+                  icon: const Icon(Icons.sticky_note_2_outlined),
+                  color: AppColors.text1,
+                  tooltip: '划线笔记',
+                  onPressed: onNotes,
+                ),
               IconButton(
                 icon: const Icon(Icons.text_fields),
                 color: AppColors.text1,

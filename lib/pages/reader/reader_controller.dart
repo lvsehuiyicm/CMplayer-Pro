@@ -49,6 +49,8 @@ class NovelReaderSettings {
   final bool autoScroll; // 自动滚动（仅滚动模式；触摸/按键即关）
   final double autoScrollSpeed; // 1–100，默认 50
   final double dimLevel; // 阅读亮度遮罩 0–0.5，默认 0（遮罩法，勿碰系统亮度）
+  final bool toSimplified; // 繁转简（Pro 0.0.23）
+  final bool dualPage; // 横屏双页（Pro 0.0.23，原版阅读 CSS 双栏）
 
   const NovelReaderSettings({
     this.theme = ReaderThemeMode.adaptive,
@@ -69,6 +71,8 @@ class NovelReaderSettings {
     this.autoScroll = false,
     this.autoScrollSpeed = 50,
     this.dimLevel = 0,
+    this.toSimplified = false,
+    this.dualPage = false,
   });
 
   /// 版心之外固定占用的页脚行高：三开关全关时为 0（纯沉浸不占位）。
@@ -95,6 +99,8 @@ class NovelReaderSettings {
     bool? autoScroll,
     double? autoScrollSpeed,
     double? dimLevel,
+    bool? toSimplified,
+    bool? dualPage,
   }) =>
       NovelReaderSettings(
         theme: theme ?? this.theme,
@@ -115,6 +121,8 @@ class NovelReaderSettings {
         autoScroll: autoScroll ?? this.autoScroll,
         autoScrollSpeed: autoScrollSpeed ?? this.autoScrollSpeed,
         dimLevel: dimLevel ?? this.dimLevel,
+        toSimplified: toSimplified ?? this.toSimplified,
+        dualPage: dualPage ?? this.dualPage,
       );
 
   Map<String, dynamic> toJson() => {
@@ -136,6 +144,8 @@ class NovelReaderSettings {
         'autoScroll': autoScroll,
         'autoScrollSpeed': autoScrollSpeed,
         'dimLevel': dimLevel,
+        'toSimplified': toSimplified,
+        'dualPage': dualPage,
       };
 
   factory NovelReaderSettings.fromJson(dynamic raw) {
@@ -160,10 +170,10 @@ class NovelReaderSettings {
       pageMargin: numv('pageMargin', 24, 8, 48),
       vMarginTop: numv('vMarginTop', 16, 8, 48),
       vMarginBottom: numv('vMarginBottom', 16, 8, 48),
-      // pageMode clamp 到可选用域 0–2：simul(3) = Pro 预留口子不可选，
-      // 越界/手改/存量 simul 值统一在此回落 cover（view 层兜底双保险）
+      // pageMode 全域可选（Pro 0.0.23 起仿真可选项，txt 按覆盖式
+      // 渲染、原版阅读按左右滑+翻页动画）
       pageMode: ReaderPageMode.values[
-          ((m['pageMode'] as num?)?.toInt() ?? 0).clamp(0, 2)],
+          ((m['pageMode'] as num?)?.toInt() ?? 0).clamp(0, 3)],
       keepAwake: m['keepAwake'] == true,
       showClock: m['showClock'] != false,
       showProgress: m['showProgress'] != false,
@@ -171,6 +181,8 @@ class NovelReaderSettings {
       autoScroll: m['autoScroll'] == true,
       autoScrollSpeed: numv('autoScrollSpeed', 50, 1, 100),
       dimLevel: numv('dimLevel', 0, 0, 0.5),
+      toSimplified: m['toSimplified'] == true,
+      dualPage: m['dualPage'] == true,
     );
   }
 }

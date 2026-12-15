@@ -1,7 +1,7 @@
 import 'package:ds_player/pages/reader/page_compositor.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/utils/reader_theme.dart';
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 翻页模式正文（READER-UPGRADE-DESIGN.md §6.1 + 用户实锤补章题）：
 /// 水平 PageView，置于固定章题（view 层 _ChapterHeader）之下——页面内
@@ -17,6 +17,8 @@ class NovelPageBody extends StatelessWidget {
     required this.palette,
     required this.cover,
     required this.onPageChanged,
+    this.highlights = const [],
+    this.onSelectionAction,
   });
 
   final PageController controller;
@@ -25,6 +27,8 @@ class NovelPageBody extends StatelessWidget {
   final ReaderPalette palette;
   final bool cover;
   final ValueChanged<int> onPageChanged;
+  final List<String> highlights;
+  final void Function(String action, String text)? onSelectionAction;
 
   @override
   Widget build(BuildContext context) {
@@ -46,6 +50,8 @@ class NovelPageBody extends StatelessWidget {
           settings: settings,
           style: style,
           textColor: palette.text,
+          highlights: highlights,
+          onSelectionAction: onSelectionAction,
         );
         return cover
             ? _PinnedPage(controller: controller, index: i, child: page)
@@ -61,6 +67,8 @@ Widget buildReaderPageContent({
   required NovelReaderSettings settings,
   required PageLayoutStyle style,
   required Color textColor,
+  List<String> highlights = const [],
+  void Function(String action, String text)? onSelectionAction,
 }) {
   return Padding(
     // 版心三向边距 + 4：与排版 viewport 扣除一致（view 层计算处同式）
@@ -76,12 +84,50 @@ Widget buildReaderPageContent({
         for (final line in page.lines)
           line.isBlank
               ? SizedBox(height: line.height)
-              : Text(
+              : SelectableText(
                   line.text,
-                  style: style.textStyle(color: textColor),
+                  style: style.textStyle(
+                    color: textColor,
+                  ).copyWith(
+                    backgroundColor: highlights.any(
+                            (q) => q.isNotEmpty && line.text.contains(q))
+                        ? const Color(0xFFFFE58A)
+                        : null,
+                  ),
                   maxLines: 1,
-                  softWrap: false,
                   textDirection: TextDirection.ltr,
+                  contextMenuBuilder: (menuContext, editableState) {
+                    final selection =
+                        editableState.textEditingValue.selection;
+                    final selected =
+                        selection.isValid && !selection.isCollapsed
+                            ? line.text.substring(
+                                selection.start
+                                    .clamp(0, line.text.length),
+                                selection.end.clamp(0, line.text.length),
+                              )
+                            : '';
+                    return AdaptiveTextSelectionToolbar(
+                      anchors: editableState.contextMenuAnchors,
+                      children: [
+                        for (final (label, action) in const [
+                          ('划线', 'highlight'),
+                          ('笔记', 'note'),
+                          ('查词', 'lookup'),
+                          ('复制', 'copy'),
+                        ])
+                          TextButton(
+                            onPressed: selected.isEmpty
+                                ? null
+                                : () {
+                                    editableState.hideToolbar();
+                                    onSelectionAction?.call(action, selected);
+                                  },
+                            child: Text(label),
+                          ),
+                      ],
+                    );
+                  },
                 ),
       ],
     ),

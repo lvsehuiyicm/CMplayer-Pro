@@ -11,9 +11,16 @@ import 'package:material_ui/material_ui.dart';
 /// 强制不可聚焦，遥控焦点会跳过它（用户实锤「上一章没法获取焦点」）；
 /// 边界时按钮保持可焦，OK 给 toast 反馈。
 class ReaderBottomBar extends StatelessWidget {
-  const ReaderBottomBar({super.key, required this.controller});
+  const ReaderBottomBar({
+    super.key,
+    required this.controller,
+    this.onTts,
+    this.onSettings,
+  });
 
   final ReaderController controller;
+  final VoidCallback? onTts;
+  final VoidCallback? onSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -22,11 +29,43 @@ class ReaderBottomBar extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 48,
+          height: 96,
           child: Obx(() {
             final total = controller.chapterTotal;
             final cur = controller.chapterIndex;
-            return Row(
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Slider(
+                        value: total <= 1 ? 0 : cur / (total - 1),
+                        onChanged: total <= 1
+                            ? null
+                            : (v) {
+                                final target = (v * (total - 1)).round();
+                                if (target != cur) {
+                                  controller.openChapter(target);
+                                }
+                              },
+                      ),
+                    ),
+                    if (onTts != null)
+                      IconButton(
+                        icon: const Icon(Icons.headphones_outlined),
+                        tooltip: '听书',
+                        onPressed: onTts,
+                      ),
+                    if (onSettings != null)
+                      IconButton(
+                        icon: const Icon(Icons.tune_outlined),
+                        tooltip: '设置',
+                        onPressed: onSettings,
+                      ),
+                  ],
+                ),
+                Row(
               children: [
                 Expanded(
                   child: TextButton(
@@ -69,6 +108,8 @@ class ReaderBottomBar extends StatelessWidget {
                       ),
                     ),
                   ),
+                ),
+                ],
                 ),
               ],
             );

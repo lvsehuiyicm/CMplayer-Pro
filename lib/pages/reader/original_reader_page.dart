@@ -4,7 +4,9 @@ import 'dart:io' show File;
 
 import 'package:ds_player/common/widgets/app_sheet.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart'
-    show NovelReaderSettings;
+    show NovelReaderSettings, ReaderPageMode;
+import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
+import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/media/reader_font_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
@@ -13,7 +15,7 @@ import 'package:ds_player/utils/storage.dart';
 import 'package:ds_player/utils/storage_key.dart';
 import 'package:ds_player/utils/storage_pref.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData, MethodChannel;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' as iaw;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -43,6 +45,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   bool _ready = false;
   bool _chrome = true;
   Timer? _saveTimer;
+  Timer? _autoTimer;
   final FlutterTts _tts = FlutterTts();
   bool _ttsPlaying = false;
   int _ttsGeneration = 0;
@@ -71,12 +74,14 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
       return;
     }
     setState(() => _ready = true);
+    _syncAutoPage();
     unawaited(_checkMissingFont());
   }
 
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _autoTimer?.cancel();
     _ttsGeneration++;
     unawaited(_tts.stop());
     NovelDownloadService.to.updateReadProgress(item.key, _chapter, _ratio);
@@ -121,6 +126,17 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
             ? 'body,body *{font-family:${genericCss[family]} !important;}'
             : "body,body *{font-family:'CmBookFont',"
                 "'${family.replaceAll("'", '')}',serif !important;}";
+    final paged = _settings.pageMode == ReaderPageMode.horizontal ||
+        _settings.pageMode == ReaderPageMode.simul ||
+        _settings.pageMode == ReaderPageMode.cover;
+    final landscape = mounted &&
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    final columns = (_settings.dualPage && landscape)
+        ? 'column-count:2;column-gap:32px;'
+        : paged
+            ? 'column-width:100vw;column-gap:0;overflow-x:auto;'
+                'scroll-snap-type:x mandatory;height:100vh;'
+            : '';
     return '$face'
         'html{background:${_cssColor(palette.background)} !important;}'
         'body{background:${_cssColor(palette.background)} !important;'
@@ -128,7 +144,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         'font-size:${_settings.fontSize}px !important;'
         'line-height:${_settings.lineHeight} !important;'
         'padding:12px ${_settings.pageMargin}px 48px !important;'
-        'word-break:break-word;}'
+        'word-break:break-word;$columns}'
+        'mark.cm-hl{background:#ffe58a;color:inherit;'
+        'border-radius:2px;padding:0 1px;}'
         'p{line-height:${_settings.lineHeight} !important;}'
         'img{max-width:100% !important;height:auto !important;}'
         '$fontRule';
@@ -419,6 +437,35 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     SmartDialog.showToast('字体库已扫描，重新点字体选择');
   }
 
+  /// 点按分区：左右滑/仿真时左右三分翻页，中间（及上下滚任意处）
+  /// 开关上下栏
+  Future<void> _onTapZone(double x) async {
+    final paged = _settings.pageMode == ReaderPageMode.horizontal ||
+        _settings.pageMode == ReaderPageMode.simul ||
+        _settings.pageMode == ReaderPageMode.cover;
+    if (!paged || (x > 0.33 && x < 0.67)) {
+      if (mounted) setState(() => _chrome = !_chrome);
+      return;
+    }
+    final dir = x <= 0.33 ? -1 : 1;
+    final result = await _web?.evaluateJavascript(source: '''
+      (function(){
+        var h=document.documentElement;
+        var maxX=h.scrollWidth-h.clientWidth;
+        if($dir>0 && h.scrollLeft>=maxX-4) return 'end';
+        if($dir<0 && h.scrollLeft<=4) return 'start';
+        h.scrollBy({left:$dir*h.clientWidth,behavior:'smooth'});
+        return 'ok';
+      })();
+    ''');
+    final state = result?.toString() ?? '';
+    if (state.contains('end') && _chapter < _total - 1) {
+      _loadChapter(_chapter + 1);
+    } else if (state.contains('start') && _chapter > 0) {
+      _loadChapter(_chapter - 1);
+    }
+  }
+
   // ===== 目录 / 书签 =====
 
   Future<void> _showToc() async {
@@ -537,19 +584,154 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
 
   // ===== 查词 / 听书 =====
 
-  static const _dictionaryChannel = MethodChannel('dsplayer/dictionary');
-
   Future<void> _lookup() async {
-    final text = _selection.trim();
-    if (text.isEmpty) return;
-    String? via;
-    try {
-      via = await _dictionaryChannel
-          .invokeMethod<String>('lookup', {'text': text});
-    } catch (_) {}
-    if (via == null) {
-      await Clipboard.setData(ClipboardData(text: text));
-      SmartDialog.showToast('没找到词典应用，已复制选中的字');
+    final ok = await ReaderExtras.lookupWord(_selection);
+    if (!ok) SmartDialog.showToast('没找到词典应用，已复制选中的字');
+  }
+
+  // ===== 划线 / 笔记 / 搜索（Pro 0.0.23）=====
+
+  Future<void> _highlightSelection({String note = ''}) async {
+    final quote = _selection.trim();
+    if (quote.isEmpty) return;
+    await ReaderExtras.addAnnotation(item.key,
+        chapter: _chapter, quote: quote, note: note);
+    await _web?.evaluateJavascript(source: '''
+      (function(){
+        var sel=window.getSelection();
+        if(!sel.rangeCount) return;
+        var range=sel.getRangeAt(0);
+        var mark=document.createElement('mark');
+        mark.className='cm-hl';
+        try{ range.surroundContents(mark); }
+        catch(e){
+          mark.appendChild(range.extractContents());
+          range.insertNode(mark);
+        }
+        sel.removeAllRanges();
+      })();
+    ''');
+    if (mounted) setState(() => _selection = '');
+    SmartDialog.showToast(note.isEmpty ? '已划线' : '笔记已保存');
+  }
+
+  Future<void> _noteSelection() async {
+    final note = await showNoteInputDialog(context);
+    if (note == null) return;
+    await _highlightSelection(note: note);
+  }
+
+  void _showAnnotations() {
+    unawaited(showAnnotationsSheet(
+      context,
+      bookKey: item.key,
+      bookTitle: item.vodName,
+      chapterTitles: _titles,
+      onJump: (chapter, quote) => _loadChapter(chapter),
+    ));
+  }
+
+  void _showBookSearch() {
+    unawaited(showBookSearchSheet(
+      context,
+      bookKey: item.key,
+      chapterTotal: _total,
+      onJump: (chapter, ratio) => _loadChapter(chapter, ratio: ratio),
+    ));
+  }
+
+  /// 章加载后：净化/繁转简变换文本节点 + 重画本章划线
+  Future<void> _applyExtrasJs() async {
+    final web = _web;
+    if (web == null) return;
+    final payload = jsonEncode(ReaderExtras.transformPayload(
+        simplified: _settings.toSimplified));
+    final quotes = jsonEncode([
+      for (final a in ReaderExtras.loadAnnotations(item.key))
+        if (a.chapter == _chapter) a.quote,
+    ]);
+    await web.evaluateJavascript(source: '''
+      (function(){
+        var data=$payload;
+        if(data.rules.length || data.t2s){
+          var walker=document.createTreeWalker(
+              document.body, NodeFilter.SHOW_TEXT);
+          var nodes=[];
+          while(walker.nextNode()) nodes.push(walker.currentNode);
+          nodes.forEach(function(n){
+            var t=n.nodeValue;
+            data.rules.forEach(function(r){
+              t=t.split(r[0]).join(r[1]);
+            });
+            if(data.t2s){
+              t=t.split('').map(function(c){
+                return data.t2s[c]||c;
+              }).join('');
+            }
+            n.nodeValue=t;
+          });
+        }
+        var quotes=$quotes;
+        quotes.forEach(function(q){
+          if(!q) return;
+          var walker=document.createTreeWalker(
+              document.body, NodeFilter.SHOW_TEXT);
+          var node;
+          while(node=walker.nextNode()){
+            var at=node.nodeValue.indexOf(q);
+            if(at<0) continue;
+            var range=document.createRange();
+            range.setStart(node,at);
+            range.setEnd(node,at+q.length);
+            var mark=document.createElement('mark');
+            mark.className='cm-hl';
+            try{ range.surroundContents(mark); }catch(e){}
+            break;
+          }
+        });
+      })();
+    ''');
+  }
+
+  // ===== 自动翻页（Pro 0.0.23）=====
+
+  void _syncAutoPage() {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    if (!_settings.autoScroll) return;
+    final seconds = (14 - _settings.autoScrollSpeed / 10).clamp(3.0, 14.0);
+    _autoTimer = Timer.periodic(
+      Duration(milliseconds: (seconds * 1000).round()),
+      (_) => unawaited(_autoPageTick()),
+    );
+  }
+
+  Future<void> _autoPageTick() async {
+    final web = _web;
+    if (web == null || !mounted) return;
+    final paged = _settings.pageMode != ReaderPageMode.scroll;
+    final result = await web.evaluateJavascript(source: '''
+      (function(){
+        var h=document.documentElement;
+        if($paged){
+          var maxX=h.scrollWidth-h.clientWidth;
+          if(h.scrollLeft>=maxX-4) return 'end';
+          h.scrollBy({left:h.clientWidth,behavior:'smooth'});
+          return 'ok';
+        }
+        var max=h.scrollHeight-h.clientHeight;
+        if(h.scrollTop>=max-4) return 'end';
+        h.scrollBy({top:h.clientHeight*0.9,behavior:'smooth'});
+        return 'ok';
+      })();
+    ''');
+    if (result?.toString().contains('end') == true) {
+      if (_chapter < _total - 1) {
+        _loadChapter(_chapter + 1);
+      } else {
+        _updateSettings(_settings.copyWith(autoScroll: false));
+        SmartDialog.showToast('已是最后一章');
+      }
     }
   }
 
@@ -594,34 +776,120 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     GStorage.setting.put(
         SettingBoxKey.readerNovelSettings, jsonEncode(next.toJson()));
     unawaited(_applyCss());
+    _syncAutoPage();
   }
 
   Future<void> _showSettings() async {
     await showAppSheetBox<void>(
       context,
       builder: (sheetContext) => StatefulBuilder(
-        builder: (_, setSheetState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _sliderRow('字号', _settings.fontSize, 14, 32, (v) {
-                  _updateSettings(_settings.copyWith(fontSize: v));
-                  setSheetState(() {});
-                }),
-                _sliderRow('行距', _settings.lineHeight, 1.4, 2.4, (v) {
-                  _updateSettings(_settings.copyWith(lineHeight: v));
-                  setSheetState(() {});
-                }),
-                _sliderRow('页边距', _settings.pageMargin, 8, 48, (v) {
-                  _updateSettings(_settings.copyWith(pageMargin: v));
-                  setSheetState(() {});
-                }),
-              ],
+        builder: (_, setSheetState) {
+          void update(NovelReaderSettings next) {
+            _updateSettings(next);
+            setSheetState(() {});
+          }
+
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.85,
+              ),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                children: [
+                  _sliderRow('字号', _settings.fontSize, 14, 32,
+                      (v) => update(_settings.copyWith(fontSize: v))),
+                  _sliderRow('行距', _settings.lineHeight, 1.4, 2.4,
+                      (v) => update(_settings.copyWith(lineHeight: v))),
+                  _sliderRow('页边距', _settings.pageMargin, 8, 48,
+                      (v) => update(_settings.copyWith(pageMargin: v))),
+                  const Divider(),
+                  const Text('翻页方式',
+                      style: TextStyle(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final (mode, label) in const [
+                        (ReaderPageMode.scroll, '上下滚'),
+                        (ReaderPageMode.horizontal, '左右滑'),
+                        (ReaderPageMode.simul, '仿真翻页'),
+                      ])
+                        ChoiceChip(
+                          label: Text(label),
+                          selected: _settings.pageMode == mode,
+                          onSelected: (_) =>
+                              update(_settings.copyWith(pageMode: mode)),
+                        ),
+                    ],
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('自动翻页'),
+                    subtitle: const Text('按速度自动翻，章尾自动下一章'),
+                    value: _settings.autoScroll,
+                    onChanged: (v) =>
+                        update(_settings.copyWith(autoScroll: v)),
+                  ),
+                  _sliderRow('翻页速度', _settings.autoScrollSpeed, 1, 100,
+                      (v) =>
+                          update(_settings.copyWith(autoScrollSpeed: v))),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('繁体转简体'),
+                    value: _settings.toSimplified,
+                    onChanged: (v) {
+                      update(_settings.copyWith(toSimplified: v));
+                      _loadChapter(_chapter, ratio: _ratio);
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('横屏双页'),
+                    subtitle: const Text('横屏时像摊开一本书两栏'),
+                    value: _settings.dualPage,
+                    onChanged: (v) =>
+                        update(_settings.copyWith(dualPage: v)),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.cleaning_services_outlined),
+                    title: const Text('净化替换'),
+                    subtitle: const Text('广告字/错字自己设规则换掉'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => unawaited(showReplaceRulesSheet(
+                      sheetContext,
+                      onChanged: () => _loadChapter(_chapter, ratio: _ratio),
+                    )),
+                  ),
+                  const Divider(),
+                  const Text('护眼主题',
+                      style: TextStyle(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final (mode, label) in const [
+                        (ReaderThemeMode.adaptive, '跟随'),
+                        (ReaderThemeMode.paper, '纸白'),
+                        (ReaderThemeMode.parchment, '羊皮'),
+                        (ReaderThemeMode.green, '护眼绿'),
+                        (ReaderThemeMode.night, '夜间'),
+                      ])
+                        ChoiceChip(
+                          label: Text(label),
+                          selected: _settings.theme == mode,
+                          onSelected: (_) =>
+                              update(_settings.copyWith(theme: mode)),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -685,9 +953,19 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                       ),
                     ),
                     IconButton(
+                      icon: const Icon(Icons.search_outlined),
+                      tooltip: '全书搜索',
+                      onPressed: _showBookSearch,
+                    ),
+                    IconButton(
                       icon: const Icon(Icons.bookmark_add_outlined),
                       tooltip: '加书签',
                       onPressed: () => unawaited(_addBookmark()),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.sticky_note_2_outlined),
+                      tooltip: '划线笔记',
+                      onPressed: _showAnnotations,
                     ),
                   ],
                 ),
@@ -731,15 +1009,26 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                         )
                         ..addJavaScriptHandler(
                           handlerName: 'cmTap',
-                          callback: (_) {
-                            if (mounted) {
-                              setState(() => _chrome = !_chrome);
-                            }
+                          callback: (args) {
+                            final x = args.isEmpty
+                                ? 0.5
+                                : double.tryParse(args.first.toString()) ??
+                                    0.5;
+                            unawaited(_onTapZone(x));
+                          },
+                        )
+                        ..addJavaScriptHandler(
+                          handlerName: 'cmImage',
+                          callback: (args) {
+                            if (args.isEmpty || !mounted) return;
+                            unawaited(showReaderImageViewer(
+                                context, args.first.toString()));
                           },
                         );
                       },
                       onLoadStop: (controller, url) async {
                         await _applyCss();
+                        await _applyExtrasJs();
                         await controller.evaluateJavascript(source: '''
                           (function(){
                             if(window.__cmHooked) return;
@@ -763,13 +1052,23 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                             document.addEventListener('touchstart',function(e){
                               sx=e.touches[0].clientX;sy=e.touches[0].clientY;st=Date.now();
                             },{passive:true});
+                            document.addEventListener('click',function(e){
+                              if(e.target && e.target.tagName==='IMG' &&
+                                 e.target.src){
+                                window.flutter_inappwebview.callHandler(
+                                    'cmImage', e.target.src);
+                              }
+                            });
                             document.addEventListener('touchend',function(e){
                               var t=e.changedTouches[0];
                               if(Date.now()-st<250 &&
                                  Math.abs(t.clientX-sx)<10 &&
                                  Math.abs(t.clientY-sy)<10 &&
-                                 !window.getSelection().toString()){
-                                window.flutter_inappwebview.callHandler('cmTap');
+                                 !window.getSelection().toString() &&
+                                 !(e.target && e.target.tagName==='IMG')){
+                                window.flutter_inappwebview.callHandler(
+                                    'cmTap',
+                                    (t.clientX/window.innerWidth).toFixed(3));
                               }
                             },{passive:true});
                           })();
@@ -794,44 +1093,62 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                     ),
             ),
             if (_selection.trim().isNotEmpty)
-              Material(
-                color: AppColors.bgSurface,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 16),
-                        child: Text(
-                          _selection.trim(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: () => unawaited(_lookup()),
-                      icon: const Icon(Icons.menu_book_outlined, size: 18),
-                      label: const Text('查词'),
-                    ),
-                    TextButton.icon(
-                      onPressed: () async {
-                        await Clipboard.setData(
-                            ClipboardData(text: _selection.trim()));
-                        SmartDialog.showToast('已复制');
-                      },
-                      icon: const Icon(Icons.copy_outlined, size: 18),
-                      label: const Text('复制'),
-                    ),
-                  ],
-                ),
+              SelectionActionBar(
+                selection: _selection,
+                onHighlight: () => unawaited(_highlightSelection()),
+                onNote: () => unawaited(_noteSelection()),
+                onLookup: () => unawaited(_lookup()),
+                onCopy: () async {
+                  await Clipboard.setData(
+                      ClipboardData(text: _selection.trim()));
+                  SmartDialog.showToast('已复制');
+                },
               ),
             if (_chrome)
               Material(
                 color: AppColors.bgSurface.withValues(alpha: 0.95),
                 child: SafeArea(
                   top: false,
-                  child: Row(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(left: 16),
+                            child: Text(
+                              '${_chapter + 1}/$_total',
+                              style: TextStyle(
+                                  fontSize: 12, color: AppColors.text2),
+                            ),
+                          ),
+                          Expanded(
+                            child: Slider(
+                              value: _total <= 1
+                                  ? 0
+                                  : _chapter / (_total - 1),
+                              onChanged: _total <= 1
+                                  ? null
+                                  : (v) {
+                                      final target =
+                                          (v * (_total - 1)).round();
+                                      if (target != _chapter) {
+                                        _loadChapter(target);
+                                      }
+                                    },
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(right: 16),
+                            child: Text(
+                              '${(_ratio * 100).round()}%',
+                              style: TextStyle(
+                                  fontSize: 12, color: AppColors.text2),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
                       _barButton(Icons.list_alt_outlined, '目录',
@@ -858,6 +1175,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                           () => unawaited(_toggleTts())),
                       _barButton(Icons.tune_outlined, '设置',
                           () => unawaited(_showSettings())),
+                      ],
+                      ),
                     ],
                   ),
                 ),
