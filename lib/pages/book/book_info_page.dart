@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
 import 'package:ds_player/router/app_pages.dart' show Routes;
 
@@ -9,8 +10,6 @@ import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
-import 'package:ds_player/utils/app_background.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -107,7 +106,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(
         title: const Text('书籍详情'),
         actions: [
@@ -134,7 +133,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                 children: [
                   Text(error,
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: AppColors.text2)),
+                      style: TextStyle(color: BookTheme.text2)),
                   const SizedBox(height: 16),
                   FilledButton(onPressed: _load, child: const Text('重试')),
                 ],
@@ -169,7 +168,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                             style: TextStyle(
                                 fontSize: 19,
                                 fontWeight: FontWeight.w600,
-                                color: AppColors.text1)),
+                                color: BookTheme.text1)),
                         const SizedBox(height: 6),
                         Text(
                           [
@@ -177,13 +176,13 @@ class _BookInfoPageState extends State<BookInfoPage> {
                             book.sourceName,
                           ].join(' · '),
                           style:
-                              TextStyle(fontSize: 13, color: AppColors.text3),
+                              TextStyle(fontSize: 13, color: BookTheme.text3),
                         ),
                         if (book.kind.isNotEmpty) ...[
                           const SizedBox(height: 4),
                           Text(book.kind,
                               style: TextStyle(
-                                  fontSize: 12, color: AppColors.text3)),
+                                  fontSize: 12, color: BookTheme.text3)),
                         ],
                         if (book.lastChapter.isNotEmpty) ...[
                           const SizedBox(height: 4),
@@ -191,7 +190,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                  fontSize: 12, color: AppColors.text3)),
+                                  fontSize: 12, color: BookTheme.text3)),
                         ],
                       ],
                     ),
@@ -207,7 +206,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                   maxLines: 6,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      fontSize: 13, height: 1.5, color: AppColors.text2),
+                      fontSize: 13, height: 1.5, color: BookTheme.text2),
                 ),
               ),
             Padding(
@@ -243,7 +242,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                   style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.text1)),
+                      color: BookTheme.text1)),
             ),
             for (var i = 0; i < chapters.length; i++)
               ListTile(
@@ -255,8 +254,8 @@ class _BookInfoPageState extends State<BookInfoPage> {
                   style: TextStyle(
                     fontSize: 14,
                     color: chapters[i].isVolume
-                        ? AppColors.text3
-                        : AppColors.text1,
+                        ? BookTheme.text3
+                        : BookTheme.text1,
                     fontWeight: chapters[i].isVolume
                         ? FontWeight.w600
                         : FontWeight.w400,
@@ -315,7 +314,7 @@ class _SwitchSourcePageState extends State<SwitchSourcePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(title: Text('换源 · ${widget.item.vodName}')),
       body: Obx(() {
         final searching = _searching.value;
@@ -325,7 +324,7 @@ class _SwitchSourcePageState extends State<SwitchSourcePage> {
             child: searching
                 ? const CircularProgressIndicator()
                 : Text('其它书源没找到这本书',
-                    style: TextStyle(color: AppColors.text3)),
+                    style: TextStyle(color: BookTheme.text3)),
           );
         }
         return Column(

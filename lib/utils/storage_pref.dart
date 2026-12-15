@@ -249,6 +249,13 @@ abstract final class Pref {
   static void setShelfLayoutMode(String v) =>
       _setting.put(SettingBoxKey.shelfLayoutMode, v);
 
+  /// 书籍主题色调 id（follow 跟随应用默认，其余见 BookTheme）
+  static String get bookTheme =>
+      _setting.get(SettingBoxKey.bookTheme, defaultValue: 'follow');
+
+  static void setBookTheme(String v) =>
+      _setting.put(SettingBoxKey.bookTheme, v);
+
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static int get episodeColumns =>
       _setting.get(SettingBoxKey.episodeColumns, defaultValue: 4);

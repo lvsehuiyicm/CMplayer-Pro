@@ -155,6 +155,16 @@ class LegadoSourceService extends GetxService {
     await _persist();
   }
 
+  /// 批量删除（书源校验删不可用）：一次落盘，返回实际删掉个数
+  Future<int> removeMany(Iterable<LegadoSource> targets) async {
+    final keys = {for (final t in targets) t.key};
+    final before = sources.length;
+    sources.removeWhere((s) => keys.contains(s.key));
+    final removed = before - sources.length;
+    if (removed > 0) await _persist();
+    return removed;
+  }
+
   Future<void> _persist() async {
     try {
       final dir = Directory(path.dirname(_file.path));

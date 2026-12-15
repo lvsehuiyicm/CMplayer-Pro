@@ -1,14 +1,13 @@
 import 'dart:async' show unawaited;
 
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
-import 'package:ds_player/utils/app_background.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -117,7 +116,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
             Expanded(
               child: Text(
                 error,
-                style: TextStyle(fontSize: 13, color: AppColors.text3),
+                style: TextStyle(fontSize: 13, color: BookTheme.text3),
               ),
             ),
             TextButton(
@@ -134,7 +133,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
         child: Text(
           '这个书源没有发现分类',
-          style: TextStyle(fontSize: 13, color: AppColors.text3),
+          style: TextStyle(fontSize: 13, color: BookTheme.text3),
         ),
       );
     }
@@ -152,7 +151,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.text2,
+                    color: BookTheme.text2,
                   ),
                 ),
               ),
@@ -178,7 +177,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(toolbarHeight: 48, title: const Text('发现')),
       body: Obx(() {
         final loaded = LegadoSourceService.to.loaded.value;
@@ -214,7 +213,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                   prefixIcon: const Icon(Icons.search, size: 20),
                   isDense: true,
                   filled: true,
-                  fillColor: AppColors.bgSurface,
+                  fillColor: BookTheme.surface,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(24),
                     borderSide: BorderSide.none,
@@ -227,7 +226,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                   ? Center(
                       child: Text(
                         loaded ? '没有匹配的书源' : '正在加载书源…',
-                        style: TextStyle(color: AppColors.text3),
+                        style: TextStyle(color: BookTheme.text3),
                       ),
                     )
                   : ListView.builder(
@@ -245,7 +244,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 15,
-                                  color: AppColors.text1,
+                                  color: BookTheme.text1,
                                 ),
                               ),
                               subtitle: source.group.isEmpty
@@ -259,7 +258,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                                 isOpen
                                     ? Icons.expand_less
                                     : Icons.chevron_right,
-                                color: AppColors.text3,
+                                color: BookTheme.text3,
                               ),
                               onTap: () => unawaited(_toggle(source)),
                             ),
@@ -335,7 +334,7 @@ class _BookExploreListPageState extends State<BookExploreListPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(
         toolbarHeight: 48,
         title: Text(
@@ -356,7 +355,7 @@ class _BookExploreListPageState extends State<BookExploreListPage> {
                   ? Center(
                       child: Text(
                         loading ? '正在加载…' : (error.isEmpty ? '暂无书籍' : error),
-                        style: TextStyle(color: AppColors.text3),
+                        style: TextStyle(color: BookTheme.text3),
                       ),
                     )
                   : ListView.builder(

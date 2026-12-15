@@ -1,11 +1,10 @@
 import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
-import 'package:ds_player/utils/app_background.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,7 +29,7 @@ class BookReadingRecordPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(toolbarHeight: 48, title: const Text('阅读记录')),
       body: Obx(() {
         final items = NovelDownloadService.to.items.values
@@ -42,7 +41,7 @@ class BookReadingRecordPage extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             child: Text(
               '书架里还没有书，去搜索或发现里找一本',
-              style: TextStyle(color: AppColors.text3),
+              style: TextStyle(color: BookTheme.text3),
             ),
           );
         }

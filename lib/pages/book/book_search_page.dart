@@ -1,5 +1,6 @@
 import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
 
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
@@ -7,8 +8,6 @@ import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
-import 'package:ds_player/utils/app_background.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -80,7 +79,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(
         toolbarHeight: 48,
         title: const Text('搜书'),
@@ -130,7 +129,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                   searching
                       ? '正在搜 $done/$total 个书源，已找到 $count 本…'
                       : '搜完 $total 个书源，共 $count 本',
-                  style: TextStyle(fontSize: 12, color: AppColors.text3),
+                  style: TextStyle(fontSize: 12, color: BookTheme.text3),
                 ),
               ),
             );
@@ -152,7 +151,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 return Center(
                   child: Text(
                     searching ? '正在搜索…' : '输入书名，点搜索',
-                    style: TextStyle(color: AppColors.text3),
+                    style: TextStyle(color: BookTheme.text3),
                   ),
                 );
               }

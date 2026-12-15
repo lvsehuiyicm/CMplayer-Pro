@@ -1,11 +1,12 @@
 import 'dart:async' show unawaited;
 
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
+import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/book/book_source_check_page.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
-import 'package:ds_player/utils/app_background.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -136,7 +137,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(
         title: const Text('书源管理'),
         actions: [
@@ -186,6 +187,18 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
             ),
           ),
           Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () =>
+                    goInstant(() => const BookSourceCheckPage()),
+                icon: const Icon(Icons.fact_check_outlined, size: 18),
+                label: const Text('书源校验（测全部源，删不可用的）'),
+              ),
+            ),
+          ),
+          Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: ClearableTextField(
               controller: _filter,
@@ -210,7 +223,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                   padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
                   child: Text(
                     '共 $total 个书源，启用 $enabled 个',
-                    style: TextStyle(fontSize: 12, color: AppColors.text3),
+                    style: TextStyle(fontSize: 12, color: BookTheme.text3),
                   ),
                 ),
                 if (groups.isNotEmpty)
@@ -253,13 +266,13 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
               if (_svc.sources.isEmpty) {
                 return Center(
                   child: Text('还没有书源，点上边导入书源包',
-                      style: TextStyle(color: AppColors.text3)),
+                      style: TextStyle(color: BookTheme.text3)),
                 );
               }
               if (visible.isEmpty) {
                 return Center(
                   child: Text('没有符合筛选的书源',
-                      style: TextStyle(color: AppColors.text3)),
+                      style: TextStyle(color: BookTheme.text3)),
                 );
               }
               return ListView.builder(
@@ -278,7 +291,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                       ].join(' · '),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: AppColors.text3),
+                      style: TextStyle(fontSize: 12, color: BookTheme.text3),
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,

@@ -3,6 +3,8 @@ import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/router/app_pages.dart' show Routes;
 
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
+import 'package:ds_player/pages/book/book_theme_page.dart';
 import 'package:ds_player/pages/downloads/downloads_page.dart';
 import 'package:ds_player/services/media/image_cache.dart';
 import 'package:ds_player/utils/extension/num_ext.dart' show formatBytes;
@@ -10,7 +12,6 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
-import 'package:ds_player/utils/app_background.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -100,8 +101,10 @@ class _BookMinePageState extends State<BookMinePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppBackground.scaffoldColor,
+    return ValueListenableBuilder<int>(
+      valueListenable: BookTheme.revision,
+      builder: (context, _, _) => Scaffold(
+      backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(toolbarHeight: 48, title: const Text('设置')),
       body: Obx(() {
         final sourceCount = LegadoSourceService.to.sources.length;
@@ -129,6 +132,14 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
+              leading: const Icon(Icons.palette_outlined),
+              title: const Text('主题设置'),
+              subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => goInstant(() => const BookThemePage()),
+            ),
+            const Divider(height: 1),
+            ListTile(
               leading: const Icon(Icons.storage_outlined),
               title: const Text('存储占用'),
               trailing: const Icon(Icons.chevron_right),
@@ -137,6 +148,7 @@ class _BookMinePageState extends State<BookMinePage> {
           ],
         );
       }),
+      ),
     );
   }
 }

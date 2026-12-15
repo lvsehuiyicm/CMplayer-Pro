@@ -1,13 +1,14 @@
 import 'package:ds_player/common/t4_image.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_info_page.dart';
 import 'package:ds_player/services/book/legado_models.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 无封面书脊卡（xu 2026-12-15 照阅读）：浅色书脊面 +
-/// 书名居中显示，左侧一道装订线。封面加载失败也回落到它，
-/// 不再是灰图标/单字块。
+/// 无封面书脊卡（xu 2026-12-15 照阅读）：书脊面 + 书名居中，
+/// 左侧一道装订线。底色走 BookTheme 与背景同色调（主题设置
+/// 换色调/换应用主题都跟着变），不再固定绿色。封面加载失败
+/// 也回落到它，不再是灰图标/单字块。
 class BookSpineCover extends StatelessWidget {
   const BookSpineCover({super.key, required this.title});
 
@@ -15,44 +16,51 @@ class BookSpineCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox.expand(
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFFE6EDE2), Color(0xFFD3DECF)],
-          ),
-        ),
-        child: Stack(
-          children: [
-            const Positioned(
-              left: 5,
-              top: 0,
-              bottom: 0,
-              child: SizedBox(
-                width: 1,
-                child: ColoredBox(color: Color(0x33000000)),
-              ),
+    return ValueListenableBuilder<int>(
+      valueListenable: BookTheme.revision,
+      builder: (context, _, _) => SizedBox.expand(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [BookTheme.spineTop, BookTheme.spineBottom],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
-              child: Center(
-                child: Text(
-                  title,
-                  maxLines: 6,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    height: 1.35,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF33402F),
+          ),
+          child: Stack(
+            children: [
+              Positioned(
+                left: 5,
+                top: 0,
+                bottom: 0,
+                child: SizedBox(
+                  width: 1,
+                  child: ColoredBox(
+                    color: BookTheme.isDark
+                        ? const Color(0x33FFFFFF)
+                        : const Color(0x33000000),
                   ),
                 ),
               ),
-            ),
-          ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+                child: Center(
+                  child: Text(
+                    title,
+                    maxLines: 6,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.35,
+                      fontWeight: FontWeight.w600,
+                      color: BookTheme.spineText,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -107,13 +115,13 @@ class BookResultTile extends StatelessWidget {
         book.name,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 15, color: AppColors.text1),
+        style: TextStyle(fontSize: 15, color: BookTheme.text1),
       ),
       subtitle: Text(
         book.intro.isNotEmpty ? '$sub\n${book.intro}' : sub,
         maxLines: 3,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 12, color: AppColors.text3),
+        style: TextStyle(fontSize: 12, color: BookTheme.text3),
       ),
       isThreeLine: book.intro.isNotEmpty,
       onTap: () => goInstant(() => BookInfoPage(book: book)),
@@ -136,12 +144,12 @@ class NoBookSourceHint extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.library_books_outlined,
-                size: 52, color: AppColors.text3),
+                size: 52, color: BookTheme.text3),
             const SizedBox(height: 14),
             Text(
               '还没有书源，先导入书源包就能搜书看书',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 15, color: AppColors.text2),
+              style: TextStyle(fontSize: 15, color: BookTheme.text2),
             ),
             const SizedBox(height: 16),
             FilledButton(

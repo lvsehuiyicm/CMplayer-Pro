@@ -3,7 +3,9 @@ import 'dart:io' show Directory, File;
 
 import 'package:collection/collection.dart';
 import 'package:ds_player/models/t4/t4.dart';
+import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/app_sheet.dart';
+import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/common/widgets/states.dart';
@@ -56,6 +58,12 @@ class _ShelfPageState extends State<ShelfPage> {
   /// （书源搜索出来的，含已下载）/ 2 本地（本地导入）
   int _sourceFilter = 0;
 
+  /// 书架内搜书名（xu 2026-12-15 加回）：顶行搜索图标展开
+  /// 输入行，按书名/作者过滤自己书架，不恢复旧顶栏。
+  bool _shelfSearchOpen = false;
+  String _shelfKeyword = '';
+  final _shelfSearchController = TextEditingController();
+
   // ===== 本地书文件夹导入（xu 2026-12-14：自己选本地文件夹）=====
   /// 已选导入文件夹物理路径（Pref 持久化，'' = 未选；页内镜像驱动行显隐）
   String _bookFolder = Pref.bookImportFolder;
@@ -76,6 +84,7 @@ class _ShelfPageState extends State<ShelfPage> {
     'shelf.importFolder': _pickBookFolder,
     'shelf.rescanFolder': _rescanBookFolder,
     'shelf.search': _openBookSearch,
+    'shelf.localSearch': _toggleShelfSearch,
     'shelf.stat': _showStorageStat,
     'shelf.open.online': _openFirstOnline,
   };
@@ -88,6 +97,7 @@ class _ShelfPageState extends State<ShelfPage> {
 
   @override
   void dispose() {
+    _shelfSearchController.dispose();
     UiActions.unbindOwner('shelf');
     super.dispose();
   }
@@ -101,6 +111,16 @@ class _ShelfPageState extends State<ShelfPage> {
 
   void _openBookSearch() =>
       unawaited(goInstant(() => const BookSearchPage()));
+
+  void _toggleShelfSearch() {
+    setState(() {
+      _shelfSearchOpen = !_shelfSearchOpen;
+      if (!_shelfSearchOpen) {
+        _shelfKeyword = '';
+        _shelfSearchController.clear();
+      }
+    });
+  }
 
   Future<void> _clearAll() async {
     final service = NovelDownloadService.to;
@@ -458,15 +478,20 @@ class _ShelfPageState extends State<ShelfPage> {
   @override
   Widget build(BuildContext context) {
     final service = NovelDownloadService.to;
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            _bookFolderBar(),
-            _filterBar(),
-            _readingRecordBar(),
-            Expanded(child: _grid(service)),
-          ],
+    return ValueListenableBuilder<int>(
+      valueListenable: BookTheme.revision,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: BookTheme.scaffoldColor,
+        body: SafeArea(
+          child: Column(
+            children: [
+              _bookFolderBar(),
+              if (_shelfSearchOpen) _shelfSearchBar(),
+              _filterBar(),
+              _readingRecordBar(),
+              Expanded(child: _grid(service)),
+            ],
+          ),
         ),
       ),
     );
@@ -508,16 +533,16 @@ class _ShelfPageState extends State<ShelfPage> {
                 _importStatus.isEmpty ? '正在导入…' : _importStatus,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13.5, color: AppColors.text2),
+                style: TextStyle(fontSize: 13.5, color: BookTheme.text2),
               ),
             ),
           ] else ...[
             Expanded(
               child: Text(
-                _bookFolder.isEmpty ? '本地书文件夹：未选择' : '本地书文件夹：$folderName',
+                _bookFolder.isEmpty ? '文件夹：未选择' : '文件夹：$folderName',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13.5, color: AppColors.text2),
+                style: TextStyle(fontSize: 13.5, color: BookTheme.text2),
               ),
             ),
             if (_bookFolder.isNotEmpty)
@@ -529,10 +554,22 @@ class _ShelfPageState extends State<ShelfPage> {
             TextButton(
               style: compact,
               onPressed: _pickBookFolder,
-              child: const Text('选择文件夹导入', style: TextStyle(fontSize: 13.5)),
+              child: const Text('文件夹导入', style: TextStyle(fontSize: 13.5)),
             ),
             IconButton(
-              icon: const Icon(Icons.upload_file_outlined, size: 19),
+              icon: Icon(
+                Icons.search,
+                size: 19,
+                color: _shelfSearchOpen ? AppColors.primary : BookTheme.text2,
+              ),
+              tooltip: '搜书架里的书',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              onPressed: _toggleShelfSearch,
+            ),
+            IconButton(
+              icon: Icon(Icons.upload_file_outlined, size: 19, color: BookTheme.text2),
               tooltip: '导入本地书（txt/epub/mobi/azw3/pdf）',
               visualDensity: VisualDensity.compact,
               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
@@ -544,7 +581,7 @@ class _ShelfPageState extends State<ShelfPage> {
                   // ignore: invalid_use_of_protected_member
                   NovelDownloadService.to.items.value.isNotEmpty
                   ? IconButton(
-                      icon: const Icon(Icons.delete_outline, size: 19),
+                      icon: Icon(Icons.delete_outline, size: 19, color: BookTheme.text2),
                       tooltip: '清空书架',
                       visualDensity: VisualDensity.compact,
                       constraints: const BoxConstraints(
@@ -558,6 +595,24 @@ class _ShelfPageState extends State<ShelfPage> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  /// 书架内搜书名输入行（顶行搜索图标展开）：按书名/作者
+  /// 过滤自己书架，关掉即清关键词恢复全量。
+  Widget _shelfSearchBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+      child: ClearableTextField(
+        controller: _shelfSearchController,
+        autofocus: true,
+        decoration: const InputDecoration(
+          hintText: '搜书架里的书名/作者',
+          prefixIcon: Icon(Icons.search, size: 20),
+          isDense: true,
+        ),
+        onChanged: (v) => setState(() => _shelfKeyword = v.trim()),
       ),
     );
   }
@@ -595,7 +650,7 @@ class _ShelfPageState extends State<ShelfPage> {
               width: 44,
               height: 36,
               child: Material(
-                color: AppColors.bgSurface,
+                color: BookTheme.surface,
                 borderRadius: BorderRadius.circular(18),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(18),
@@ -605,7 +660,7 @@ class _ShelfPageState extends State<ShelfPage> {
                         ? Icons.view_list_outlined
                         : Icons.grid_view_outlined,
                     size: 20,
-                    color: AppColors.text2,
+                    color: BookTheme.text2,
                   ),
                 ),
               ),
@@ -637,7 +692,7 @@ class _ShelfPageState extends State<ShelfPage> {
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: AppColors.bgSurface,
+            color: BookTheme.surface,
             borderRadius: BorderRadius.circular(16),
             border: AppColors.cardBorder,
             boxShadow: AppColors.cardShadow,
@@ -667,7 +722,7 @@ class _ShelfPageState extends State<ShelfPage> {
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w600,
-                              color: AppColors.text1,
+                              color: BookTheme.text1,
                             ),
                           ),
                           const SizedBox(height: 2),
@@ -677,7 +732,7 @@ class _ShelfPageState extends State<ShelfPage> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12.5,
-                              color: AppColors.text3,
+                              color: BookTheme.text3,
                             ),
                           ),
                         ],
@@ -686,7 +741,7 @@ class _ShelfPageState extends State<ShelfPage> {
                     Icon(
                       Icons.chevron_right,
                       size: 22,
-                      color: AppColors.text3,
+                      color: BookTheme.text3,
                     ),
                   ],
                 ),
@@ -714,7 +769,7 @@ class _ShelfPageState extends State<ShelfPage> {
     return SizedBox(
       height: 36,
       child: Material(
-        color: selected ? AppColors.primary : AppColors.bgSurface,
+        color: selected ? AppColors.primary : BookTheme.surface,
         borderRadius: BorderRadius.circular(18),
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
@@ -724,7 +779,7 @@ class _ShelfPageState extends State<ShelfPage> {
               label,
               style: TextStyle(
                 fontSize: 13,
-                color: selected ? Colors.white : AppColors.text2,
+                color: selected ? Colors.white : BookTheme.text2,
               ),
             ),
           ),
@@ -738,7 +793,13 @@ class _ShelfPageState extends State<ShelfPage> {
       // ignore: invalid_use_of_protected_member
       final all = service.items.value.values.toList()
         ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
+      final kw = _shelfKeyword.toLowerCase();
       var books = all.where((it) {
+        if (kw.isNotEmpty &&
+            !it.vodName.toLowerCase().contains(kw) &&
+            !it.author.toLowerCase().contains(kw)) {
+          return false;
+        }
         // 来源一行筛选：在线 = 非本地导入（书源书含已下载）
         switch (_sourceFilter) {
           case 1:
@@ -751,12 +812,15 @@ class _ShelfPageState extends State<ShelfPage> {
 
       if (books.isEmpty && all.isEmpty) {
         return const EmptyState(
-          '书架还是空的——在小说源详情页点「下载」，或点文件夹行导入图标/「选择文件夹导入」收书进来（txt/epub/mobi/azw3/pdf）',
+          '书架还是空的——在小说源详情页点「下载」，或点文件夹行导入图标/「文件夹导入」收书进来（txt/epub/mobi/azw3/pdf）',
           icon: Icons.menu_book_outlined,
         );
       }
       if (books.isEmpty) {
-        return const EmptyState('该筛选下没有书', icon: Icons.filter_alt_off_outlined);
+        return EmptyState(
+          kw.isNotEmpty ? '书架里没找到「$_shelfKeyword」' : '该筛选下没有书',
+          icon: Icons.filter_alt_off_outlined,
+        );
       }
 
       // 条目级菜单 id（⋮ 与长按同函数）：覆盖式重绑幂等
@@ -813,7 +877,7 @@ class _ShelfPageState extends State<ShelfPage> {
                               style: TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w600,
-                                color: AppColors.text1,
+                                color: BookTheme.text1,
                               ),
                             ),
                           ),
@@ -824,14 +888,14 @@ class _ShelfPageState extends State<ShelfPage> {
                                 vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: AppColors.bgHover,
+                                color: BookTheme.hover,
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Text(
                                 '${item.chapterTotal}',
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: AppColors.text3,
+                                  color: BookTheme.text3,
                                 ),
                               ),
                             ),
@@ -851,7 +915,7 @@ class _ShelfPageState extends State<ShelfPage> {
                   icon: Icon(
                     Icons.more_vert,
                     size: 20,
-                    color: AppColors.text3,
+                    color: BookTheme.text3,
                   ),
                   onPressed: () => _bookMenu(item),
                 ),
@@ -868,14 +932,14 @@ class _ShelfPageState extends State<ShelfPage> {
       padding: const EdgeInsets.only(bottom: 3),
       child: Row(
         children: [
-          Icon(icon, size: 14, color: AppColors.text3),
+          Icon(icon, size: 14, color: BookTheme.text3),
           const SizedBox(width: 5),
           Expanded(
             child: Text(
               text,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.5, color: AppColors.text3),
+              style: TextStyle(fontSize: 12.5, color: BookTheme.text3),
             ),
           ),
         ],
@@ -918,13 +982,13 @@ class _ShelfPageState extends State<ShelfPage> {
             item.vodName,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12.5, color: AppColors.text1),
+            style: TextStyle(fontSize: 12.5, color: BookTheme.text1),
           ),
           Text(
             _subtitleOf(item),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 10.5, color: AppColors.text3),
+            style: TextStyle(fontSize: 10.5, color: BookTheme.text3),
           ),
         ],
       ),
@@ -1019,7 +1083,7 @@ class _ShelfPageState extends State<ShelfPage> {
     ];
     final action = await showAppSheetBox<String>(
       context,
-      backgroundColor: AppColors.bgSurface,
+      backgroundColor: BookTheme.surface,
       builder: (_) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1037,7 +1101,7 @@ class _ShelfPageState extends State<ShelfPage> {
                     fontSize: 13,
                     color: value == 'remove'
                         ? AppColors.danger
-                        : AppColors.text1,
+                        : BookTheme.text1,
                   ),
                 ),
                 onTap: () => Get.back(result: value),
