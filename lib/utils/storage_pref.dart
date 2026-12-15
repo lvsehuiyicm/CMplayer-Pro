@@ -1067,6 +1067,21 @@ abstract final class Pref {
   static set musicShuffle(bool v) =>
       _setting.put(SettingBoxKey.musicShuffle, v);
 
+  /// 歌单收藏卡独立播放方式（0顺序/1列表循环/2单曲循环/3随机，
+  /// 默认列表循环；与历史卡、全局方式互不影响，xu 2026-12-15）
+  static int get musicFavCardMode =>
+      _setting.get(SettingBoxKey.musicFavCardMode, defaultValue: 1);
+
+  static set musicFavCardMode(int v) =>
+      _setting.put(SettingBoxKey.musicFavCardMode, v);
+
+  /// 歌单历史卡独立播放方式（同上编码）
+  static int get musicHistoryCardMode =>
+      _setting.get(SettingBoxKey.musicHistoryCardMode, defaultValue: 1);
+
+  static set musicHistoryCardMode(int v) =>
+      _setting.put(SettingBoxKey.musicHistoryCardMode, v);
+
   /// 音乐悬浮球位置（相对比例 [dx, dy]）
   static List<double>? get musicFabPos {
     final v = _setting.get(SettingBoxKey.musicFabPos);

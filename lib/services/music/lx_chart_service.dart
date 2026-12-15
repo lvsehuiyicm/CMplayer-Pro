@@ -302,6 +302,7 @@ abstract final class LxChartService {
         LxPlatform.kw => await _kwLyric(info.songmid),
         LxPlatform.tx => await _txLyric(info.songmid),
         LxPlatform.wy => await _wyLyric(info.songmid),
+        LxPlatform.kg => await _kgLyric(info),
         _ => null,
       };
     } catch (_) {
@@ -309,24 +310,47 @@ abstract final class LxChartService {
     }
   }
 
-  /// 按歌名+歌手搜平台拿歌词兜底（xu 2026-12-15「怎么都
-  /// 没有歌词，要默认加载」）：音源 lyric 与本平台 id 歌词都
-  /// 拿不到时（酷狗轨/本地轨/历史轨无平台 id），依次搜
-  /// 酷我/QQ/网易云，歌名歌手最像的一首取其歌词。
+  /// 按歌名+歌手搜平台拿歌词兜底（xu 2026-12-15「歌词
+  /// 一直加载不出来」定罪修复）：
+  /// ①旧实现四平台串行、每步 15s 超时，最坏挂一分钟；
+  /// ②关键词带歌手时酷我搜索回垃圾结果（实测「无期 音乐
+  /// 怪人」首条青衣），只搜歌名反而对版；
+  /// ③只试最像一首：网易云「无期-音乐怪人」本身无歌词
+  /// （实测 lyric 空），同名其他版本有词却不试；
+  /// ④酷狗轨没有平台歌词分支。
+  /// 现：四平台并行、只搜歌名、按相关度排候选逐个试到
+  /// 有词为止（每平台最多 3 首），单步 6s 超时。
   static Future<LxLyric?> fetchLyricByTitleArtist(
       String title, String artist) async {
     final t = title.trim();
     if (t.isEmpty) return null;
-    final kw = artist.trim().isEmpty ? t : '$t ${artist.trim()}';
-    for (final platform in [LxPlatform.kw, LxPlatform.tx, LxPlatform.wy]) {
-      try {
-        final hits = await LxSearchService.search(platform, kw);
-        final best = _bestLyricHit(hits, t, artist.trim());
-        if (best == null) continue;
-        final lyric = await fetchPlatformLyric(best);
-        if (lyric != null && !lyric.isEmpty) return lyric;
-      } catch (_) {}
+    final results = await Future.wait([
+      for (final platform in [
+        LxPlatform.kw,
+        LxPlatform.wy,
+        LxPlatform.kg,
+        LxPlatform.tx,
+      ])
+        _lyricFromPlatformSearch(platform, t, artist.trim()),
+    ]);
+    for (final lyric in results) {
+      if (lyric != null && !lyric.isEmpty) return lyric;
     }
+    return null;
+  }
+
+  static Future<LxLyric?> _lyricFromPlatformSearch(
+      String platform, String title, String artist) async {
+    try {
+      final hits = await LxSearchService.search(platform, title)
+          .timeout(const Duration(seconds: 6));
+      final ranked = _rankLyricHits(hits, title, artist);
+      for (final hit in ranked.take(3)) {
+        final lyric = await fetchPlatformLyric(hit)
+            .timeout(const Duration(seconds: 6));
+        if (lyric != null && !lyric.isEmpty) return lyric;
+      }
+    } catch (_) {}
     return null;
   }
 
@@ -334,19 +358,22 @@ abstract final class LxChartService {
       .toLowerCase()
       .replaceAll(RegExp(r'[\s\-_/·・.,，。:：;；()（）\[\]【】]'), '');
 
-  static LxMusicInfo? _bestLyricHit(
+  /// 候选排序：歌名歌手都对版 > 歌名对版 > 歌名包含；
+  /// 歌名完全对不上的一律不要（不拿错歌词糊弄）
+  static List<LxMusicInfo> _rankLyricHits(
       List<LxMusicInfo> hits, String title, String artist) {
     final nt = _normName(title);
     final na = _normName(artist);
-    LxMusicInfo? best;
-    var bestScore = 0;
+    final scored = <(int, LxMusicInfo)>[];
     for (final h in hits) {
-      var score = 0;
       final hn = _normName(h.name);
+      var score = 0;
       if (hn == nt) {
         score += 4;
       } else if (hn.contains(nt) || nt.contains(hn)) {
         score += 2;
+      } else {
+        continue;
       }
       if (na.isNotEmpty) {
         final hs = _normName(h.singer);
@@ -356,13 +383,36 @@ abstract final class LxChartService {
           score += 1;
         }
       }
-      if (score > bestScore) {
-        bestScore = score;
-        best = h;
-      }
+      scored.add((score, h));
     }
-    // 歌名对不上宁可没有，不拿错歌词糊弄
-    return bestScore >= 4 ? best : null;
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return [for (final e in scored) e.$2];
+  }
+
+  /// 酷狗歌词（2026-12-15 curl 实测通）：lyrics.kugou.com
+  /// 按 hash 搜候选 → download 取 lrc（content 为 base64）
+  static Future<LxLyric?> _kgLyric(LxMusicInfo info) async {
+    final hash = (info.raw['hash']?.toString() ?? '').isNotEmpty
+        ? info.raw['hash'].toString()
+        : info.songmid;
+    if (hash.isEmpty) return null;
+    final searchJson = JsonUtils.parseMap(await _getText(
+      'http://lyrics.kugou.com/search?ver=1&man=yes&client=mobi'
+      '&keyword=&duration=&hash=$hash',
+    ));
+    final candidates = searchJson?['candidates'];
+    if (candidates is! List || candidates.isEmpty) return null;
+    final first = candidates.first;
+    if (first is! Map) return null;
+    final id = first['id']?.toString() ?? '';
+    final accesskey = first['accesskey']?.toString() ?? '';
+    if (id.isEmpty || accesskey.isEmpty) return null;
+    final dlJson = JsonUtils.parseMap(await _getText(
+      'http://lyrics.kugou.com/download?ver=1&client=pc'
+      '&id=$id&accesskey=$accesskey&fmt=lrc&charset=utf8',
+    ));
+    final lyric = _decodeBase64(dlJson?['content']?.toString() ?? '');
+    return lyric.trim().isEmpty ? null : LxLyric(lyric: lyric);
   }
 
   // ===== 酷我 kw =====

@@ -89,7 +89,7 @@ class _DownloadSheet extends StatelessWidget {
                 final dir = LocalMusicService.to.dir.value;
                 return Text(
                   '保存目录：${dir.isEmpty ? '（未就绪）' : dir}'
-                  '（在书籍设置→下载管理里改）',
+                  '（在音乐设置→下载里改）',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: AppColors.text3),

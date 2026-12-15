@@ -5,6 +5,7 @@ import 'package:ds_player/pages/common/focus/ds_focusable.dart';
 import 'package:ds_player/services/music/lx_chart_service.dart';
 import 'package:ds_player/services/music/lx_models.dart';
 import 'package:ds_player/services/music/lx_platform_state.dart';
+import 'package:ds_player/services/music/lx_source_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -83,8 +84,11 @@ class LxPlatformChips extends StatelessWidget {
 }
 
 
-/// 源切换钮（xu 2026-12-14 录屏样式）：右上圆形钮显示当前
-/// 平台两字名，点开下拉列全名 + 彩色首字圆 + 当前勾选。
+/// 平台切换钮（xu 2026-12-15 纠正）：下拉按当前 LX 音源
+/// 声明动态列它支持的全部平台，不再写死四家；有浏览端点
+/// 的可选，咪咕/本地/未知平台禁用注明「暂不支持浏览」，
+/// 当前音源没声明的禁用注明「当前音源不支持」。音源本身
+/// 的切换在音乐设置→音源管理（照旧）。
 class LxPlatformSwitcher extends StatelessWidget {
   const LxPlatformSwitcher({super.key});
 
@@ -93,57 +97,38 @@ class LxPlatformSwitcher extends StatelessWidget {
     LxPlatform.kg: Color(0xFF4A90D9),
     LxPlatform.kw: Color(0xFFF08A24),
     LxPlatform.tx: Color(0xFF2EA05A),
+    LxPlatform.mg: Color(0xFF8E44AD),
+    LxPlatform.local: Color(0xFF7A7A7A),
   };
 
   @override
   Widget build(BuildContext context) {
     return Obx(() {
       final current = lxCurrentPlatform.value;
+      final svc = LxSourceService.to;
+      // 同步段读 Rx：切音源/声明变化时下拉跟着变
+      final source = svc.current;
+      final declared = svc.currentDeclaredKeys;
+      final hasDeclared = declared.isNotEmpty;
+      final keys = lxPlatformKeysForDeclared(declared);
       return PopupMenuButton<String>(
-        tooltip: '切换音乐源',
+        tooltip: '切换平台',
         initialValue: current,
         onSelected: (p) => lxCurrentPlatform.value = p,
         itemBuilder: (_) => [
-          for (final p in lxBrowsePlatforms)
-            PopupMenuItem<String>(
-              value: p,
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 11,
-                    backgroundColor: _dotColors[p] ?? AppColors.primary,
-                    child: Text(
-                      LxPlatform.shortNameOf(p).substring(0, 1),
-                      style: const TextStyle(
-                          fontSize: 11,
-                          color: Colors.white,
-                          fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    LxPlatform.fullNameOf(p),
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: p == current
-                          ? AppColors.primary
-                          : AppColors.text1,
-                      fontWeight: p == current
-                          ? FontWeight.w600
-                          : FontWeight.w400,
-                    ),
-                  ),
-                  if (p == current) ...[
-                    const SizedBox(width: 24),
-                    Icon(Icons.check_rounded,
-                        size: 18, color: AppColors.primary),
-                  ],
-                ],
-              ),
+          PopupMenuItem<String>(
+            enabled: false,
+            child: Text(
+              source == null
+                  ? '未导入音源 · 平台'
+                  : '当前音源：${source.name} · 平台',
+              style: TextStyle(fontSize: 12, color: AppColors.text3),
             ),
+          ),
+          for (final p in keys) _item(p, current, declared, hasDeclared),
         ],
         // 胶囊形与旁边歌单/排行榜一致（xu 2026-12-15：不要圆形）：
-        // 同 padding/字号/圆角，底色保留平台色区分当前源
+        // 同 padding/字号/圆角，底色保留平台色区分当前平台
         child: Container(
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(vertical: 7),
@@ -170,6 +155,65 @@ class LxPlatformSwitcher extends StatelessWidget {
         ),
       );
     });
+  }
+
+  PopupMenuItem<String> _item(
+    String p,
+    String current,
+    List<String> declared,
+    bool hasDeclared,
+  ) {
+    final supported = !hasDeclared || declared.contains(p);
+    final browseable = lxPlatformBrowseable(p);
+    final enabled = supported && browseable;
+    final note = !supported
+        ? '当前音源不支持'
+        : !browseable
+            ? '暂不支持浏览'
+            : '';
+    final dim = enabled ? null : AppColors.text3;
+    return PopupMenuItem<String>(
+      value: p,
+      enabled: enabled,
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 11,
+            backgroundColor:
+                (_dotColors[p] ?? AppColors.primary).withValues(
+              alpha: enabled ? 1 : 0.35,
+            ),
+            child: Text(
+              LxPlatform.shortNameOf(p).substring(0, 1),
+              style: const TextStyle(
+                  fontSize: 11,
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            LxPlatform.fullNameOf(p),
+            style: TextStyle(
+              fontSize: 14,
+              color: dim ??
+                  (p == current ? AppColors.primary : AppColors.text1),
+              fontWeight:
+                  p == current ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+          if (note.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Text(note,
+                style: TextStyle(fontSize: 11, color: AppColors.text3)),
+          ],
+          if (p == current) ...[
+            const SizedBox(width: 24),
+            Icon(Icons.check_rounded, size: 18, color: AppColors.primary),
+          ],
+        ],
+      ),
+    );
   }
 }
 

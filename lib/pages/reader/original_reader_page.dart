@@ -485,7 +485,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
       title: '这本书用的字体不在字体库',
       subtitle: '原书字体：${missing.take(3).join('、')}。'
           '下面排最前的是最接近的，点「下载」直接下到字体库'
-          '（国内线路，不用 VPN），下完点「套用」用上。',
+          '，下完点「套用」用上。',
       matched: ReaderFontService.matchBookFonts(missing),
     );
   }

@@ -3,7 +3,6 @@ import 'package:ds_player/common/widgets/states.dart';
 import 'package:ds_player/common/t4_image.dart';
 import 'package:ds_player/services/infra/path_picker.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
-import 'package:ds_player/services/music/local_music_service.dart';
 import 'package:ds_player/services/media/txt_export.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -44,14 +43,9 @@ class _DownloadsPageState extends State<DownloadsPage> {
     }
   }
 
-  Future<void> _changeMusicDir() async {
-    final dir = await PathPicker.pickDirectory();
-    if (dir == null) return;
-    await LocalMusicService.to.setMainDir(dir);
-    SmartDialog.showToast('音乐下载目录已改，新下载落新目录');
-  }
 
-  /// 下载地址管理卡：书籍/音乐下载目录在哪、改到哪，一处管清
+  /// 下载地址管理卡：书籍下载目录在哪、改到哪（音乐下载目录
+  /// 在音乐设置里管，xu 2026-12-15：书籍下载管理不放音乐的）
   Widget _dirCard() {
     final bookDir = NovelDownloadService.downloadRootPath;
     final custom = NovelDownloadService.hasCustomDownloadDir;
@@ -93,27 +87,6 @@ class _DownloadsPageState extends State<DownloadsPage> {
           Text(
             '改目录会把已下载的书一并搬过去；每本书一个文件夹，'
             '正文、书签、划线都在里面。',
-            style: TextStyle(fontSize: 11, color: AppColors.text3),
-          ),
-          const Divider(height: 20),
-          Text(
-            '音乐下载目录',
-            style: TextStyle(fontSize: 12, color: AppColors.text2),
-          ),
-          Obx(() {
-            final musicDir = LocalMusicService.to.dir.value;
-            return SelectableText(
-              musicDir.isEmpty ? '（未就绪）' : musicDir,
-              style: const TextStyle(fontSize: 12),
-            );
-          }),
-          TextButton.icon(
-            icon: const Icon(Icons.folder_open_outlined, size: 18),
-            label: const Text('更改目录'),
-            onPressed: _changeMusicDir,
-          ),
-          Text(
-            '音乐改目录只影响新下载，已下载的歌登记保留、照样能播。',
             style: TextStyle(fontSize: 11, color: AppColors.text3),
           ),
         ],

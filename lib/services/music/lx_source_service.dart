@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart' show md5;
 import 'package:ds_player/http/app_http_client.dart';
 import 'package:ds_player/services/music/lx_host.dart';
 import 'package:ds_player/services/music/lx_models.dart';
+import 'package:ds_player/services/music/lx_platform_state.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/path_utils.dart' show appSupportDirPath;
 import 'package:ds_player/utils/storage_pref.dart';
@@ -151,12 +152,18 @@ class LxSourceService extends GetxService {
 
   bool isCurrent(LxSourceEntry entry) => current?.id == entry.id;
 
-  /// 切换当前音源：选中即启用并落盘，下一次解析起先用它。
+  /// 当前音源声明的平台 key 列表（下拉/搜索按它动态列平台）
+  List<String> get currentDeclaredKeys =>
+      [for (final d in current?.declared ?? const []) d.key];
+
+  /// 切换当前音源：选中即启用并落盘，下一次解析起先用它；
+  /// 平台下拉随新音源声明变，当前平台不支持时自动校正
   void setCurrent(LxSourceEntry entry) {
     if (!entry.enabled) _replace(entry.copyWith(enabled: true));
     currentId.value = entry.id;
     Pref.lxCurrentSourceId = entry.id;
     sources.refresh();
+    lxSyncPlatformWithDeclared(currentDeclaredKeys);
   }
 
   @override
@@ -180,6 +187,7 @@ class LxSourceService extends GetxService {
       ..addAll(list)
       ..refresh();
     currentId.value = Pref.lxCurrentSourceId;
+    lxSyncPlatformWithDeclared(currentDeclaredKeys);
   }
 
   void _persist() {

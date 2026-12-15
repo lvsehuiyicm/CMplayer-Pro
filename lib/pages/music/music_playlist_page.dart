@@ -151,12 +151,12 @@ class MusicPlaylistPage extends StatelessWidget {
           label: '播放',
           onTap: () => unawaited(_playFavorites(favorites)),
         ),
-        _modeAction(),
+        _modeAction(favorites: true),
       ],
     );
   }
 
-  /// 按当前四种播放方式整列播（方式钮轮换顺序/列表循环/
+  /// 按收藏卡自己的播放方式整列播（方式钮轮换顺序/列表循环/
   /// 单曲循环/随机，播放不重置方式；随机时随机起播）
   Future<void> _playFavorites(List<MusicTrack> favorites) async {
     if (favorites.isEmpty) {
@@ -164,9 +164,10 @@ class MusicPlaylistPage extends StatelessWidget {
       return;
     }
     final c = MusicController.to;
+    c.applyCardMode(favorites: true);
     await c.openFromFavorites(
       startIndex:
-          c.shuffle.value ? Random().nextInt(favorites.length) : 0,
+          c.favCardMode.value == 3 ? Random().nextInt(favorites.length) : 0,
     );
   }
 
@@ -193,7 +194,7 @@ class MusicPlaylistPage extends StatelessWidget {
           label: '播放',
           onTap: () => unawaited(_playHistory(history)),
         ),
-        _modeAction(),
+        _modeAction(favorites: false),
       ],
     );
   }
@@ -206,8 +207,9 @@ class MusicPlaylistPage extends StatelessWidget {
       return;
     }
     final c0 = MusicController.to;
+    c0.applyCardMode(favorites: false);
     final index =
-        c0.shuffle.value ? Random().nextInt(history.length) : 0;
+        c0.historyCardMode.value == 3 ? Random().nextInt(history.length) : 0;
     try {
       final tapped = history[index];
       MusicTrack? resolvedTrack;
@@ -352,18 +354,18 @@ class MusicPlaylistPage extends StatelessWidget {
   }
 
   /// 播放方式钮（收藏/历史卡，xu 2026-12-15）：图标在上、
-  /// 汉字在下同卡片按钮样式，点按四档轮换（顺序/列表循环/
-  /// 单曲循环/随机），与播放页同一真源，按钮写着方式不弹提醒
-  Widget _modeAction() {
+  /// 汉字在下，点按四档轮换（顺序/列表循环/单曲循环/随机）。
+  /// 两卡独立：各读各的卡方式、只轮换自己那张，互不影响；
+  /// 点卡片「播放」才把该卡方式套到队列
+  Widget _modeAction({required bool favorites}) {
     final c = MusicController.to;
     return Obx(() {
-      // 同步段读 Rx 注册依赖
-      final icon = c.modeIcon;
-      final label = c.modeTitle.replaceAll('播放', '');
+      // 同步段读 Rx 注册依赖（只读本卡的方式）
+      final idx = favorites ? c.favCardMode.value : c.historyCardMode.value;
       return _cardAction(
-        icon: icon,
-        label: label,
-        onTap: () => c.cycleMode(remind: false),
+        icon: MusicController.cardModeIcons[idx],
+        label: MusicController.cardModeTitles[idx],
+        onTap: () => c.cycleCardMode(favorites: favorites),
       );
     });
   }

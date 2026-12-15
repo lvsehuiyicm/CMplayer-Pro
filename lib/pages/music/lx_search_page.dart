@@ -27,7 +27,6 @@ class LxSearchPage extends StatefulWidget {
 }
 
 class _LxSearchPageState extends State<LxSearchPage> {
-  static const _platforms = lxBrowsePlatformKeys;
   static const _qualitys = ['128k', '320k', 'flac'];
   static const _qualityLabels = {
     '128k': '标准 128k',
@@ -158,6 +157,10 @@ class _LxSearchPageState extends State<LxSearchPage> {
     return Obx(() {
       final platform = _platform.value;
       final quality = _quality.value;
+      // 平台 chips 按当前音源声明动态列（xu 2026-12-15 纠正）：
+      // 只列声明里可搜索的平台，无声明回落四家
+      final platforms =
+          lxSearchPlatformKeys(LxSourceService.to.currentDeclaredKeys);
       Widget chip(String label, bool on, VoidCallback onTap) {
         return Padding(
           padding: const EdgeInsets.only(right: 8),
@@ -194,7 +197,7 @@ class _LxSearchPageState extends State<LxSearchPage> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
         child: Row(
           children: [
-            for (final p in _platforms)
+            for (final p in platforms)
               chip(LxPlatform.nameOf(p), platform == p, () {
                 if (_platform.value == p) return;
                 _platform.value = p;

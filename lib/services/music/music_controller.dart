@@ -1,4 +1,5 @@
-import 'dart:async' show StreamSubscription, TimeoutException, Timer, unawaited;
+import 'dart:async'
+    show Completer, StreamSubscription, TimeoutException, Timer, unawaited;
 import 'dart:io' show Platform;
 import 'dart:ui' show Rect;
 
@@ -55,6 +56,48 @@ class MusicController extends GetxService {
   /// PlayRepeatMode.stop 音乐侧退役，仅作旧持久化迁移兼容
   final mode = PlayRepeatMode.listLoop.obs;
   final shuffle = false.obs;
+
+  /// 歌单页收藏/历史卡各自的播放方式（0顺序/1列表循环/
+  /// 2单曲循环/3随机）：两卡独立切换、独立落盘，互不影响
+  /// （xu 2026-12-15「应该是独立的，各管各的」）；点卡片
+  /// 「播放」时才把该卡方式套到全局队列
+  final favCardMode = 1.obs;
+  final historyCardMode = 1.obs;
+
+  static const cardModeTitles = ['顺序', '列表循环', '单曲循环', '随机'];
+  static const cardModeIcons = [
+    Icons.playlist_play_rounded,
+    Icons.repeat_rounded,
+    Icons.repeat_one_rounded,
+    Icons.shuffle_rounded,
+  ];
+
+  /// 轮换某张卡的方式（只改该卡显示与落盘，不动全局/另一张卡）
+  void cycleCardMode({required bool favorites}) {
+    final rx = favorites ? favCardMode : historyCardMode;
+    rx.value = (rx.value + 1) % 4;
+    if (favorites) {
+      Pref.musicFavCardMode = rx.value;
+    } else {
+      Pref.musicHistoryCardMode = rx.value;
+    }
+  }
+
+  /// 把某张卡的方式套到全局（点该卡「播放」时调用）
+  void applyCardMode({required bool favorites}) {
+    final idx = favorites ? favCardMode.value : historyCardMode.value;
+    switch (idx) {
+      case 0:
+        selectPlayMode(PlayRepeatMode.sequence, remind: false);
+      case 2:
+        selectPlayMode(PlayRepeatMode.oneLoop, remind: false);
+      case 3:
+        selectPlayMode(PlayRepeatMode.sequence,
+            shuffle: true, remind: false);
+      default:
+        selectPlayMode(PlayRepeatMode.listLoop, remind: false);
+    }
+  }
 
   /// 播放方式汉字提醒（xu 2026-12-15：切换时要有汉字提醒，
   /// 目前是什么模式）：宿主层居中浮层 pill 渲染，不走底部
@@ -165,6 +208,8 @@ class MusicController extends GetxService {
     mode.value = PlayRepeatMode
         .values[Pref.musicRepeatMode.clamp(0, PlayRepeatMode.values.length - 1)];
     shuffle.value = Pref.musicShuffle;
+    favCardMode.value = Pref.musicFavCardMode.clamp(0, 3);
+    historyCardMode.value = Pref.musicHistoryCardMode.clamp(0, 3);
     // 旧五态环的「播完停止」退役迁移：非随机且停在 stop → 顺序播放
     if (!shuffle.value && mode.value == PlayRepeatMode.stop) {
       mode.value = PlayRepeatMode.sequence;
@@ -571,14 +616,17 @@ class MusicController extends GetxService {
     lyricLoading.value = true;
     String lyricText = '';
     try {
+      // 并行竞速（xu 2026-12-15「歌词一直加载不出来」定罪）：
+      // 旧实现音源逐个串行试（每个最长 40s）再串行平台兜底，
+      // 导入多个音源时加载态能挂几分钟。现音源/平台 id/歌名
+      // 搜索三路并行，先拿到词的赢，整体 8s 封顶必出结果
+      // （歌词或暂无歌词），加载态不挂死
       final info = track.lxInfo;
-      LxLyric? lyric;
-      if (info != null) {
-        lyric = await LxSourceService.to.fetchLyric(info) ??
-            await LxChartService.fetchPlatformLyric(info);
-      }
-      lyric ??= await LxChartService.fetchLyricByTitleArtist(
-          track.title, track.artist);
+      final lyric = await _firstLyric([
+        if (info != null) LxSourceService.to.fetchLyric(info),
+        if (info != null) LxChartService.fetchPlatformLyric(info),
+        LxChartService.fetchLyricByTitleArtist(track.title, track.artist),
+      ]).timeout(const Duration(seconds: 8), onTimeout: () => null);
       lyricText = lyric?.lyric ?? '';
     } catch (_) {
     } finally {
@@ -588,6 +636,27 @@ class MusicController extends GetxService {
     if (lyricText.trim().isEmpty) return;
     _lyricCache[cacheKey] = lyricText;
     _applyLyric(track, lyricText);
+  }
+
+  /// 多路歌词竞速：先返回非空歌词的赢；全空/全失败返回 null
+  Future<LxLyric?> _firstLyric(List<Future<LxLyric?>> futures) {
+    final completer = Completer<LxLyric?>();
+    var remaining = futures.length;
+    if (remaining == 0) return Future.value(null);
+    for (final f in futures) {
+      unawaited(f.then((lyric) {
+        if (lyric != null && !lyric.isEmpty) {
+          if (!completer.isCompleted) completer.complete(lyric);
+        } else if (--remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      }, onError: (Object _) {
+        if (--remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      }));
+    }
+    return completer.future;
   }
 
   void _applyLyric(MusicTrack track, String lyricText) {
