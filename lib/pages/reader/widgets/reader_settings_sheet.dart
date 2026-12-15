@@ -813,6 +813,7 @@ class _MiniSwitch extends StatelessWidget {
   const _MiniSwitch({required this.value, required this.enabled});
 
   final bool value;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
