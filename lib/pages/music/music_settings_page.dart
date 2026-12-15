@@ -19,12 +19,14 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 音乐「我的」就是设置（xu 2026-12-14：点我的直接是设置，
-/// 不要再单独做个设置入口）：音源 / 播放 / 外观 / 下载四板块
-/// （收藏/历史在歌单页大卡，xu 2026-12-15）。每项都接真实
-/// 开关或动作，不做假开关。
+/// 音乐设置：音源 / 播放 / 外观 / 下载四板块（收藏/历史在
+/// 歌单页大卡，xu 2026-12-15）。底栏状态机后不再是「我的」
+/// tab，由推荐页右上齿轮推入（embedded=false 带标题栏返回）；
+/// 每项都接真实开关或动作，不做假开关。
 class MusicSettingsPage extends StatefulWidget {
-  const MusicSettingsPage({super.key});
+  final bool embedded;
+
+  const MusicSettingsPage({super.key, this.embedded = true});
 
   @override
   State<MusicSettingsPage> createState() => _MusicSettingsPageState();
@@ -44,6 +46,9 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppBackground.scaffoldColor,
+      appBar: widget.embedded
+          ? null
+          : AppBar(toolbarHeight: 48, title: const Text('音乐设置')),
       body: ListView(
         padding: EdgeInsets.fromLTRB(
             12, 8, 12, 110 + MediaQuery.paddingOf(context).bottom),

@@ -156,7 +156,7 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
       // widgetVisible：stopped（播完/熔断停）队列不显示挂件——队列保留但
       // 没在播，常驻挂件会在视频起播前闪现（2026-09-22 用户实锤）
       final baseVisible = c.widgetVisible &&
-          ProSection.current.value != 1 &&
+          ProSection.current.value != ProSection.music &&
           !inPlayerPage &&
           !fsHidden &&
           !popupHidden &&
@@ -168,7 +168,7 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
       // 出现，含推入的歌单/搜索页；全屏播放页/弹层时避让。
       // 壳路由（底栏在）悬在底栏上方，推入页悬在底部安全区上方
       final showMini = c.widgetVisible &&
-          ProSection.current.value == 1 &&
+          ProSection.current.value == ProSection.music &&
           !inPlayerPage &&
           !fsHidden &&
           !popupHidden &&

@@ -475,9 +475,12 @@ class _ShellPageState extends State<ShellPage> {
   ///（防误触直接杀掉 app）
   void _onBackInvoked(bool didPop, Object? result) {
     if (didPop) return;
-    // Pro 分区返回分层：在音乐/书籍按返回先回影视，不进双击退出
-    if (ProSection.current.value != 0) {
-      ProSection.current.value = 0;
+    // Pro 底栏状态机返回分层（xu 2026-12-15）：在音乐/书籍按
+    // 返回先回主页门户，不进双击退出；影视的回主页在宽屏焦点
+    // 逃离之后（TV 内容区返回先交回 Rail），主页再按双击退出
+    if (ProSection.current.value == ProSection.music ||
+        ProSection.current.value == ProSection.book) {
+      ProSection.goHome();
       return;
     }
     // 悬浮层在路由栈外不拦返回键，不接管的话窗开着也直接进双击退出，
@@ -489,6 +492,12 @@ class _ShellPageState extends State<ShellPage> {
     if (isWideLayout && isFocusWithinScope(_contentScope)) {
       debugPrint('[DSDEBUG] back: content->rail');
       _focusRailCurrent();
+      return;
+    }
+    // Pro：影视内按返回回主页门户（主页钮同去向），不在影视
+    // 直接双击退出
+    if (ProSection.current.value == ProSection.film) {
+      ProSection.goHome();
       return;
     }
     final now = DateTime.now();
@@ -759,14 +768,28 @@ class _ShellPageState extends State<ShellPage> {
               selectedIndex: _selectedNavIndex(),
               onDestinationSelected: (i) {
                 final visible = _visibleNavIds(context);
+                // Pro 主页钮恒在最右（xu 2026-12-15）：点回主页
+                // 门户，下边变回影视/音乐/书籍/主页
+                if (i == visible.length) {
+                  ProSection.goHome();
+                  return;
+                }
                 if (i < 0 || i >= visible.length) return;
                 _onRailItemTap(visible[i]);
               },
               // 容量裁剪（2026-10-03 用户拍板：超容量收「更多」溢出菜单，
-              // 不做横滑）：destinations 按 visibleIds 统一工厂生成
+              // 不做横滑）：destinations 按 visibleIds 统一工厂生成；
+              // 末尾恒加 Pro 主页钮（容量已在 _navCapacity 预留一位）
               destinations: [
                 for (final id in _visibleNavIds(context))
                   ?_destinationFor(context, id),
+                NavigationDestination(
+                  icon: _navIcon(Icons.home_outlined, dy: 0.5),
+                  selectedIcon: _selectedPill(
+                    _navIcon(Icons.home, dy: 0.5),
+                  ),
+                  label: '主页',
+                ),
               ],
             ),
           ),
@@ -781,7 +804,9 @@ class _ShellPageState extends State<ShellPage> {
   /// 重建，M3 导航 pill 动画重放即「按钮闪动」（2026-10-11 实锤）。未来
   /// 恢复按屏宽自适应时改 LayoutBuilder 的 constraints.maxWidth
   /// （布局约束不随键盘抖动）
-  int _navCapacity(BuildContext context) => ShellController.bottomCapacity(0);
+  // Pro 主页钮恒占最右一位，影视菜单容量减一（超出的进「更多」）
+  int _navCapacity(BuildContext context) =>
+      ShellController.bottomCapacity(0) - 1;
 
   /// 当前可见的底栏 id 序（含溢出时的 'nav.more'）
   List<String> _visibleNavIds(BuildContext context) =>

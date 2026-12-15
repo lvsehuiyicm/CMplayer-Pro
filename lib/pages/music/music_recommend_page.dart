@@ -1,6 +1,7 @@
 import 'dart:async' show unawaited;
 
 import 'package:ds_player/pages/music/lx_search_page.dart';
+import 'package:ds_player/pages/music/music_settings_page.dart';
 import 'package:ds_player/pages/music/lx_song_list_page.dart';
 import 'package:ds_player/pages/music/widgets/lx_playlist_widgets.dart';
 import 'package:ds_player/services/music/lx_platform_state.dart';
@@ -71,6 +72,19 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
                     () => setState(() => _showCharts = true)),
                 const Spacer(),
                 const LxPlatformSwitcher(),
+                const SizedBox(width: 4),
+                // 音乐设置入口（xu 2026-12-15 底栏改推荐/歌单/
+                // 本地/主页，原「我的」四板块设置挪到这里推入）
+                IconButton(
+                  icon: const Icon(Icons.settings_outlined, size: 21),
+                  tooltip: '音乐设置',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => unawaited(
+                    Get.to<void>(
+                      () => const MusicSettingsPage(embedded: false),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),

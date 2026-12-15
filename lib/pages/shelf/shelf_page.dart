@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:io' show Directory, File;
 
 import 'package:collection/collection.dart';
@@ -12,6 +13,7 @@ import 'package:ds_player/common/widgets/vod_grid.dart';
 import 'package:ds_player/pages/shared/vod_layout_sheet.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart' show DetailArgs;
 import 'package:ds_player/pages/book/book_info_page.dart';
+import 'package:ds_player/pages/book/book_mine_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/services/book/epub_import.dart';
@@ -523,6 +525,14 @@ class _ShelfPageState extends State<ShelfPage> {
                     onPressed: _clearAll,
                   )
                 : const SizedBox.shrink(),
+          ),
+          // 书籍「我的」入口（xu 2026-12-15 底栏改书架/发现/
+          // 搜索/主页，书源管理+阅读记录挪到这里推入）
+          IconButton(
+            icon: const Icon(Icons.person_outline, size: 20),
+            tooltip: '我的（书源管理）',
+            onPressed: () =>
+                unawaited(Get.to<void>(() => const BookMinePage())),
           ),
         ],
       ),
