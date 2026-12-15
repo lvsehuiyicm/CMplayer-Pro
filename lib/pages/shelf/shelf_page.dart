@@ -501,15 +501,10 @@ class _ShelfPageState extends State<ShelfPage> {
     );
   }
 
-  /// 本地书文件夹行：未选 = 「选择文件夹导入」入口；已选 = 文件夹名
-  /// +「重新扫描」（补新书）+「选择文件夹导入」（换文件夹）；导入中
+  /// 本地书文件夹行（xu 2026-12-15：只留文件夹图标，不显文件夹名）：
+  /// 图标 +「文件夹导入」+「重新扫描」（已选才显）+ 搜索/导入/清空；导入中
   /// 显示转圈 + 进度文案，按钮收起防重复触发。
   Widget _bookFolderBar() {
-    final folderName = _bookFolder.isEmpty
-        ? ''
-        : (p.basename(_bookFolder).isEmpty
-              ? _bookFolder
-              : p.basename(_bookFolder));
     final compact = TextButton.styleFrom(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       minimumSize: const Size(0, 32),
@@ -541,13 +536,10 @@ class _ShelfPageState extends State<ShelfPage> {
               ),
             ),
           ] else ...[
-            Expanded(
-              child: Text(
-                _bookFolder.isEmpty ? '文件夹：未选择' : '文件夹：$folderName',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 13.5, color: BookTheme.text2),
-              ),
+            TextButton(
+              style: compact,
+              onPressed: _pickBookFolder,
+              child: const Text('文件夹导入', style: TextStyle(fontSize: 13.5)),
             ),
             if (_bookFolder.isNotEmpty)
               TextButton(
@@ -555,11 +547,7 @@ class _ShelfPageState extends State<ShelfPage> {
                 onPressed: _rescanBookFolder,
                 child: const Text('重新扫描', style: TextStyle(fontSize: 13.5)),
               ),
-            TextButton(
-              style: compact,
-              onPressed: _pickBookFolder,
-              child: const Text('文件夹导入', style: TextStyle(fontSize: 13.5)),
-            ),
+            const Spacer(),
             IconButton(
               icon: Icon(
                 Icons.search,

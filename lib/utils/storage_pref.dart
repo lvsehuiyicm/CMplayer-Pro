@@ -242,9 +242,10 @@ abstract final class Pref {
   static void setBookImportFolder(String v) =>
       _setting.put(SettingBoxKey.bookImportFolder, v);
 
-  /// 书架排列：list 列表（默认）/ shelf 网格
+  /// 书架排列：shelf 网格一排三本（默认，xu 2026-12-15）/ list 列表。
+  /// 手动切换过会落盘，保留用户选择；没切过的走默认网格。
   static String get shelfLayoutMode =>
-      _setting.get(SettingBoxKey.shelfLayoutMode, defaultValue: 'list');
+      _setting.get(SettingBoxKey.shelfLayoutMode, defaultValue: 'shelf');
 
   static void setShelfLayoutMode(String v) =>
       _setting.put(SettingBoxKey.shelfLayoutMode, v);

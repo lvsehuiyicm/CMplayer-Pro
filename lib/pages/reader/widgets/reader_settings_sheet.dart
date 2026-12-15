@@ -87,7 +87,7 @@ class ReaderSettingsPreview extends StatelessWidget {
                         style: TextStyle(
                             fontSize: 11, color: palette.subText)),
                     Text(
-                      '${indent}民谚有云：“富不过三代。”这话是非常有道理的，'
+                      '$indent民谚有云：“富不过三代。”这话是非常有道理的，'
                       '家里纵然有金山银山，也架不住败家子孙的挥霍。',
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
@@ -97,7 +97,7 @@ class ReaderSettingsPreview extends StatelessWidget {
                         height:
                             settings.paraSpacing * settings.fontSize * 0.5),
                     Text(
-                      '${indent}到了民国年间，传到我祖父这一代就开始家道中落了。',
+                      '$indent到了民国年间，传到我祖父这一代就开始家道中落了。',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: style,
