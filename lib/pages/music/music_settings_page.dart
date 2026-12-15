@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'package:ds_player/common/widgets/instant_route.dart';
 
 import 'package:ds_player/common/widgets/app_sheet.dart';
 import 'package:ds_player/models/common/play_repeat_mode.dart';
@@ -64,7 +65,7 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
                     ? '还没导入音源，导入后可播放在线音乐'
                     : '已导入 ${all.length} 个，启用 $on 个',
                 onTap: () =>
-                    Get.to<void>(() => const LxSourceManagePage()),
+                    goInstant<void>(() => const LxSourceManagePage()),
               );
             }),
             _tile(

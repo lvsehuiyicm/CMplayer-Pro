@@ -15,6 +15,7 @@ import 'package:ds_player/pages/shared/vod_layout_sheet.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart' show DetailArgs;
 import 'package:ds_player/pages/book/book_info_page.dart';
 import 'package:ds_player/pages/book/book_mine_page.dart';
+import 'package:ds_player/pages/book/book_search_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/services/book/epub_import.dart';
@@ -39,7 +40,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 /// 书架 Tab（docs/reader/BOOKSHELF-DESIGN.md）：统一书柜——下载书/本地导入/在线收藏
-/// 三类条目 + 7 种卡片布局 + 搜索 + 双维筛选（形态×来源）+ 存储统计 +
+/// 三类条目 + 7 种卡片布局 + 搜索 + 一行筛选（全部/在线/本地）+ 存储统计 +
 /// 本地 TXT 导入（GBK 编码检测 + 智能断章）+ 导出 TXT。
 class ShelfPage extends StatefulWidget {
   const ShelfPage({super.key});
@@ -55,10 +56,8 @@ class _ShelfPageState extends State<ShelfPage> {
       .obs;
 
   // ===== 筛选状态（session 内记忆，不落盘）=====
-  /// 内容形态：0 全部 / 1 小说 / 2 漫画
-  int _kindFilter = 0;
-
-  /// 来源：0 全部 / 1 离线（下载+本地）/ 2 在线 / 3 本地导入
+  /// 来源一行筛选（xu 2026-12-15）：0 全部 / 1 在线
+  /// （书源搜索出来的，含已下载）/ 2 本地（本地导入）
   int _sourceFilter = 0;
   bool _searching = false;
   final _searchCtrl = TextEditingController();
@@ -73,8 +72,7 @@ class _ShelfPageState extends State<ShelfPage> {
   /// 文件夹扫描/导入进度文案（忙碌行展示，'' = 无进度只转圈）
   String _importStatus = '';
 
-  static const _kindLabels = ['全部', '小说', '漫画'];
-  static const _sourceLabels = ['全部', '离线', '在线', '本地导入'];
+  static const _sourceLabels = ['全部', '在线', '本地'];
 
   /// 页级动作（initState 首绑 + build 条目就绪后合并条目 id 覆盖重绑）
   Map<String, VoidCallback> get _pageActions => {
@@ -615,70 +613,71 @@ class _ShelfPageState extends State<ShelfPage> {
     );
   }
 
-  /// 双维筛选 chips（形态 × 来源，正交 AND，带计数）
+  /// 一行筛选（xu 2026-12-15）：全部 / 在线 / 本地 + 搜索，
+  /// 四个按钮一样大小均匀一排；搜索进书源搜索页
+  /// （底部搜索 tab 已取消，入口挪到这里）。
   Widget _filterBar() {
     final service = NovelDownloadService.to;
     return Obx(() {
       // ignore: invalid_use_of_protected_member
       final books = service.items.value.values.toList();
-      int count(bool Function(NovelShelfItem) test) => books.where(test).length;
-      bool isNovel(NovelShelfItem it) =>
-          it.sourceKind != 'comic'; // 现仅书源分形态，下载/本地均 novel
-      return Column(
-        children: [
-          _chipRow(
-            _kindLabels,
-            _kindFilter,
-            (i) => setState(() => _kindFilter = i),
-            counts: [
-              books.length,
-              count(isNovel),
-              count((it) => it.sourceKind == 'comic'),
+      final counts = [
+        books.length,
+        books.where((it) => it.kind != ShelfKind.local).length,
+        books.where((it) => it.kind == ShelfKind.local).length,
+      ];
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+        child: Row(
+          children: [
+            for (var i = 0; i < _sourceLabels.length; i++) ...[
+              Expanded(child: _filterButton(i, counts[i])),
+              const SizedBox(width: 8),
             ],
-          ),
-          _chipRow(
-            _sourceLabels,
-            _sourceFilter,
-            (i) => setState(() => _sourceFilter = i),
-            counts: [
-              books.length,
-              count((it) => it.kind != ShelfKind.online),
-              count((it) => it.kind == ShelfKind.online),
-              count((it) => it.kind == ShelfKind.local),
-            ],
-          ),
-        ],
+            Expanded(
+              child: _rowButton(
+                label: '搜索',
+                selected: false,
+                onTap: () => unawaited(goInstant(() => const BookSearchPage())),
+              ),
+            ),
+          ],
+        ),
       );
     });
   }
 
-  Widget _chipRow(
-    List<String> labels,
-    int selected,
-    ValueChanged<int> onTap, {
-    required List<int> counts,
+  Widget _filterButton(int i, int count) {
+    return _rowButton(
+      label: '${_sourceLabels[i]} $count',
+      selected: _sourceFilter == i,
+      onTap: () => setState(() => _sourceFilter = i),
+    );
+  }
+
+  Widget _rowButton({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
   }) {
     return SizedBox(
-      height: 34,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        itemCount: labels.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 6),
-        itemBuilder: (context, i) {
-          final sel = i == selected;
-          return ChoiceChip(
-            label: Text('${labels[i]} ${counts[i]}'),
-            selected: sel,
-            labelStyle: TextStyle(
-              fontSize: 12,
-              color: sel ? Colors.white : AppColors.text2,
+      height: 36,
+      child: Material(
+        color: selected ? AppColors.primary : AppColors.bgSurface,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                color: selected ? Colors.white : AppColors.text2,
+              ),
             ),
-            selectedColor: AppColors.primary,
-            showCheckmark: false,
-            onSelected: (_) => onTap(i),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
@@ -690,16 +689,11 @@ class _ShelfPageState extends State<ShelfPage> {
         ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
       final query = _searchCtrl.text.trim().toLowerCase();
       var books = all.where((it) {
-        // 形态维
-        if (_kindFilter == 1 && it.sourceKind == 'comic') return false;
-        if (_kindFilter == 2 && it.sourceKind != 'comic') return false;
-        // 来源维
+        // 来源一行筛选：在线 = 非本地导入（书源书含已下载）
         switch (_sourceFilter) {
           case 1:
-            if (it.kind == ShelfKind.online) return false;
+            if (it.kind == ShelfKind.local) return false;
           case 2:
-            if (it.kind != ShelfKind.online) return false;
-          case 3:
             if (it.kind != ShelfKind.local) return false;
         }
         // 搜索
@@ -934,7 +928,7 @@ class _ShelfPageState extends State<ShelfPage> {
       case 'download':
         _openBook(item, autoReader: false); // 在线条目 → 详情页发起选章下载
       case 'switchSource':
-        Get.to(() => SwitchSourcePage(item: item));
+        goInstant(() => SwitchSourcePage(item: item));
       case 'update':
         final n = await service.checkUpdates(item.key);
         SmartDialog.showToast(switch (n) {
@@ -959,7 +953,7 @@ class _ShelfPageState extends State<ShelfPage> {
   /// novelShelf meta + 已下文件
   void _openOffline(NovelShelfItem item) {
     if (item.format == 'pdf') {
-      Get.to(() => PdfReaderPage(item: item));
+      goInstant(() => PdfReaderPage(item: item));
       return;
     }
     if (!Get.isRegistered<ReaderController>()) {

@@ -1,8 +1,8 @@
 import 'package:ds_player/common/t4_image.dart';
+import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_info_page.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/utils/app_colors.dart';
-import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 搜索/发现结果一行：封面 + 书名/作者/来源，点进详情。
@@ -45,7 +45,7 @@ class BookResultTile extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 12, color: AppColors.text3),
       ),
-      onTap: () => Get.to(() => BookInfoPage(book: book)),
+      onTap: () => goInstant(() => BookInfoPage(book: book)),
     );
   }
 }

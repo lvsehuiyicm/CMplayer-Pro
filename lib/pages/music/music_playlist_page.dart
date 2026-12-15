@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'package:ds_player/common/widgets/instant_route.dart';
 import 'dart:math' show Random;
 
 import 'package:ds_player/models/common/play_repeat_mode.dart';
@@ -143,7 +144,7 @@ class MusicPlaylistPage extends StatelessWidget {
       name: '我的收藏',
       count: favorites.length,
       onTap: () => unawaited(
-        Get.to<void>(() => const MusicLibraryPage(initialTab: 0)),
+        goInstant<void>(() => const MusicLibraryPage(initialTab: 0)),
       ),
       actions: [
         _cardAction(
@@ -195,7 +196,7 @@ class MusicPlaylistPage extends StatelessWidget {
       name: '播放历史',
       count: history.length,
       onTap: () => unawaited(
-        Get.to<void>(() => const MusicLibraryPage(initialTab: 2)),
+        goInstant<void>(() => const MusicLibraryPage(initialTab: 2)),
       ),
       actions: [
         _cardAction(
@@ -260,7 +261,7 @@ class MusicPlaylistPage extends StatelessWidget {
       name: entry.name,
       count: entry.songs.length,
       onTap: () => unawaited(
-        Get.to<void>(() => UserPlaylistDetailPage(playlistId: entry.id)),
+        goInstant<void>(() => UserPlaylistDetailPage(playlistId: entry.id)),
       ),
       actions: [
         _cardAction(

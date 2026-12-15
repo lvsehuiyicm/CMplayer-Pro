@@ -40,7 +40,7 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () => unawaited(Get.to<void>(() => const LxSearchPage())),
+              onTap: () => unawaited(goInstant<void>(() => const LxSearchPage())),
               child: Container(
                 height: 42,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -146,7 +146,7 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
                       section: _showCharts ? 'charts' : 'playlists',
                       category: _category,
                       onOpen: (ref) => unawaited(
-                          Get.to<void>(() => LxSongListPage.fromRef(ref: ref))),
+                          goInstant<void>(() => LxSongListPage.fromRef(ref: ref))),
                     ),
                   ],
                 ),

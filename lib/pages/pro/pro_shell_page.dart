@@ -1,6 +1,5 @@
 import 'package:ds_player/common/widgets/lazy_indexed_stack.dart';
 import 'package:ds_player/pages/book/book_explore_page.dart';
-import 'package:ds_player/pages/book/book_search_page.dart';
 import 'package:ds_player/pages/music/music_library_page.dart';
 import 'package:ds_player/pages/music/music_playlist_page.dart';
 import 'package:ds_player/pages/music/music_recommend_page.dart';
@@ -15,7 +14,7 @@ import 'package:material_ui/material_ui.dart';
 /// （主页永远最右）；点分区进分区，下边变该分区菜单 + 主页
 /// （影视的底栏在 ShellPage 内自带、末尾加主页钮；音乐
 /// 推荐/歌单/本地/主页，设置走推荐页右上齿轮；书籍
-/// 书架/发现/搜索/主页，我的走书架右上人像钮）；点主页回
+/// 书架/发现/主页（搜索在书架筛选行末尾），我的走书架右上人像钮）；点主页回
 /// 门户，下边变回四钮。各分区常驻保活，经主页来回不丢状态。
 ///
 /// 返回键：在分区按返回先回主页门户，主页再按双击退出
@@ -117,7 +116,7 @@ class _HomePortal extends StatelessWidget {
               const SizedBox(height: 16),
               const _PortalCard(
                 label: '书籍',
-                subtitle: '书架 · 发现 · 搜索',
+                subtitle: '书架 · 发现',
                 icon: Icons.menu_book_rounded,
                 accent: _Accent.book,
                 section: ProSection.book,
@@ -332,7 +331,8 @@ class _MusicSectionState extends State<_MusicSection> {
   }
 }
 
-/// 书籍分区：下边 书架/发现/搜索/主页（xu 2026-12-15）。
+/// 书籍分区：下边 书架/发现/主页（xu 2026-12-15，搜索 tab
+/// 取消，入口在书架筛选行末尾）。
 /// 我的（书源管理 + 阅读记录）走书架右上人像钮推入。
 class _BookSection extends StatefulWidget {
   const _BookSection();
@@ -354,7 +354,6 @@ class _BookSectionState extends State<_BookSection> {
         children: const [
           ShelfPage(),
           BookExplorePage(),
-          BookSearchPage(),
         ],
       ),
       bottomNavigationBar: _proBarTheme(
@@ -364,7 +363,7 @@ class _BookSectionState extends State<_BookSection> {
           indicatorColor: _Accent.book.withValues(alpha: 0.18),
           selectedIndex: _tab,
           onDestinationSelected: (i) {
-            if (i == 3) {
+            if (i == 2) {
               ProSection.goHome();
             } else {
               setState(() => _tab = i);
@@ -381,7 +380,6 @@ class _BookSectionState extends State<_BookSection> {
               selectedIcon: Icon(Icons.explore_rounded),
               label: '发现',
             ),
-            NavigationDestination(icon: Icon(Icons.search), label: '搜索'),
             _homeDestination,
           ],
         ),

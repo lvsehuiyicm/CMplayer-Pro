@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'package:ds_player/common/widgets/instant_route.dart';
 
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
@@ -87,7 +88,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
           IconButton(
             icon: const Icon(Icons.library_books_outlined),
             tooltip: '书源管理',
-            onPressed: () => Get.to(() => const BookSourceManagePage()),
+            onPressed: () => goInstant(() => const BookSourceManagePage()),
           ),
         ],
       ),
@@ -144,7 +145,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
               if (loaded && !hasSource) {
                 return NoBookSourceHint(
                   onManage: () =>
-                      Get.to(() => const BookSourceManagePage()),
+                      goInstant(() => const BookSourceManagePage()),
                 );
               }
               if (results.isEmpty) {

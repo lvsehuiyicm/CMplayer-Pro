@@ -95,17 +95,29 @@ abstract final class Routes {
   static final List<GetPage> getPages = [
     GetPage(name: shell, page: () => const RouteBackdrop(child: ProShellPage())),
     GetPage(
-        name: shelf, page: () => const RouteBackdrop(child: ShelfPage())),
+        name: shelf,
+        transition: Transition.noTransition,
+        transitionDuration: Duration.zero,
+        page: () => const RouteBackdrop(child: ShelfPage())),
     GetPage(
         name: reader,
+        transition: Transition.noTransition,
+        transitionDuration: Duration.zero,
         page: () => const RouteBackdrop(child: NovelReaderPage())),
     GetPage(
-        name: music, page: () => const RouteBackdrop(child: MusicPlayerPage())),
+        name: music,
+        transition: Transition.noTransition,
+        transitionDuration: Duration.zero,
+        page: () => const RouteBackdrop(child: MusicPlayerPage())),
     GetPage(
         name: musicLib,
+        transition: Transition.noTransition,
+        transitionDuration: Duration.zero,
         page: () => const RouteBackdrop(child: MusicLibraryPage())),
     GetPage(
         name: downloads,
+        transition: Transition.noTransition,
+        transitionDuration: Duration.zero,
         page: () => const RouteBackdrop(child: DownloadsPage())),
     GetPage(
         name: webFs,

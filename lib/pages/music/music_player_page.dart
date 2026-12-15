@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'package:ds_player/common/widgets/instant_route.dart';
 import 'dart:ui' show ImageFilter;
 
 import 'package:ds_player/common/t4_image.dart';
@@ -66,7 +67,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
           unawaited(MusicDownloadService.to.enqueue(cur));
         }
       },
-      'music.library': () => Get.to<void>(MusicLibraryPage.new),
+      'music.library': () => goInstant<void>(MusicLibraryPage.new),
       'music.close': Get.back,
     });
   }
@@ -256,7 +257,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
       case 'quality':
         unawaited(_showQualityMenu(context));
       case 'library':
-        unawaited(Get.to<void>(() => const MusicLibraryPage()));
+        unawaited(goInstant<void>(() => const MusicLibraryPage()));
       case 'mode':
         unawaited(_showModeMenu(context, c));
     }

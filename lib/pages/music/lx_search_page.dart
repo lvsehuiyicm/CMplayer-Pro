@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'package:ds_player/common/widgets/instant_route.dart';
 
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/pages/common/focus/ds_focusable.dart';
@@ -138,7 +139,7 @@ class _LxSearchPageState extends State<LxSearchPage> {
                   icon: const Icon(Icons.library_music_outlined, size: 22),
                   tooltip: '音源管理',
                   onPressed: () =>
-                      Get.to<void>(() => const LxSourceManagePage()),
+                      goInstant<void>(() => const LxSourceManagePage()),
                 ),
               ],
             ),
@@ -244,7 +245,7 @@ class _LxSearchPageState extends State<LxSearchPage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () => Get.to<void>(() => const LxSourceManagePage()),
+          onTap: () => goInstant<void>(() => const LxSourceManagePage()),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(

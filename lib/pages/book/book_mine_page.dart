@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'package:ds_player/common/widgets/instant_route.dart';
 
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
@@ -54,7 +55,7 @@ class _BookMinePageState extends State<BookMinePage> {
                   ? '导入「阅读」书源包后可以搜书看书'
                   : '共 $sourceCount 个，启用 $enabledCount 个'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => Get.to(() => const BookSourceManagePage()),
+              onTap: () => goInstant(() => const BookSourceManagePage()),
             ),
             const Divider(height: 1),
             Padding(

@@ -1,4 +1,5 @@
 import 'dart:async' show unawaited;
+import 'package:ds_player/common/widgets/instant_route.dart';
 
 import 'package:ds_player/common/t4_image.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
@@ -95,7 +96,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
       SmartDialog.showToast('先加入书架再换源');
       return;
     }
-    Get.to(() => SwitchSourcePage(item: item));
+    goInstant(() => SwitchSourcePage(item: item));
   }
 
   @override
@@ -341,7 +342,7 @@ class _SwitchSourcePageState extends State<SwitchSourcePage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  onTap: () => Get.to(
+                  onTap: () => goInstant(
                     () => BookInfoPage(
                       book: results[i],
                       switchFrom: widget.item,
