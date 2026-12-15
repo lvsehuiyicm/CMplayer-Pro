@@ -171,8 +171,7 @@ abstract final class ReaderFontService {
       try {
         final dir = Directory(path);
         if (!dir.existsSync()) dir.createSync(recursive: true);
-        final probe = File('$path${Platform.pathSeparator}.cm_write_test');
-        probe
+        File('$path${Platform.pathSeparator}.cm_write_test')
           ..writeAsStringSync('1')
           ..deleteSync();
         return dir;
