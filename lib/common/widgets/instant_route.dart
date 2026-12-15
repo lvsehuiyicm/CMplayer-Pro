@@ -1,4 +1,4 @@
-import 'package:get/get.dart' show Get;
+import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 无过渡动画推入页面（xu 2026-12-15：点设置感觉卡顿、
