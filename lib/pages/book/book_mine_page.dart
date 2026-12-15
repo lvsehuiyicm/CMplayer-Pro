@@ -1,5 +1,7 @@
 import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/reader/novel_reader_page.dart';
+import 'package:ds_player/router/app_pages.dart' show Routes;
 
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
@@ -31,7 +33,7 @@ class _BookMinePageState extends State<BookMinePage> {
       Get.put(ReaderController());
     }
     Get.find<ReaderController>().enterOffline(item);
-    Get.toNamed(Routes.reader);
+    goInstant<void>(() => const NovelReaderPage(), name: Routes.reader);
   }
 
   @override

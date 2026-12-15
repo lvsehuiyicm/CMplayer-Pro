@@ -1086,9 +1086,17 @@ class MusicController extends GetxService {
 
   // ============ UI 路由 ============
 
+  /// 进全屏播放页的无动画打开器（宿主层注入：services 不 import
+  /// pages，页面构造留在宿主；未注入时回落命名路由）
+  void Function()? playerPageOpener;
+
   /// 进全屏播放页（悬浮球/迷你条点击）
   void openPlayerPage() {
-    if (Get.currentRoute != Routes.music) {
+    if (Get.currentRoute == Routes.music) return;
+    final opener = playerPageOpener;
+    if (opener != null) {
+      opener();
+    } else {
       Get.toNamed(Routes.music);
     }
   }

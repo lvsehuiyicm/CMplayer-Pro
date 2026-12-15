@@ -1,5 +1,8 @@
 import 'dart:async' show Timer;
 
+import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/music/music_library_page.dart';
+import 'package:ds_player/pages/music/music_player_page.dart';
 import 'package:ds_player/utils/wide_layout.dart';
 import 'package:ds_player/pages/music/widgets/island_capsule.dart';
 import 'package:ds_player/pages/music/widgets/music_mini_bar.dart';
@@ -119,10 +122,19 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
     // 音乐分区内已有底栏上方迷你播放条（0.0.8），悬浮挂件让位防重复；
     // 切到影视/书籍恢复挂件。分区是 ValueNotifier，订阅重建宿主
     ProSection.current.addListener(_onSectionChanged);
+    // 播放页无动画打开（xu 2026-12-15 去过渡）：页面构造在宿主层，
+    // 控制器只持回调；已在播放页不重复推
+    MusicController.to.playerPageOpener = () {
+      if (MusicRouteObserver.instance.route.value == Routes.music) return;
+      goInstant<void>(() => const MusicPlayerPage(), name: Routes.music);
+    };
     UiActions.bindScope('music', {
       // DebugAutomation music_* 之外的语义补充（控件级）
       'music.player.open': () => MusicController.to.openPlayerPage(),
-      'music.library.open': () => Get.toNamed(Routes.musicLib),
+      'music.library.open': () => goInstant<void>(
+        () => const MusicLibraryPage(),
+        name: Routes.musicLib,
+      ),
       'music.widget.restore': () => MusicController.to.restoreWidget(),
     });
   }

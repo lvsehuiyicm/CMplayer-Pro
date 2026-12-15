@@ -1,5 +1,7 @@
 import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/reader/novel_reader_page.dart';
+import 'package:ds_player/router/app_pages.dart' show Routes;
 
 import 'package:ds_player/common/t4_image.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
@@ -78,7 +80,10 @@ class _BookInfoPageState extends State<BookInfoPage> {
       Get.put(ReaderController());
     }
     Get.find<ReaderController>().enterOffline(fresh);
-    await Get.toNamed(Routes.reader);
+    await goInstant<void>(
+      () => const NovelReaderPage(),
+      name: Routes.reader,
+    );
   }
 
   Future<void> _addShelf() async {

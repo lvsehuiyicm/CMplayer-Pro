@@ -14,6 +14,8 @@ import 'package:ds_player/common/widgets/vod_grid.dart';
 import 'package:ds_player/pages/shared/vod_layout_sheet.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart' show DetailArgs;
 import 'package:ds_player/pages/book/book_info_page.dart';
+import 'package:ds_player/pages/downloads/downloads_page.dart';
+import 'package:ds_player/pages/reader/novel_reader_page.dart';
 import 'package:ds_player/pages/book/book_mine_page.dart';
 import 'package:ds_player/pages/book/book_search_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
@@ -512,7 +514,10 @@ class _ShelfPageState extends State<ShelfPage> {
           IconButton(
             icon: const Icon(Icons.download_outlined),
             tooltip: '下载管理',
-            onPressed: () => Get.toNamed(Routes.downloads),
+            onPressed: () => goInstant<void>(
+                  () => const DownloadsPage(),
+                  name: Routes.downloads,
+                ),
           ),
           Obx(
             () =>
@@ -960,7 +965,7 @@ class _ShelfPageState extends State<ShelfPage> {
       Get.put(ReaderController());
     }
     Get.find<ReaderController>().enterOffline(item);
-    Get.toNamed(Routes.reader);
+    goInstant<void>(() => const NovelReaderPage(), name: Routes.reader);
   }
 
   /// 自化验收入口：打开第一个可在线阅读的书（书架→详情→自动全屏链路）
