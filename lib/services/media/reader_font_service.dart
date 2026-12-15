@@ -172,8 +172,9 @@ abstract final class ReaderFontService {
         final dir = Directory(path);
         if (!dir.existsSync()) dir.createSync(recursive: true);
         final probe = File('$path${Platform.pathSeparator}.cm_write_test');
-        probe.writeAsStringSync('1');
-        probe.deleteSync();
+        probe
+          ..writeAsStringSync('1')
+          ..deleteSync();
         return dir;
       } catch (e) {
         debugPrint('[readerFont] fontDir $path not writable: $e');
