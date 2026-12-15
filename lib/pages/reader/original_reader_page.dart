@@ -6,6 +6,8 @@ import 'package:ds_player/common/widgets/app_sheet.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart'
     show NovelReaderSettings, ReaderPageMode;
 import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
+import 'package:ds_player/pages/reader/widgets/reader_settings_sheet.dart'
+    show ReaderSettingsPreview;
 import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/book/volume_key_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
@@ -138,12 +140,41 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         _settings.pageMode == ReaderPageMode.cover;
     final landscape = mounted &&
         MediaQuery.orientationOf(context) == Orientation.landscape;
-    final columns = (_settings.dualPage && landscape)
-        ? 'column-count:2;column-gap:32px;'
+    // 分页定罪（Pro 0.0.25，xu 录屏左右滑多栏重叠）：旧写法把
+    // column-width:100vw 直接挂 body——body 还带页边距 padding、
+    // 原书 margin、content-box，height:100vh 再叠上下 padding，
+    // 栏宽/栏距/可视宽三者对不上，栏与栏叠着画、横向溢出。
+    // 现正文先包进 #cm-page-wrap（_applyCss 里建），分页只挂
+    // wrap：栏宽=100vw-两倍边距、栏距=两倍边距，一页步距正好
+    // 100vw，box-sizing:border-box、column-fill:auto、overflow
+    // 只横向；html/body 锁高锁溢出。双页同理（栏距=两倍边距，
+    // 两栏一步正好一屏）。仿真翻页与左右滑同一套分页。
+    final margin = _settings.pageMargin;
+    final columns = (_settings.dualPage && landscape && paged)
+        ? 'column-count:2 !important;column-width:auto !important;'
+            'column-gap:${margin * 2}px !important;'
         : paged
-            ? 'column-width:100vw;column-gap:0;overflow-x:auto;'
-                'scroll-snap-type:x mandatory;height:100vh;'
-            : '';
+            ? 'column-count:auto !important;'
+                'column-width:calc(100vw - ${margin * 2}px) !important;'
+                'column-gap:${margin * 2}px !important;'
+            : 'column-count:auto !important;'
+                'column-width:auto !important;column-gap:normal !important;';
+    final wrapLayout = paged
+        ? 'height:100% !important;overflow-x:auto !important;'
+            'overflow-y:hidden !important;column-fill:auto !important;'
+            '$columns'
+        : 'height:auto !important;overflow:visible !important;$columns';
+    // 分页时压平原书固定宽/浮动/定位/自带分栏，否则宽元素溢出
+    // 栏外与下一栏文字叠画（录屏重叠的另一半原因）
+    final pagedNeutralize = paged
+        ? '#cm-page-wrap *{max-width:100% !important;'
+            'box-sizing:border-box !important;}'
+            '#cm-page-wrap div,#cm-page-wrap section,'
+            '#cm-page-wrap article,#cm-page-wrap main{'
+            'width:auto !important;float:none !important;'
+            'position:static !important;'
+            'column-count:auto !important;columns:auto !important;}'
+        : '';
     // 字号必须压过原书 CSS（Pro 0.0.24 修：只压 body 时书里
     // p/div/span 自带 px/pt 字号盖过继承，滑到 32 仍显小）：
     // html 根字号 + 正文元素 1em 全 !important，标题按比例放大；
@@ -153,14 +184,24 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         'html{background:${_cssColor(palette.background)} !important;'
         'font-size:${fs}px !important;'
         '-webkit-text-size-adjust:none !important;'
-        'text-size-adjust:none !important;}'
+        'text-size-adjust:none !important;'
+        'margin:0 !important;padding:0 !important;'
+        '${paged ? 'height:100% !important;overflow:hidden !important;' : ''}}'
         'body{background:${_cssColor(palette.background)} !important;'
         'color:${_cssColor(palette.text)} !important;'
         'font-size:${fs}px !important;'
         '-webkit-text-size-adjust:none !important;'
         'line-height:${_settings.lineHeight} !important;'
-        'padding:12px ${_settings.pageMargin}px 48px !important;'
-        'word-break:break-word;$columns}'
+        'margin:0 !important;padding:0 !important;'
+        'box-sizing:border-box !important;'
+        '${paged ? 'height:100% !important;overflow:hidden !important;' : ''}'
+        'word-break:break-word;}'
+        '#cm-page-wrap{box-sizing:border-box !important;'
+        'background:${_cssColor(palette.background)} !important;'
+        'color:${_cssColor(palette.text)} !important;'
+        'padding:12px ${margin}px 48px !important;'
+        'word-break:break-word;$wrapLayout}'
+        '$pagedNeutralize'
         'body p,body div,body span,body li,body td,body th,'
         'body blockquote,body section,body article,body a,'
         'body font{font-size:1em !important;'
@@ -187,6 +228,15 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
           document.head.appendChild(vp);}
         vp.content='width=device-width,initial-scale=1,'
           +'maximum-scale=1,user-scalable=no';
+        var wrap=document.getElementById('cm-page-wrap');
+        if(!wrap){
+          wrap=document.createElement('div');
+          wrap.id='cm-page-wrap';
+          while(document.body.firstChild){
+            wrap.appendChild(document.body.firstChild);
+          }
+          document.body.appendChild(wrap);
+        }
         var old=document.getElementById('cm-reader-css');
         if(old) old.remove();
         var st=document.createElement('style');
@@ -480,7 +530,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     final dir = x <= 0.33 ? -1 : 1;
     final result = await _web?.evaluateJavascript(source: '''
       (function(){
-        var h=document.documentElement;
+        var h=document.getElementById('cm-page-wrap')||
+          document.documentElement;
         var maxX=h.scrollWidth-h.clientWidth;
         if($dir>0 && h.scrollLeft>=maxX-4) return 'end';
         if($dir<0 && h.scrollLeft<=4) return 'start';
@@ -744,6 +795,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
       (function(){
         var h=document.documentElement;
         if($paged){
+          h=document.getElementById('cm-page-wrap')||h;
           var maxX=h.scrollWidth-h.clientWidth;
           if(h.scrollLeft>=maxX-4) return 'end';
           h.scrollBy({left:h.clientWidth,behavior:'smooth'});
@@ -835,6 +887,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   Future<void> _showSettings() async {
     await showAppSheetBox<void>(
       context,
+      backgroundColor: AppColors.bgSurface,
       builder: (sheetContext) => StatefulBuilder(
         builder: (_, setSheetState) {
           void update(NovelReaderSettings next) {
@@ -842,18 +895,30 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
             setSheetState(() {});
           }
 
+          // 面板只占下半屏 + 顶部实时预览（Pro 0.0.25，xu：面板
+          // 盖住正文看不到调整效果；滚动时行重叠——shrinkWrap
+          // ListView 在限高弹层里高度随内容变、拖动滚动互相打架，
+          // 改固定 55% 高 + 预览钉顶 + 列表独立滚动）
           return SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.85,
-              ),
-              child: ListView(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: SizedBox(
+              height: MediaQuery.sizeOf(sheetContext).height * 0.55,
+              child: Column(
                 children: [
-                  const Text('阅读设置',
-                      style: TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600)),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: ReaderSettingsPreview(
+                      settings: _settings,
+                      fontFamily: _bookFont,
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView(
+                      physics: const ClampingScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                      children: [
+                        const Text('阅读设置',
+                            style: TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.w600)),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.text_fields_outlined),
@@ -995,6 +1060,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                               update(_settings.copyWith(theme: mode)),
                         ),
                     ],
+                  ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -1172,6 +1240,39 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                                 window.flutter_inappwebview.callHandler('cmScroll',r.toFixed(4));
                               },250);
                             });
+                            var wrap=document.getElementById('cm-page-wrap');
+                            if(wrap){
+                              var wt=0;
+                              wrap.addEventListener('scroll',function(){
+                                var maxX=wrap.scrollWidth-wrap.clientWidth;
+                                if(maxX<=0) return;
+                                var r=wrap.scrollLeft/maxX;
+                                clearTimeout(wt);
+                                wt=setTimeout(function(){
+                                  window.flutter_inappwebview.callHandler(
+                                      'cmScroll',r.toFixed(4));
+                                },250);
+                              },{passive:true});
+                              // 手滑停稳后吸附整页，不停在两页中间
+                              wrap.addEventListener('touchend',function(){
+                                var check=function(last){
+                                  setTimeout(function(){
+                                    if(Math.abs(wrap.scrollLeft-last)>1){
+                                      check(wrap.scrollLeft);return;
+                                    }
+                                    if(wrap.clientWidth<=0) return;
+                                    var target=Math.round(
+                                        wrap.scrollLeft/wrap.clientWidth)*
+                                        wrap.clientWidth;
+                                    if(Math.abs(wrap.scrollLeft-target)>2){
+                                      wrap.scrollTo({left:target,
+                                          behavior:'smooth'});
+                                    }
+                                  },120);
+                                };
+                                check(wrap.scrollLeft);
+                              },{passive:true});
+                            }
                             var sx=0,sy=0,st=0;
                             document.addEventListener('touchstart',function(e){
                               sx=e.touches[0].clientX;sy=e.touches[0].clientY;st=Date.now();
@@ -1198,10 +1299,19 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                           })();
                         ''');
                         if (_ratio > 0.01) {
+                          final pagedNow =
+                              _settings.pageMode != ReaderPageMode.scroll;
                           await controller.evaluateJavascript(source: '''
                             (function(){
-                              var h=document.documentElement;
-                              h.scrollTop=(h.scrollHeight-h.clientHeight)*$_ratio;
+                              var w=document.getElementById('cm-page-wrap');
+                              if($pagedNow && w){
+                                w.scrollLeft=
+                                    (w.scrollWidth-w.clientWidth)*$_ratio;
+                              }else{
+                                var h=document.documentElement;
+                                h.scrollTop=
+                                    (h.scrollHeight-h.clientHeight)*$_ratio;
+                              }
                             })();
                           ''');
                         }

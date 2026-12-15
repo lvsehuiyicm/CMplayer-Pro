@@ -27,6 +27,98 @@ import 'package:material_ui/material_ui.dart';
 /// 弹层高度跳动）+ Column[固定 tab 行 + Expanded(内滚)]。TV 焦点：
 /// showAppSheetBox 路径无基座 DsFocusScope，自行包一层（§8.1）；
 /// tab 行/段选「焦点移动即切换」radio 语义。
+/// 阅读设置实时预览（Pro 0.0.25，xu：调滑条时设置面板盖住正文
+/// 看不到效果）：面板顶部固定一段预览，按当前字体/字号/行距/
+/// 段距/页边距/主题/亮度渲染，滑条一动即时变样。原版与 txt
+/// 两阅读器共用；原版按书字体经 [fontFamily] 传入。
+class ReaderSettingsPreview extends StatelessWidget {
+  const ReaderSettingsPreview({
+    super.key,
+    required this.settings,
+    this.fontFamily,
+  });
+
+  final NovelReaderSettings settings;
+
+  /// 覆盖字体族（原版阅读按书记忆的字体）；null 用 settings 的
+  final String? fontFamily;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = settings.theme == ReaderThemeMode.adaptive
+        ? adaptiveReaderPalette(
+            isDark: AppColors.isDark,
+            accent: AppColors.primary,
+            bgEnabled: false,
+          )
+        : kReaderPalettes[settings.theme]!;
+    final family = fontFamily ?? settings.fontFamily;
+    final style = TextStyle(
+      fontSize: settings.fontSize,
+      height: settings.lineHeight,
+      letterSpacing: settings.letterSpacing,
+      fontWeight: settings.bold ? FontWeight.w700 : FontWeight.normal,
+      fontFamily:
+          family.isEmpty || family.startsWith('__') ? null : family,
+      color: palette.text,
+    );
+    final indent = settings.firstLineIndent ? '　　' : '';
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: palette.background,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Stack(
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 96),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                    settings.pageMargin, 8, settings.pageMargin, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('预览',
+                        style: TextStyle(
+                            fontSize: 11, color: palette.subText)),
+                    Text(
+                      '${indent}民谚有云：“富不过三代。”这话是非常有道理的，'
+                      '家里纵然有金山银山，也架不住败家子孙的挥霍。',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: style,
+                    ),
+                    SizedBox(
+                        height:
+                            settings.paraSpacing * settings.fontSize * 0.5),
+                    Text(
+                      '${indent}到了民国年间，传到我祖父这一代就开始家道中落了。',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: style,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (settings.dimLevel > 0)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: settings.dimLevel),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class ReaderSettingsSheet extends StatefulWidget {
   const ReaderSettingsSheet({super.key, this.initialTab = 0});
 
@@ -52,10 +144,10 @@ class ReaderSettingsSheet extends StatefulWidget {
     return showAppSheetBox(
       context,
       backgroundColor: AppColors.bgSurface,
-      builder: (_) => ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-        ),
+      builder: (_) => SizedBox(
+        // 面板只占下半屏（Pro 0.0.25，xu：面板盖住正文看不到
+        // 调整效果）：固定 55% 高、内部滚动，顶部实时预览
+        height: MediaQuery.sizeOf(context).height * 0.55,
         child: DsFocusScope(
           autofocus: true,
           child: Padding(
@@ -163,37 +255,22 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
       // 高 tab（如主题 13 色卡）在 Positioned.fill 内滚；横屏矮视口由
       // 外层 85% 上限收敛（misc 自身超高也走内滚）
       return Column(
-        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          ReaderSettingsPreview(settings: s),
+          const SizedBox(height: 8),
           _tabBar(),
           const SizedBox(height: 4),
-          Stack(
-            children: [
-              ExcludeFocus(
-                // 高度锚必须保留布局尺寸：Offstage(offstage:true) 自身
-                // size=constraints.smallest(0) 会把 Stack 塌成 0 高（tab
-                // 内容全不可见实锤）；Visibility maintainSize 用 Opacity(0)
-                // + IgnorePointer 实现隐藏，尺寸保留
-                child: Visibility(
-                  visible: false,
-                  maintainState: true,
-                  maintainAnimation: true,
-                  maintainSize: true,
-                  child: _miscTab(context, reader, s),
-                ),
-              ),
-              Positioned.fill(
-                child: SingleChildScrollView(
-                  child: switch (_tab) {
-                    0 => _fontTab(reader, s),
-                    1 => _layoutTab(reader, s),
-                    2 => _themeTab(context, reader, s),
-                    _ => _miscTab(context, reader, s),
-                  },
-                ),
-              ),
-            ],
+          Expanded(
+            child: SingleChildScrollView(
+              physics: const ClampingScrollPhysics(),
+              child: switch (_tab) {
+                0 => _fontTab(reader, s),
+                1 => _layoutTab(reader, s),
+                2 => _themeTab(context, reader, s),
+                _ => _miscTab(context, reader, s),
+              },
+            ),
           ),
         ],
       );
