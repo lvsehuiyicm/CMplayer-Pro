@@ -635,7 +635,7 @@ class _ShelfPageState extends State<ShelfPage> {
                 '${latest.format == 'pdf' ? '页' : '章'}';
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-        child: Container(
+        child: DecoratedBox(
           decoration: BoxDecoration(
             color: AppColors.bgSurface,
             borderRadius: BorderRadius.circular(16),
