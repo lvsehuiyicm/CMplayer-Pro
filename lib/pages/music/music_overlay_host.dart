@@ -86,7 +86,7 @@ class MusicRouteObserver extends RouteObserver<PageRoute<dynamic>> {
 /// MediaQuery 覆盖之内、页面之外；只在自己的 Positioned 内命中，绝不吞页面
 /// 事件。显隐只跟队列活跃走（不跟音乐总开关——开关关后已播队列仍可控制），
 /// 叠加规则：播放页/视频全屏隐藏、视频接管前台隐藏（融合篇 §三）、
-/// 形态（xu 2026-12-15）：影视/书籍贴边小圆钮（点开展开、长按拖动贴边），
+/// 形态（xu 2026-12-15）：影视/书籍贴边小圆钮（直接拖动、松手吸附任意边），
 /// 音乐分区底部悬浮卡。
 class MusicOverlayHost extends StatefulWidget {
   const MusicOverlayHost({super.key, required this.child});

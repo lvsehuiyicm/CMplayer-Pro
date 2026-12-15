@@ -1009,7 +1009,8 @@ abstract final class Pref {
   static set musicIslandBg(bool v) =>
       _setting.put(SettingBoxKey.musicIslandBg, v);
 
-  /// 贴边小圆钮位置（[贴边 0左/1右, 纵向比例]；null=默认右边四成高）
+  /// 贴边小圆钮位置（[边 0左/1右/2上/3下, 沿边比例, 15]；
+  /// 无格式标记的旧值忽略，null/旧值=默认右边四成高）
   static List<double>? get musicIslandPos {
     final v = _setting.get(SettingBoxKey.musicIslandPos);
     if (v is List && v.length >= 2) return List<double>.from(v);
