@@ -2,7 +2,9 @@ import 'dart:async' show Timer, unawaited;
 import 'dart:convert' show jsonEncode;
 import 'dart:io' show File;
 
+import 'package:battery_plus/battery_plus.dart';
 import 'package:ds_player/common/widgets/app_sheet.dart';
+import 'package:ds_player/pages/reader/reader_pager_js.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart'
     show NovelReaderSettings, ReaderPageMode;
 import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
@@ -47,7 +49,14 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   double _ratio = 0;
   String _selection = '';
   bool _ready = false;
-  bool _chrome = true;
+  bool _chrome = false;
+  int _page = 1;
+  int _pageTotal = 1;
+  String _pendingAnchor = '';
+  Timer? _clockTimer;
+  int _batteryLevel = -1;
+  List<String> _embeddedFonts = const [];
+  String _embeddedFontCss = '';
   Timer? _saveTimer;
   Timer? _autoTimer;
   final FlutterTts _tts = FlutterTts();
@@ -67,6 +76,12 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     _ratio = item.lastReadRatio;
     VolumeKeyService.register(_onVolumeKey,
         enabled: _settings.volumeKeyPage);
+    _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+      unawaited(_pollBattery());
+    });
+    unawaited(_pollBattery());
+    unawaited(_scanEmbeddedFonts());
     _syncKeepAwake();
     unawaited(_prepare());
   }
@@ -89,6 +104,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   void dispose() {
     _saveTimer?.cancel();
     _autoTimer?.cancel();
+    _clockTimer?.cancel();
     _ttsGeneration++;
     VolumeKeyService.unregister(_onVolumeKey);
     unawaited(WakelockPlus.disable());
@@ -111,11 +127,121 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
 
   String get _bookFont => NovelDownloadService.bookFontFamily(item.key);
 
+  Future<void> _pollBattery() async {
+    try {
+      final level = await Battery().batteryLevel;
+      if (mounted && level != _batteryLevel) {
+        setState(() => _batteryLevel = level);
+      }
+    } catch (_) {}
+  }
+
+  /// 原书内嵌字体（Pro 0.0.27，xu：和 Moon+ 一样用书自带字体）：
+  /// 扫 original/ 里抽出的字体文件 + CSS/章 HTML 的 @font-face
+  /// 声明，按文件名配对后注入绝对 file:// 的 @font-face——原书
+  /// CSS 里的相对 url 写错/对不上时也能加载。默认字体选择=
+  /// 原书字体（不注入 font-family 覆盖，保留原书字体栈）；只有
+  /// 用户明确选手机字体库字体才覆盖（_injectedCss 的 fontRule）。
+  Future<void> _scanEmbeddedFonts() async {
+    final dir = NovelDownloadService.originalDir(item.key);
+    final fontFiles = <String, String>{};
+    final faces = <({String family, String file})>[];
+    try {
+      for (final e in dir.listSync(recursive: true)) {
+        if (e is! File) continue;
+        final lower = e.path.toLowerCase();
+        final base = e.path.split('/').last.toLowerCase();
+        if (lower.endsWith('.ttf') ||
+            lower.endsWith('.otf') ||
+            lower.endsWith('.woff') ||
+            lower.endsWith('.woff2')) {
+          fontFiles[base] = e.path;
+        } else if ((lower.endsWith('.css') ||
+                lower.endsWith('.html')) &&
+            e.lengthSync() < 512 * 1024) {
+          final text = await e.readAsString();
+          for (final m in RegExp(r'@font-face\s*\{([^}]*)\}')
+              .allMatches(text)) {
+            final block = m.group(1)!;
+            final fam = RegExp(r'''font-family\s*:\s*["']?([^;"'}]+)''')
+                .firstMatch(block)
+                ?.group(1)
+                ?.trim();
+            final src = RegExp(r'''url\(\s*["']?([^)"']+)''')
+                .firstMatch(block)
+                ?.group(1)
+                ?.trim();
+            if (fam == null || fam.isEmpty || src == null) continue;
+            final file = src.split('#').first.split('/').last.toLowerCase();
+            faces.add((family: fam, file: Uri.decodeComponent(file)));
+          }
+        }
+      }
+    } catch (_) {}
+    final names = <String>[];
+    final css = StringBuffer();
+    for (final face in faces) {
+      final path = fontFiles[face.file];
+      if (path == null) continue;
+      if (!names.contains(face.family)) names.add(face.family);
+      css.write("@font-face{font-family:'${face.family}';"
+          "src:url('file://$path');}");
+    }
+    // 有字体文件但没声明配对：也记名（选择器展示用）
+    if (names.isEmpty && fontFiles.isNotEmpty) {
+      names.addAll(fontFiles.keys);
+    }
+    if (!mounted) return;
+    setState(() {
+      _embeddedFonts = names;
+      _embeddedFontCss = css.toString();
+    });
+    if (_embeddedFontCss.isNotEmpty) unawaited(_applyCss());
+  }
+
   static String _cssColor(Color c) =>
       '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
   /// 注入 CSS：原版排版保留，只覆盖字号/行距/边距/底字色，
   /// 选了字体时 @font-face 指向字体库文件并全章套用
+  /// 纸纹背景（自绘 CSS 渐变，无外部素材）：护眼主题带细纹，
+  /// 跟随/纯色主题不加
+  String get _paperTexture {
+    switch (_settings.theme) {
+      case ReaderThemeMode.parchment:
+        return 'background-image:'
+            'repeating-linear-gradient(0deg,rgba(120,90,40,.045) 0 1px,'
+            'transparent 1px 3px),'
+            'repeating-linear-gradient(90deg,rgba(120,90,40,.035) 0 1px,'
+            'transparent 1px 4px),'
+            'radial-gradient(ellipse at 50% 40%,rgba(255,250,230,.5),'
+            'rgba(160,120,60,.18));';
+      case ReaderThemeMode.paper:
+      case ReaderThemeMode.cream:
+        return 'background-image:'
+            'repeating-linear-gradient(0deg,rgba(120,100,70,.03) 0 1px,'
+            'transparent 1px 3px),'
+            'radial-gradient(ellipse at 50% 40%,rgba(255,255,250,.45),'
+            'rgba(180,160,120,.12));';
+      case ReaderThemeMode.green:
+      case ReaderThemeMode.mint:
+        return 'background-image:'
+            'repeating-linear-gradient(0deg,rgba(40,90,60,.035) 0 1px,'
+            'transparent 1px 3px),'
+            'radial-gradient(ellipse at 50% 40%,rgba(255,255,255,.35),'
+            'rgba(60,120,80,.12));';
+      case ReaderThemeMode.night:
+      case ReaderThemeMode.inkGreen:
+      case ReaderThemeMode.deepBlue:
+      case ReaderThemeMode.pureBlack:
+        return 'background-image:'
+            'radial-gradient(ellipse at 50% 40%,rgba(255,255,255,.05),'
+            'rgba(0,0,0,.25));';
+      default:
+        return '';
+    }
+  }
+
   String _injectedCss() {
     final palette = _palette;
     final family = _bookFont;
@@ -138,70 +264,64 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     final paged = _settings.pageMode == ReaderPageMode.horizontal ||
         _settings.pageMode == ReaderPageMode.simul ||
         _settings.pageMode == ReaderPageMode.cover;
-    final landscape = mounted &&
-        MediaQuery.orientationOf(context) == Orientation.landscape;
-    // 分页定罪（Pro 0.0.25，xu 录屏左右滑多栏重叠）：旧写法把
-    // column-width:100vw 直接挂 body——body 还带页边距 padding、
-    // 原书 margin、content-box，height:100vh 再叠上下 padding，
-    // 栏宽/栏距/可视宽三者对不上，栏与栏叠着画、横向溢出。
-    // 现正文先包进 #cm-page-wrap（_applyCss 里建），分页只挂
-    // wrap：栏宽=100vw-两倍边距、栏距=两倍边距，一页步距正好
-    // 100vw，box-sizing:border-box、column-fill:auto、overflow
-    // 只横向；html/body 锁高锁溢出。双页同理（栏距=两倍边距，
-    // 两栏一步正好一屏）。仿真翻页与左右滑同一套分页。
+    // 离散分页（Pro 0.0.27，xu 录屏左右滑仍重叠）：弃 CSS
+    // columns——栏几何由 WebView 内部决定、真机对不上。改 JS
+    // 把章节切成恰好一屏的 .cm-page 离散页（reader_pager_js），
+    // flex 轨道首尾相接 + overflow 封口，物理上不可能重叠；
+    // 仿真=同页滑入动画，横屏双页=页宽减半一步两页。
     final margin = _settings.pageMargin;
-    final columns = (_settings.dualPage && landscape && paged)
-        ? 'column-count:2 !important;column-width:auto !important;'
-            'column-gap:${margin * 2}px !important;'
-        : paged
-            ? 'column-count:auto !important;'
-                'column-width:calc(100vw - ${margin * 2}px) !important;'
-                'column-gap:${margin * 2}px !important;'
-            : 'column-count:auto !important;'
-                'column-width:auto !important;column-gap:normal !important;';
-    final wrapLayout = paged
-        ? 'height:100% !important;overflow-x:auto !important;'
-            'overflow-y:hidden !important;column-fill:auto !important;'
-            '$columns'
-        : 'height:auto !important;overflow:visible !important;$columns';
-    // 分页时压平原书固定宽/浮动/定位/自带分栏，否则宽元素溢出
-    // 栏外与下一栏文字叠画（录屏重叠的另一半原因）
-    final pagedNeutralize = paged
-        ? '#cm-page-wrap *{max-width:100% !important;'
+    final pagedCss = paged
+        ? 'html.cm-paged,html.cm-paged body{height:100% !important;'
+            'overflow:hidden !important;}'
+            'html.cm-paged #cm-page-wrap{display:none !important;}'
+            '#cm-pages{position:fixed;inset:0;overflow:hidden;}'
+            '#cm-track{display:flex;height:100%;will-change:transform;}'
+            '.cm-page{flex:0 0 auto;width:100vw;height:100%;'
+            'box-sizing:border-box;overflow:hidden;'
+            'padding:14px ${margin}px 42px;'
+            'background:${_cssColor(palette.background)};$_paperTexture}'
+            'html.cm-dual .cm-page{width:50vw;}'
+            '#cm-measure{position:fixed;left:0;top:0;'
+            'visibility:hidden;z-index:-1;}'
+            '.cm-page-inner{height:100%;overflow:hidden;position:relative;}'
+            '.cm-page *{max-width:100% !important;'
             'box-sizing:border-box !important;}'
-            '#cm-page-wrap div,#cm-page-wrap section,'
-            '#cm-page-wrap article,#cm-page-wrap main{'
-            'width:auto !important;float:none !important;'
-            'position:static !important;'
-            'column-count:auto !important;columns:auto !important;}'
+            '.cm-page div,.cm-page section,.cm-page article,'
+            '.cm-page main{float:none !important;'
+            'position:static !important;}'
+            '.cm-page img,.cm-page svg,.cm-page video{'
+            'max-height:calc(100vh - 64px) !important;'
+            'width:auto !important;height:auto !important;}'
+            '.cm-page table{max-width:100% !important;}'
+            '.cm-page pre{white-space:pre-wrap !important;'
+            'word-break:break-all !important;}'
         : '';
     // 字号必须压过原书 CSS（Pro 0.0.24 修：只压 body 时书里
     // p/div/span 自带 px/pt 字号盖过继承，滑到 32 仍显小）：
     // html 根字号 + 正文元素 1em 全 !important，标题按比例放大；
     // -webkit-text-size-adjust 关掉 WebView 自动缩放字号
     final fs = _settings.fontSize;
-    return '$face'
+    return '$_embeddedFontCss$face'
         'html{background:${_cssColor(palette.background)} !important;'
         'font-size:${fs}px !important;'
         '-webkit-text-size-adjust:none !important;'
         'text-size-adjust:none !important;'
         'margin:0 !important;padding:0 !important;'
-        '${paged ? 'height:100% !important;overflow:hidden !important;' : ''}}'
-        'body{background:${_cssColor(palette.background)} !important;'
+        '}'
+        'body{background:${_cssColor(palette.background)} !important;$_paperTexture'
         'color:${_cssColor(palette.text)} !important;'
         'font-size:${fs}px !important;'
         '-webkit-text-size-adjust:none !important;'
         'line-height:${_settings.lineHeight} !important;'
         'margin:0 !important;padding:0 !important;'
         'box-sizing:border-box !important;'
-        '${paged ? 'height:100% !important;overflow:hidden !important;' : ''}'
         'word-break:break-word;}'
         '#cm-page-wrap{box-sizing:border-box !important;'
         'background:${_cssColor(palette.background)} !important;'
         'color:${_cssColor(palette.text)} !important;'
         'padding:12px ${margin}px 48px !important;'
-        'word-break:break-word;$wrapLayout}'
-        '$pagedNeutralize'
+        'word-break:break-word;}'
+        '$pagedCss'
         'body p,body div,body span,body li,body td,body th,'
         'body blockquote,body section,body article,body a,'
         'body font{font-size:1em !important;'
@@ -218,7 +338,27 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         '$fontRule';
   }
 
-  Future<void> _applyCss() async {
+  bool get _paged => _settings.pageMode != ReaderPageMode.scroll;
+
+  /// 把当前设置交给离散分页引擎重排（保持近似位置/锚点）
+  Future<void> _setupPager() async {
+    final web = _web;
+    if (web == null) return;
+    final cfg = jsonEncode({
+      'mode': _paged ? 'paged' : 'scroll',
+      'simul': _settings.pageMode == ReaderPageMode.simul ||
+          _settings.pageMode == ReaderPageMode.cover,
+      'dual': _settings.dualPage,
+      'margin': _settings.pageMargin,
+      'ratio': _ratio,
+      'anchor': _pendingAnchor,
+    });
+    if (_paged) _pendingAnchor = '';
+    await web.evaluateJavascript(
+        source: 'window.__cmSetup && window.__cmSetup($cfg);');
+  }
+
+  Future<void> _applyCss({bool setup = true}) async {
     final web = _web;
     if (web == null) return;
     await web.evaluateJavascript(source: '''
@@ -245,6 +385,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         document.head.appendChild(st);
       })();
     ''');
+    await web.evaluateJavascript(source: kReaderPagerJs);
+    if (setup) await _setupPager();
   }
 
   void _loadChapter(int index, {String anchor = '', double ratio = 0}) {
@@ -253,7 +395,10 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
       _chapter = index;
       _ratio = ratio;
       _selection = '';
+      _page = 1;
+      _pageTotal = 1;
     });
+    _pendingAnchor = anchor;
     final file = NovelDownloadService.originalChapterFile(item.key, index);
     unawaited(_web?.loadUrl(
       urlRequest: iaw.URLRequest(
@@ -278,6 +423,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   /// 缺失且不是通用族时弹窗给下载入口（点下载进字体库并套用）
   Future<void> _checkMissingFont() async {
     if (_bookFont.isNotEmpty) return;
+    // 书自带内嵌字体就用原书字体，不弹窗推下载（Moon+ 同行为）
+    await _scanEmbeddedFonts();
+    if (_embeddedFonts.isNotEmpty) return;
     final declared = <String>{};
     final dir = NovelDownloadService.originalDir(item.key);
     try {
@@ -440,7 +588,13 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                     style: TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: Text('手机字体库里的字体都在这，不同书可换不同字体'),
               ),
-              _fontTile(sheetContext, '', '原版字体', '用书里自带的排版字体',
+              _fontTile(
+                  sheetContext,
+                  '',
+                  '原书字体',
+                  _embeddedFonts.isEmpty
+                      ? '用书里自带的排版字体（默认）'
+                      : '内嵌：${_embeddedFonts.take(3).join('、')}（默认）',
                   current.isEmpty),
               _fontTile(sheetContext, '__serif', '宋体', '系统宋体族',
                   current == '__serif'),
@@ -517,34 +671,60 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     SmartDialog.showToast('字体库已扫描，重新点字体选择');
   }
 
-  /// 点按分区：左右滑/仿真时左右三分翻页，中间（及上下滚任意处）
-  /// 开关上下栏
-  Future<void> _onTapZone(double x) async {
-    final paged = _settings.pageMode == ReaderPageMode.horizontal ||
-        _settings.pageMode == ReaderPageMode.simul ||
-        _settings.pageMode == ReaderPageMode.cover;
-    if (!paged || (x > 0.33 && x < 0.67)) {
-      if (mounted) setState(() => _chrome = !_chrome);
-      return;
-    }
-    final dir = x <= 0.33 ? -1 : 1;
-    final result = await _web?.evaluateJavascript(source: '''
-      (function(){
-        var h=document.getElementById('cm-page-wrap')||
-          document.documentElement;
-        var maxX=h.scrollWidth-h.clientWidth;
-        if($dir>0 && h.scrollLeft>=maxX-4) return 'end';
-        if($dir<0 && h.scrollLeft<=4) return 'start';
-        h.scrollBy({left:$dir*h.clientWidth,behavior:'smooth'});
-        return 'ok';
-      })();
-    ''');
+  /// 翻一页（离散页引擎）；到章界自动进上一/下一章
+  Future<void> _turnPage(int dir) async {
+    final result =
+        await _web?.evaluateJavascript(source: 'window.__cmGo($dir);');
     final state = result?.toString() ?? '';
     if (state.contains('end') && _chapter < _total - 1) {
       _loadChapter(_chapter + 1);
     } else if (state.contains('start') && _chapter > 0) {
-      _loadChapter(_chapter - 1);
+      _loadChapter(_chapter - 1, ratio: 1);
     }
+  }
+
+  /// 点按分区：分页模式 JS 已处理左右翻页/链接/图片，只把
+  /// 中间点按报回来开关上下栏；上下滚任意处开关
+  void _onTapZone(double _) {
+    if (mounted) setState(() => _chrome = !_chrome);
+  }
+
+  /// 章内链接（目录页等）：按链接文字对目录标题跳章，带锚点；
+  /// 对不上时按 N.html 章序兜底
+  void _onLink(String href, String text) {
+    final fragment =
+        href.contains('#') ? href.split('#').last : '';
+    final file = href.split('#').first.split('/').last;
+    final numMatch = RegExp(r'^(\d+)\.html?$').firstMatch(file);
+    if (numMatch != null) {
+      final index = int.parse(numMatch.group(1)!);
+      if (index >= 0 && index < _total) {
+        _loadChapter(index, anchor: fragment);
+        return;
+      }
+    }
+    var toc = NovelDownloadService.loadToc(item.key);
+    if (toc.isEmpty) {
+      final titles = _titles;
+      toc = [
+        for (var i = 0; i < titles.length; i++)
+          (title: titles[i], chapterIndex: i, level: 0, anchor: ''),
+      ];
+    }
+    final needle = text.replaceAll(RegExp(r'\s+'), '');
+    if (needle.isNotEmpty) {
+      for (final e in toc) {
+        final title = e.title.replaceAll(RegExp(r'\s+'), '');
+        if (title == needle ||
+            title.contains(needle) ||
+            needle.contains(title)) {
+          _loadChapter(e.chapterIndex,
+              anchor: fragment.isNotEmpty ? fragment : e.anchor);
+          return;
+        }
+      }
+    }
+    SmartDialog.showToast('这个链接跳不过去');
   }
 
   // ===== 目录 / 书签 =====
@@ -736,7 +916,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         var data=$payload;
         if(data.rules.length || data.t2s){
           var walker=document.createTreeWalker(
-              document.body, NodeFilter.SHOW_TEXT);
+              (document.getElementById('cm-page-wrap')||document.body), NodeFilter.SHOW_TEXT);
           var nodes=[];
           while(walker.nextNode()) nodes.push(walker.currentNode);
           nodes.forEach(function(n){
@@ -756,7 +936,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         quotes.forEach(function(q){
           if(!q) return;
           var walker=document.createTreeWalker(
-              document.body, NodeFilter.SHOW_TEXT);
+              (document.getElementById('cm-page-wrap')||document.body), NodeFilter.SHOW_TEXT);
           var node;
           while(node=walker.nextNode()){
             var at=node.nodeValue.indexOf(q);
@@ -790,17 +970,22 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   Future<void> _autoPageTick() async {
     final web = _web;
     if (web == null || !mounted) return;
-    final paged = _settings.pageMode != ReaderPageMode.scroll;
+    if (_paged) {
+      final result =
+          await web.evaluateJavascript(source: 'window.__cmGo(1);');
+      if (result?.toString().contains('end') == true) {
+        if (_chapter < _total - 1) {
+          _loadChapter(_chapter + 1);
+        } else {
+          _updateSettings(_settings.copyWith(autoScroll: false));
+          SmartDialog.showToast('已是最后一章');
+        }
+      }
+      return;
+    }
     final result = await web.evaluateJavascript(source: '''
       (function(){
         var h=document.documentElement;
-        if($paged){
-          h=document.getElementById('cm-page-wrap')||h;
-          var maxX=h.scrollWidth-h.clientWidth;
-          if(h.scrollLeft>=maxX-4) return 'end';
-          h.scrollBy({left:h.clientWidth,behavior:'smooth'});
-          return 'ok';
-        }
         var max=h.scrollHeight-h.clientHeight;
         if(h.scrollTop>=max-4) return 'end';
         h.scrollBy({top:h.clientHeight*0.9,behavior:'smooth'});
@@ -834,7 +1019,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         })();
       '''));
     } else {
-      unawaited(_onTapZone(dir > 0 ? 0.9 : 0.1));
+      unawaited(_turnPage(dir));
     }
   }
 
@@ -1206,7 +1391,52 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                                 ? 0.5
                                 : double.tryParse(args.first.toString()) ??
                                     0.5;
-                            unawaited(_onTapZone(x));
+                            _onTapZone(x);
+                          },
+                        )
+                        ..addJavaScriptHandler(
+                          handlerName: 'cmPage',
+                          callback: (args) {
+                            if (args.length < 3 || !mounted) return;
+                            final page =
+                                int.tryParse(args[0].toString()) ?? 1;
+                            final total =
+                                int.tryParse(args[1].toString()) ?? 1;
+                            final ratio =
+                                double.tryParse(args[2].toString()) ?? 0;
+                            if (page != _page || total != _pageTotal) {
+                              setState(() {
+                                _page = page;
+                                _pageTotal = total;
+                              });
+                            }
+                            _onScrollRatio(ratio);
+                          },
+                        )
+                        ..addJavaScriptHandler(
+                          handlerName: 'cmEdge',
+                          callback: (args) {
+                            final dir = args.isEmpty
+                                ? 1
+                                : int.tryParse(args.first.toString()) ??
+                                    1;
+                            if (dir > 0 && _chapter < _total - 1) {
+                              _loadChapter(_chapter + 1);
+                            } else if (dir < 0 && _chapter > 0) {
+                              _loadChapter(_chapter - 1, ratio: 1);
+                            }
+                          },
+                        )
+                        ..addJavaScriptHandler(
+                          handlerName: 'cmLink',
+                          callback: (args) {
+                            if (args.isEmpty) return;
+                            _onLink(
+                              args.first.toString(),
+                              args.length > 1
+                                  ? args[1].toString()
+                                  : '',
+                            );
                           },
                         )
                         ..addJavaScriptHandler(
@@ -1219,7 +1449,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                         );
                       },
                       onLoadStop: (controller, url) async {
-                        await _applyCss();
+                        await _applyCss(setup: false);
                         await _applyExtrasJs();
                         await controller.evaluateJavascript(source: '''
                           (function(){
@@ -1231,6 +1461,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                             });
                             var ticking=false;
                             window.addEventListener('scroll',function(){
+                              if(window.__cmPaged) return;
                               if(ticking) return; ticking=true;
                               setTimeout(function(){
                                 ticking=false;
@@ -1240,57 +1471,27 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                                 window.flutter_inappwebview.callHandler('cmScroll',r.toFixed(4));
                               },250);
                             });
-                            var wrap=document.getElementById('cm-page-wrap');
-                            if(wrap){
-                              var wt=0;
-                              wrap.addEventListener('scroll',function(){
-                                var maxX=wrap.scrollWidth-wrap.clientWidth;
-                                if(maxX<=0) return;
-                                var r=wrap.scrollLeft/maxX;
-                                clearTimeout(wt);
-                                wt=setTimeout(function(){
-                                  window.flutter_inappwebview.callHandler(
-                                      'cmScroll',r.toFixed(4));
-                                },250);
-                              },{passive:true});
-                              // 手滑停稳后吸附整页，不停在两页中间
-                              wrap.addEventListener('touchend',function(){
-                                var check=function(last){
-                                  setTimeout(function(){
-                                    if(Math.abs(wrap.scrollLeft-last)>1){
-                                      check(wrap.scrollLeft);return;
-                                    }
-                                    if(wrap.clientWidth<=0) return;
-                                    var target=Math.round(
-                                        wrap.scrollLeft/wrap.clientWidth)*
-                                        wrap.clientWidth;
-                                    if(Math.abs(wrap.scrollLeft-target)>2){
-                                      wrap.scrollTo({left:target,
-                                          behavior:'smooth'});
-                                    }
-                                  },120);
-                                };
-                                check(wrap.scrollLeft);
-                              },{passive:true});
-                            }
                             var sx=0,sy=0,st=0;
                             document.addEventListener('touchstart',function(e){
                               sx=e.touches[0].clientX;sy=e.touches[0].clientY;st=Date.now();
                             },{passive:true});
                             document.addEventListener('click',function(e){
-                              if(e.target && e.target.tagName==='IMG' &&
-                                 e.target.src){
+                              if(!window.__cmPaged && e.target &&
+                                 e.target.tagName==='IMG' && e.target.src){
                                 window.flutter_inappwebview.callHandler(
                                     'cmImage', e.target.src);
                               }
                             });
                             document.addEventListener('touchend',function(e){
+                              if(window.__cmPaged) return;
                               var t=e.changedTouches[0];
                               if(Date.now()-st<250 &&
                                  Math.abs(t.clientX-sx)<10 &&
                                  Math.abs(t.clientY-sy)<10 &&
                                  !window.getSelection().toString() &&
-                                 !(e.target && e.target.tagName==='IMG')){
+                                 !(e.target && e.target.tagName==='IMG') &&
+                                 !(e.target && e.target.closest &&
+                                   e.target.closest('a'))){
                                 window.flutter_inappwebview.callHandler(
                                     'cmTap',
                                     (t.clientX/window.innerWidth).toFixed(3));
@@ -1298,20 +1499,20 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                             },{passive:true});
                           })();
                         ''');
-                        if (_ratio > 0.01) {
-                          final pagedNow =
-                              _settings.pageMode != ReaderPageMode.scroll;
+                        await _setupPager();
+                        if (!_paged && _pendingAnchor.isNotEmpty) {
+                          await controller.evaluateJavascript(
+                            source: 'window.__cmGotoAnchor && '
+                                'window.__cmGotoAnchor('
+                                '${jsonEncode(_pendingAnchor)});',
+                          );
+                          _pendingAnchor = '';
+                        } else if (!_paged && _ratio > 0.01) {
                           await controller.evaluateJavascript(source: '''
                             (function(){
-                              var w=document.getElementById('cm-page-wrap');
-                              if($pagedNow && w){
-                                w.scrollLeft=
-                                    (w.scrollWidth-w.clientWidth)*$_ratio;
-                              }else{
-                                var h=document.documentElement;
-                                h.scrollTop=
-                                    (h.scrollHeight-h.clientHeight)*$_ratio;
-                              }
+                              var h=document.documentElement;
+                              h.scrollTop=
+                                  (h.scrollHeight-h.clientHeight)*$_ratio;
                             })();
                           ''');
                         }
@@ -1418,6 +1619,43 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
             ],
             ),
           ),
+          if (!_chrome)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 8,
+              child: IgnorePointer(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        chapterTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11, color: palette.subText),
+                      ),
+                    ),
+                    Text(
+                      _paged
+                          ? '$_page/$_pageTotal 页 · '
+                              '${(_ratio * 100).round()}%'
+                          : '${(_ratio * 100).round()}%',
+                      style:
+                          TextStyle(fontSize: 11, color: palette.subText),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      '${DateTime.now().hour.toString().padLeft(2, '0')}:'
+                      '${DateTime.now().minute.toString().padLeft(2, '0')}'
+                      '${_batteryLevel >= 0 ? ' · $_batteryLevel%' : ''}',
+                      style:
+                          TextStyle(fontSize: 11, color: palette.subText),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (_settings.dimLevel > 0)
             Positioned.fill(
               child: IgnorePointer(
