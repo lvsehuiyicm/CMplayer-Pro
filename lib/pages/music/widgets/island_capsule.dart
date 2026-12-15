@@ -1,3 +1,5 @@
+import 'dart:async' show Timer;
+
 import 'package:ds_player/pages/music/widgets/rotating_disc.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
 import 'package:ds_player/services/music/music_controller.dart';
@@ -6,13 +8,15 @@ import 'package:ds_player/utils/storage_pref.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 顶部岛胶囊（xu 2026-12-15）：切到影视/书籍时音乐悬浮条
-/// 挡住上边菜单，改成手机最上面原子岛样式的小胶囊——默认
-/// 顶部居中、贴在三菜单下方不挡菜单，长按可拖动、松手停住
-/// 并记住位置。胶囊含小碟+歌名+播放/暂停+下一首，点胶囊
-/// 进全屏播放页。音乐分区内仍是底部悬浮卡，不用本件。
+/// 贴边小圆钮（xu 2026-12-15 选 A 样式）：影视/书籍里音乐
+/// 挂件缩成小圆钮贴在屏幕边（默认右边、约四成高），显示封面
+/// 碟+播放状态；点开展开成胶囊（歌名+播放/暂停+下一首+收起），
+/// 点胶囊身进播放页，闲置几秒或点收起自动缩回。长按拖动，
+/// 松手贴最近的左/右边，位置记住。整体夹在安全区内（不进
+/// 状态栏/底部导航），不会再像顶部岛那样拖进状态栏抓不出来。
+/// 音乐分区内仍是底部悬浮卡，不用本件。
 ///
-/// 岛本体恒黑（灵动岛视觉基准，双主题一致，非主题令牌）。
+/// 本体恒黑（双主题一致，非主题令牌）。
 class IslandCapsule extends StatefulWidget {
   const IslandCapsule({
     required this.screenWidth,
@@ -31,17 +35,33 @@ class IslandCapsule extends StatefulWidget {
 
 class _IslandCapsuleState extends State<IslandCapsule> {
   static const _bg = Color(0xFF0B0B0C);
-  static const _width = 232.0;
-  static const _height = 40.0;
+  static const _ball = 52.0;
+  static const _capsuleW = 248.0;
+  static const _edgeGap = 8.0;
 
-  /// 左上角位置（逻辑像素）；null=还没定过位，用默认顶部居中
-  Offset? _pos;
+  /// 贴哪边：true=右（默认），false=左
+  bool _right = true;
+
+  /// 圆钮顶边纵坐标（逻辑像素）；null=还没定过位，用默认四成高
+  double? _top;
+
+  /// 拖动中的自由位置（左上角）；非空即拖动中，不贴边
+  Offset? _dragPos;
   Offset? _dragStart;
-  bool _dragging = false;
+  bool _expanded = false;
+  Timer? _collapseTimer;
 
   @override
   void initState() {
     super.initState();
+    // 位置存 [贴边(0左/1右), 纵向比例]；0.0.13 旧值是
+    // [横向比例, 纵向比例]，横向比例<0.5 读作左、其余读作右，
+    // 纵向照旧并夹进安全区——拖进状态栏卡住的旧位置自动救回
+    final saved = Pref.musicIslandPos;
+    if (saved != null) {
+      _right = saved[0] >= 0.5;
+      _top = saved[1] * widget.screenHeight;
+    }
     UiActions.bindScope('music_island', {
       'music.island.open': () => MusicController.to.openPlayerPage(),
       'music.island.play': () => MusicController.to.playPause(),
@@ -53,46 +73,70 @@ class _IslandCapsuleState extends State<IslandCapsule> {
 
   @override
   void dispose() {
+    _collapseTimer?.cancel();
     UiActions.unbindOwner('music_island');
     super.dispose();
   }
 
-  Offset _clamp(Offset p) {
-    final maxX = (widget.screenWidth - _width).clamp(0.0, double.infinity);
-    final maxY = (widget.screenHeight - _height).clamp(0.0, double.infinity);
-    return Offset(p.dx.clamp(0.0, maxX), p.dy.clamp(0.0, maxY));
+  double get _width => _expanded ? _capsuleW : _ball;
+
+  /// 纵向夹进安全区：顶不进状态栏，底不压底部导航/手势条
+  double _clampTop(BuildContext context, double top) {
+    final pad = MediaQuery.paddingOf(context);
+    final minTop = pad.top + _edgeGap;
+    final maxTop = widget.screenHeight - pad.bottom - _ball - _edgeGap;
+    if (maxTop <= minTop) return minTop;
+    return top.clamp(minTop, maxTop);
   }
 
-  Offset _defaultPos(BuildContext context) {
-    // 状态栏 + 顶部三菜单行（约 44）下方居中，不挡菜单
-    final top = MediaQuery.paddingOf(context).top + 48;
-    return _clamp(Offset((widget.screenWidth - _width) / 2, top));
-  }
-
-  Offset _currentPos(BuildContext context) {
-    final pos = _pos;
-    if (pos != null) return _clamp(pos);
-    final saved = Pref.musicIslandPos;
-    if (saved != null) {
-      return _clamp(Offset(
-        saved[0] * widget.screenWidth,
-        saved[1] * widget.screenHeight,
-      ));
+  Offset _pos(BuildContext context) {
+    final drag = _dragPos;
+    if (drag != null) {
+      return Offset(
+        drag.dx.clamp(0.0, (widget.screenWidth - _width).clamp(0.0, 9999.0)),
+        _clampTop(context, drag.dy),
+      );
     }
-    return _defaultPos(context);
+    final top = _clampTop(
+      context,
+      _top ?? widget.screenHeight * 0.4,
+    );
+    final left = _right
+        ? widget.screenWidth - _width - _edgeGap
+        : _edgeGap;
+    return Offset(left.clamp(0.0, 9999.0), top);
   }
 
-  void _savePos(Offset p) {
-    Pref.musicIslandPos = [
-      widget.screenWidth > 0 ? p.dx / widget.screenWidth : 0,
-      widget.screenHeight > 0 ? p.dy / widget.screenHeight : 0,
-    ];
+  void _save() {
+    final top = _top;
+    if (top == null || widget.screenHeight <= 0) return;
+    Pref.musicIslandPos = [_right ? 1 : 0, top / widget.screenHeight];
+  }
+
+  void _armCollapse() {
+    _collapseTimer?.cancel();
+    _collapseTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _expanded = false);
+    });
+  }
+
+  void _expand() {
+    setState(() => _expanded = true);
+    _armCollapse();
+  }
+
+  void _collapse() {
+    _collapseTimer?.cancel();
+    setState(() => _expanded = false);
   }
 
   @override
   Widget build(BuildContext context) {
-    final pos = _currentPos(context);
-    return Positioned(
+    final pos = _pos(context);
+    final dragging = _dragPos != null;
+    return AnimatedPositioned(
+      duration: Duration(milliseconds: dragging ? 0 : 220),
+      curve: Curves.easeOut,
       left: pos.dx,
       top: pos.dy,
       child: Obx(() {
@@ -103,29 +147,47 @@ class _IslandCapsuleState extends State<IslandCapsule> {
         final playing = c.playState.value == MusicPlayState.playing;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: c.openPlayerPage,
-          onLongPressStart: (_) => setState(() {
-            _pos = pos;
-            _dragStart = pos;
-            _dragging = true;
-          }),
+          onTap: () {
+            if (_expanded) {
+              _collapse();
+              c.openPlayerPage();
+            } else {
+              _expand();
+            }
+          },
+          onLongPressStart: (_) {
+            _collapseTimer?.cancel();
+            setState(() {
+              _dragPos = pos;
+              _dragStart = pos;
+            });
+          },
           onLongPressMoveUpdate: (d) => setState(() {
-            _pos = _clamp((_dragStart ?? pos) + d.offsetFromOrigin);
+            _dragPos = (_dragStart ?? pos) + d.offsetFromOrigin;
           }),
           onLongPressEnd: (_) {
-            final p = _pos;
-            setState(() => _dragging = false);
-            if (p != null) _savePos(p);
+            final p = _pos(context);
+            setState(() {
+              _right = p.dx + _width / 2 >= widget.screenWidth / 2;
+              _top = p.dy;
+              _dragPos = null;
+              _dragStart = null;
+            });
+            _save();
+            if (_expanded) _armCollapse();
           },
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
             width: _width,
-            height: _height,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            height: _ball,
+            padding: EdgeInsets.symmetric(
+              horizontal: _expanded ? 8 : 4,
+            ),
             decoration: BoxDecoration(
               color: _bg,
               borderRadius: BorderRadius.circular(999),
-              border: _dragging
+              border: dragging
                   ? Border.all(
                       color: AppColors.gold.withValues(alpha: 0.7),
                       width: 1.2,
@@ -139,55 +201,102 @@ class _IslandCapsuleState extends State<IslandCapsule> {
                 ),
               ],
             ),
-            child: Row(
-              children: [
-                RotatingDisc(
-                  coverUrl: track?.cover,
-                  size: 24,
-                  spinning: playing,
-                  artRatio: 0.64,
-                  shadow: false,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    track?.title ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                _islandButton(
-                  icon: playing
-                      ? Icons.pause_rounded
-                      : Icons.play_arrow_rounded,
-                  onTap: c.playPause,
-                ),
-                _islandButton(
-                  icon: Icons.skip_next_rounded,
-                  onTap: c.playNext,
-                ),
-              ],
-            ),
+            child: _expanded
+                ? _capsuleRow(c, track?.title ?? '', track?.cover, playing)
+                : _ballFace(track?.cover, playing),
           ),
         );
       }),
     );
   }
 
-  Widget _islandButton({
-    required IconData icon,
-    required VoidCallback onTap,
-  }) {
+  /// 收起态：封面碟 + 右下播放/暂停小徽标
+  Widget _ballFace(String? cover, bool playing) {
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        RotatingDisc(
+          coverUrl: cover,
+          size: 44,
+          spinning: playing,
+          artRatio: 0.64,
+          shadow: false,
+        ),
+        Positioned(
+          right: 0,
+          bottom: 0,
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              size: 14,
+              color: Colors.black,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 展开态：小碟+歌名+播放/暂停+下一首+收起（箭头指向贴边）
+  Widget _capsuleRow(
+    MusicController c,
+    String title,
+    String? cover,
+    bool playing,
+  ) {
+    return Row(
+      children: [
+        RotatingDisc(
+          coverUrl: cover,
+          size: 36,
+          spinning: playing,
+          artRatio: 0.64,
+          shadow: false,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13, color: Colors.white),
+          ),
+        ),
+        _button(
+          icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          onTap: () {
+            c.playPause();
+            _armCollapse();
+          },
+        ),
+        _button(
+          icon: Icons.skip_next_rounded,
+          onTap: () {
+            c.playNext();
+            _armCollapse();
+          },
+        ),
+        _button(
+          icon: _right
+              ? Icons.chevron_right_rounded
+              : Icons.chevron_left_rounded,
+          onTap: _collapse,
+        ),
+      ],
+    );
+  }
+
+  Widget _button({required IconData icon, required VoidCallback onTap}) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 8),
-        child: Icon(icon, size: 22, color: Colors.white),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+        child: Icon(icon, size: 24, color: Colors.white),
       ),
     );
   }

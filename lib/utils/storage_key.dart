@@ -447,7 +447,7 @@ abstract final class SettingBoxKey {
   static const String musicFabPos = 'musicFabPos';
   /// 后台灵动岛悬浮窗（岛形胶囊形态退后台保留岛，需悬浮窗授权）
   static const String musicIslandBg = 'musicIslandBg';
-  /// 顶部岛胶囊位置（相对比例 [dx, dy]，长按拖动后记住）
+  /// 贴边小圆钮位置（[贴边 0左/1右, 纵向比例]，长按拖动后记住）
   static const String musicIslandPos = 'musicIslandPos';
   /// 系统通知权限已主动申请标记（Android 13+ POST_NOTIFICATIONS）：
   /// targetSdk 28 的一次性系统弹窗点拒后永不重弹，每次安装只主动弹一次
