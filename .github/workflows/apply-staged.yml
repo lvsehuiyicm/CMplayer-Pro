@@ -48,7 +48,7 @@ jobs:
       - name: Check out target branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.target_branch }}
+          ref: ${{ inputs.target_branch || 'pro' }}
           fetch-depth: 0
 
       - name: Download and verify staged tarball
@@ -102,7 +102,7 @@ jobs:
           git config user.name "lvsehuiyicm"
           git config user.email "20523906@qq.com"
           git commit -m "$COMMIT_MESSAGE"
-          git push origin HEAD:${{ inputs.target_branch }}
+          git push origin HEAD:${{ inputs.target_branch || 'pro' }}
           echo "--- new HEAD ---"
           git log -1 --format="%H %s"
           echo "NEW_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -112,5 +112,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/lvsehuiyicm/CMplayer-Pro/actions/workflows/build.yml/dispatches" -f ref=${{ inputs.target_branch }}
+          gh api -X POST "repos/lvsehuiyicm/CMplayer-Pro/actions/workflows/build.yml/dispatches" -f ref=${{ inputs.target_branch || 'pro' }}
           echo "Build workflow dispatched for commit $NEW_SHA"
