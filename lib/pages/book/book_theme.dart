@@ -2,7 +2,6 @@ import 'package:ds_player/utils/app_background.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:ds_player/utils/storage_pref.dart';
 import 'package:ds_player/utils/theme_utils.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:material_ui/material_ui.dart';
 
 /// 书籍分区主题色调（xu 2026-12-15）：书籍设置「主题设置」里选，

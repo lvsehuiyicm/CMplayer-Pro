@@ -153,10 +153,44 @@ abstract final class MobiImport {
         coverExt = _imageExt(img);
       }
     }
+    // 原版资源：正文 recindex 引用的图片记录抽出落 assets，
+    // 章 HTML 里 recindex 改写为 assets/img_<n>.<ext>
+    final assets = <String, Uint8List>{};
+    final htmlChapters = <String>[];
+    for (final c in chapters) {
+      htmlChapters.add(c.html.replaceAllMapped(
+        RegExp(r'''recindex\s*=\s*["']?(\d+)["']?''', caseSensitive: false),
+        (m) {
+          final idx = int.tryParse(m.group(1)!) ?? 0;
+          if (firstImageIndex > 0 && idx > 0) {
+            final img = record(firstImageIndex + idx - 1);
+            if (img.length > 100) {
+              final name = 'assets/img_$idx.${_imageExt(img)}';
+              assets[name] = Uint8List.fromList(img);
+              return 'src="$name"';
+            }
+          }
+          return 'src=""';
+        },
+      ));
+    }
     return ParsedLocalBook(
       title: title.isEmpty ? fallbackTitle : title,
       author: author,
-      chapters: chapters,
+      chapters: [
+        for (final c in chapters) (title: c.title, content: c.content),
+      ],
+      htmlChapters: htmlChapters,
+      toc: [
+        for (var i = 0; i < chapters.length; i++)
+          (
+            title: chapters[i].title,
+            chapterIndex: i,
+            level: 0,
+            anchor: '',
+          ),
+      ],
+      assets: assets,
       coverBytes: coverBytes,
       coverExt: coverExt,
     );
@@ -272,16 +306,19 @@ abstract final class MobiImport {
 
   /// HTML 切章：分页符 / h1 / h2 为界；小碎片（封面页、目录页残片）
   /// 并入下一章或上一章；整本无切分点时按约 3 万字分段。
-  static List<({String title, String content})> _splitChapters(String html) {
+  static List<({String title, String content, String html})> _splitChapters(
+      String html) {
     final chunks = html.split(_splitRe);
-    final chapters = <({String title, String content})>[];
+    final chapters = <({String title, String content, String html})>[];
     var pendingPrefix = '';
+    var pendingHtml = '';
     for (final chunk in chunks) {
       final text = htmlToPlainText(chunk);
-      if (text.trim().isEmpty) continue;
+      if (text.trim().isEmpty && !chunk.contains('recindex')) continue;
       if (text.length < 120 && chapters.isEmpty) {
         // 开头小碎片（书名页等）攒着并入第一章
         pendingPrefix = pendingPrefix.isEmpty ? text : '$pendingPrefix\n\n$text';
+        pendingHtml = '$pendingHtml$chunk';
         continue;
       }
       if (text.length < 120 && chapters.isNotEmpty) {
@@ -289,6 +326,7 @@ abstract final class MobiImport {
         chapters.add((
           title: last.title,
           content: '${last.content}\n\n$text',
+          html: '${last.html}$chunk',
         ));
         continue;
       }
@@ -300,16 +338,18 @@ abstract final class MobiImport {
       if (name.isEmpty) name = '第 ${chapters.length + 1} 章';
       final content =
           pendingPrefix.isEmpty ? text : '$pendingPrefix\n\n$text';
+      final chapterHtml = '$pendingHtml$chunk';
       pendingPrefix = '';
-      chapters.add((title: name, content: content));
+      pendingHtml = '';
+      chapters.add((title: name, content: content, html: chapterHtml));
     }
     if (chapters.isEmpty && pendingPrefix.isNotEmpty) {
-      chapters.add((title: '正文', content: pendingPrefix));
+      chapters.add((title: '正文', content: pendingPrefix, html: pendingHtml));
     }
     // 单章超长（无分页符/标题的整本）：按段落边界分段，防一章几十万字卡排版
     if (chapters.length == 1 && chapters.first.content.length > 60000) {
       final whole = chapters.first.content;
-      final parts = <({String title, String content})>[];
+      final parts = <({String title, String content, String html})>[];
       var start = 0;
       while (start < whole.length) {
         var end = (start + 30000).clamp(0, whole.length);
@@ -320,6 +360,7 @@ abstract final class MobiImport {
         parts.add((
           title: '第 ${parts.length + 1} 部分',
           content: whole.substring(start, end).trim(),
+          html: '',
         ));
         start = end;
       }

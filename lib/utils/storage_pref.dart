@@ -256,6 +256,12 @@ abstract final class Pref {
   static void setBookTheme(String v) =>
       _setting.put(SettingBoxKey.bookTheme, v);
 
+  static String get readerFontFolder =>
+      _setting.get(SettingBoxKey.readerFontFolder, defaultValue: '');
+
+  static void setReaderFontFolder(String v) =>
+      _setting.put(SettingBoxKey.readerFontFolder, v);
+
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static int get episodeColumns =>
       _setting.get(SettingBoxKey.episodeColumns, defaultValue: 4);

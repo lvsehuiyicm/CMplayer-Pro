@@ -79,6 +79,8 @@ abstract final class SettingBoxKey {
   /// 书籍主题色调（xu 2026-12-15）：follow=跟随应用（默认）/
   /// paper/mist/warm/green/dark 书籍分区背景+书脊统一色调
   static const String bookTheme = 'bookTheme';
+  /// 用户自选字体库文件夹（阅读字体扫描，'' = 未选）
+  static const String readerFontFolder = 'readerFontFolder';
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static const String episodeColumns = 'episodeColumns';
   /// 选集按钮高度（逻辑像素 28-72，默认 32；详情面板与播放器弹层共用）

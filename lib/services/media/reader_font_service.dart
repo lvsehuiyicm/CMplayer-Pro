@@ -4,6 +4,7 @@ import 'dart:typed_data' show ByteData, Uint8List;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart' show FontLoader;
+import 'package:ds_player/utils/storage_pref.dart';
 import 'package:get/get.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -87,6 +88,51 @@ abstract final class ReaderFontService {
       desc: '现代黑体（Google 版思源黑体），开源 OFL',
     ),
     ReaderFontDescriptor(
+      family: 'Ma Shan Zheng',
+      displayName: '马善政（毛笔体）',
+      fileName: 'ma-shan-zheng.ttf',
+      url:
+          'https://github.com/google/fonts/raw/main/ofl/mashanzheng/MaShanZheng-Regular.ttf',
+      sizeLabel: '约 6MB',
+      desc: '毛笔书法体，Google Fonts 开源 OFL',
+    ),
+    ReaderFontDescriptor(
+      family: 'Zhi Mang Xing',
+      displayName: '志莽行书',
+      fileName: 'zhi-mang-xing.ttf',
+      url:
+          'https://github.com/google/fonts/raw/main/ofl/zhimangxing/ZhiMangXing-Regular.ttf',
+      sizeLabel: '约 4MB',
+      desc: '行书体，Google Fonts 开源 OFL',
+    ),
+    ReaderFontDescriptor(
+      family: 'Long Cang',
+      displayName: '龙藏体',
+      fileName: 'long-cang.ttf',
+      url:
+          'https://github.com/google/fonts/raw/main/ofl/longcang/LongCang-Regular.ttf',
+      sizeLabel: '约 5MB',
+      desc: '手写书法体，Google Fonts 开源 OFL',
+    ),
+    ReaderFontDescriptor(
+      family: 'Noto Serif TC',
+      displayName: '思源宋体（繁）',
+      fileName: 'noto-serif-tc.ttf',
+      url:
+          'https://github.com/google/fonts/raw/main/ofl/notoseriftc/NotoSerifTC%5Bwght%5D.ttf',
+      sizeLabel: '约 16MB',
+      desc: '繁体宋体，Google Fonts 开源 OFL',
+    ),
+    ReaderFontDescriptor(
+      family: 'Noto Sans TC',
+      displayName: '思源黑体（繁）',
+      fileName: 'noto-sans-tc.ttf',
+      url:
+          'https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf',
+      sizeLabel: '约 11MB',
+      desc: '繁体黑体，Google Fonts 开源 OFL',
+    ),
+    ReaderFontDescriptor(
       family: 'LXGW WenKai GB',
       displayName: '霞鹜文楷 GB',
       fileName: 'lxgw-wenkai-gb.ttf',
@@ -112,6 +158,9 @@ abstract final class ReaderFontService {
 
   static Dio? _dio;
   static final Set<String> _registered = {};
+
+  /// family → 字体文件物理路径（原版阅读 @font-face 用）
+  static final Map<String, String> fontPaths = {};
 
   /// 字体目录（/sdcard/cmplayer pro/fonts，不存在则创建）
   static Future<Directory> fontDir() async {
@@ -166,14 +215,31 @@ abstract final class ReaderFontService {
 
   /// 扫描字体目录中**非内置清单**的字体文件（用户拷入）：文件名去扩展名
   /// 即字体名。已注册的跳过；损坏文件注册失败则不进列表。
+  /// 手机字体库常见位置（xu 的字体库）：自有目录 + Download/fonts +
+  /// /sdcard/fonts + 用户自选文件夹（Pref.readerFontFolder）
+  static List<String> scanDirs() => [
+        kReaderFontDirPath,
+        '/sdcard/Download/fonts',
+        '/sdcard/fonts',
+        if (Pref.readerFontFolder.isNotEmpty) Pref.readerFontFolder,
+      ];
+
   static Future<void> scanExternal() async {
     try {
-      final dir = Directory(kReaderFontDirPath);
-      if (!dir.existsSync()) {
-        debugPrint('[readerFont] scan: dir missing');
-        return;
-      }
       final builtinNames = fonts.map((f) => f.fileName).toSet();
+      for (final dirPath in scanDirs()) {
+        final dir = Directory(dirPath);
+        if (!dir.existsSync()) continue;
+        await _scanDir(dir, builtinNames);
+      }
+    } catch (e) {
+      debugPrint('[readerFont] scanExternal failed: $e');
+    }
+  }
+
+  static Future<void> _scanDir(
+      Directory dir, Set<String> builtinNames) async {
+    try {
       for (final e in dir.listSync()) {
         if (e is! File) continue;
         final name = e.uri.pathSegments.last;
@@ -192,7 +258,7 @@ abstract final class ReaderFontService {
         if (ok) externalFamilies.add(family);
       }
     } catch (e) {
-      debugPrint('[readerFont] scanExternal failed: $e');
+      debugPrint('[readerFont] scan dir failed: $e');
     }
   }
 
@@ -207,6 +273,7 @@ abstract final class ReaderFontService {
     if (!_looksLikeFont(bytes)) return false;
     await _register(family, bytes);
     downloaded.add(family);
+    fontPaths[family] = file.path;
     return true;
   }
 
@@ -260,7 +327,7 @@ abstract final class ReaderFontService {
       final bytes = await part.readAsBytes();
       // 下载完整性下限（20MB 级资产截断检测）——外部拷入小字体走
       // _registerFileIfValid 的宽松下限，勿用这条
-      if (bytes.length < 5 * 1024 * 1024 || !_looksLikeFont(bytes)) {
+      if (bytes.length < 1024 * 1024 || !_looksLikeFont(bytes)) {
         await part.delete();
         return '下载内容校验失败，请重试';
       }
@@ -269,6 +336,7 @@ abstract final class ReaderFontService {
       await part.rename(file.path); // 原子 rename：.part → 正式名
       await _register(f.family, bytes);
       downloaded.add(f.family);
+      fontPaths[f.family] = file.path;
       return null;
     } catch (e) {
       debugPrint('[readerFont] download ${f.family} failed: $e');

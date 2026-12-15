@@ -1,6 +1,7 @@
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
+import 'package:ds_player/pages/reader/original_reader_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/router/app_pages.dart';
@@ -17,6 +18,14 @@ class BookReadingRecordPage extends StatelessWidget {
   void _openBook(NovelShelfItem item) {
     if (item.format == 'pdf') {
       goInstant(() => PdfReaderPage(item: item));
+      return;
+    }
+    if ((item.format == 'epub' ||
+            item.format == 'mobi' ||
+            item.format == 'azw3') &&
+        (NovelDownloadService.hasOriginal(item.key) ||
+            item.localPath.isNotEmpty)) {
+      goInstant(() => OriginalReaderPage(item: item));
       return;
     }
     if (!Get.isRegistered<ReaderController>()) {

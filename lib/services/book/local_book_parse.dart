@@ -3,10 +3,29 @@ import 'dart:typed_data' show Uint8List;
 /// 本地书解析结果（epub/mobi/azw3 共用）：与 txt 导入同一落盘管线
 /// （NovelDownloadService.importLocalBook 按章切文件），此处只负责
 /// 把各格式拆成「书名/作者/封面 + 章节表」。
+/// 原版目录条目：层级 + 目标章序 + 章内锚点（可空）
+typedef BookTocEntry = ({
+  String title,
+  int chapterIndex,
+  int level,
+  String anchor,
+});
+
 class ParsedLocalBook {
   final String title;
   final String author;
   final List<({String title, String content})> chapters;
+
+  /// 原版排版章节 HTML（与 chapters 等长对齐；空 = 无原版，
+  /// 阅读回落纯文本）。epub 为包内 XHTML（资源引用已改写为
+  /// original/ 下相对路径），mobi 为切章 HTML 片段。
+  final List<String> htmlChapters;
+
+  /// 原版目录（层级可点跳章）；空 = 阅读器按章名生成平目录
+  final List<BookTocEntry> toc;
+
+  /// 原版资源（图片/CSS/字体）：original/ 下相对路径 → 字节
+  final Map<String, Uint8List> assets;
 
   /// 封面图字节（无封面为 null）；落盘后 vodPic 走 file:// 管线
   final Uint8List? coverBytes;
@@ -18,6 +37,9 @@ class ParsedLocalBook {
     required this.title,
     this.author = '',
     required this.chapters,
+    this.htmlChapters = const [],
+    this.toc = const [],
+    this.assets = const {},
     this.coverBytes,
     this.coverExt = 'jpg',
   });

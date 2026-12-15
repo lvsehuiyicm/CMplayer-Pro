@@ -308,6 +308,7 @@ class MainActivity : AudioServiceActivity() {
         }
         // PDF 预览桥（TEXT-PREVIEW-ACTION-DESIGN §五）：PdfRenderer 按页渲 PNG
         PdfBridge.register(flutterEngine.dartExecutor.binaryMessenger)
+        DictionaryBridge.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // 图片原生下载：部分图床（如豆瓣）按 TLS 指纹风控，dart:io 带
         // 正确 Referer/UA 仍 403，原生 HttpURLConnection 可过。仅 Android 用。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.dsplayer/image")

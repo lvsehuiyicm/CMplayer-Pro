@@ -14,6 +14,7 @@ import 'package:ds_player/pages/book/book_info_page.dart';
 import 'package:ds_player/pages/book/book_reading_record_page.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
+import 'package:ds_player/pages/reader/original_reader_page.dart';
 import 'package:ds_player/pages/book/book_search_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
@@ -173,6 +174,9 @@ class _ShelfPageState extends State<ShelfPage> {
           author: parsed.author,
           format: ext,
           chapters: parsed.chapters,
+          htmlChapters: parsed.htmlChapters,
+          toc: parsed.toc,
+          assets: parsed.assets,
           coverBytes: parsed.coverBytes,
           coverExt: parsed.coverExt,
           localPath: localPath,
@@ -1145,6 +1149,16 @@ class _ShelfPageState extends State<ShelfPage> {
   void _openOffline(NovelShelfItem item) {
     if (item.format == 'pdf') {
       goInstant(() => PdfReaderPage(item: item));
+      return;
+    }
+    // epub/mobi/azw3 原版排版阅读（旧导入无原版数据且源文件
+    // 不在时回落纯文本阅读器）
+    if ((item.format == 'epub' ||
+            item.format == 'mobi' ||
+            item.format == 'azw3') &&
+        (NovelDownloadService.hasOriginal(item.key) ||
+            item.localPath.isNotEmpty)) {
+      goInstant(() => OriginalReaderPage(item: item));
       return;
     }
     if (!Get.isRegistered<ReaderController>()) {

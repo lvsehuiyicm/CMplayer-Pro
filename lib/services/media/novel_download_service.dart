@@ -6,6 +6,9 @@ import 'dart:io' show Directory, File;
 
 import 'package:crypto/crypto.dart' show sha1;
 import 'package:ds_player/models/t4/t4.dart';
+import 'package:ds_player/services/book/epub_import.dart';
+import 'package:ds_player/services/book/local_book_parse.dart';
+import 'package:ds_player/services/book/mobi_import.dart';
 import 'package:ds_player/services/site/local_source_limits.dart';
 import 'package:ds_player/services/t4/play_resolver.dart';
 import 'package:ds_player/services/t4/t4_client.dart';
@@ -632,6 +635,9 @@ class NovelDownloadService extends GetxService {
     String format = 'txt',
     List<int>? coverBytes,
     String coverExt = 'jpg',
+    List<String> htmlChapters = const [],
+    List<BookTocEntry> toc = const [],
+    Map<String, List<int>> assets = const {},
   }) async {
     // key 唯一性：文件夹批量导入小书连发，同毫秒 + 同章数会撞 key
     // 互相覆盖——微秒时间戳 + 源路径哈希后缀双保险
@@ -667,6 +673,10 @@ class NovelDownloadService extends GetxService {
       [for (final c in chapters) c.title],
       item.chapterStatus,
     );
+    if (htmlChapters.isNotEmpty) {
+      await writeOriginal(key,
+          htmlChapters: htmlChapters, toc: toc, assets: assets);
+    }
     if (coverBytes != null && coverBytes.isNotEmpty) {
       // 封面落 bookDir，vodPic 走 file:// 管线（T4Image 网关代理本地图）
       final coverFile =
@@ -715,6 +725,166 @@ class NovelDownloadService extends GetxService {
   /// PDF 条目文件路径（bookDir/book.pdf）
   static String pdfFilePath(String key) =>
       path.join(bookDir(key).path, 'book.pdf');
+
+  // ===== 原版排版（epub/mobi，0.0.22）=====
+  // bookDir/original/<章序>.html + original/<资源相对路径> +
+  // original/toc.json；纯文本章文件照旧（听书/导出/搜索用）
+
+  static Directory originalDir(String key) =>
+      Directory(path.join(bookDir(key).path, 'original'));
+
+  static File originalChapterFile(String key, int index) =>
+      File(path.join(originalDir(key).path, '$index.html'));
+
+  /// 该书是否有原版排版数据（旧导入的书没有，见 ensureOriginal）
+  static bool hasOriginal(String key) =>
+      originalChapterFile(key, 0).existsSync();
+
+  static Future<void> writeOriginal(
+    String key, {
+    required List<String> htmlChapters,
+    required List<BookTocEntry> toc,
+    required Map<String, List<int>> assets,
+  }) async {
+    final dir = originalDir(key);
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    for (var i = 0; i < htmlChapters.length; i++) {
+      await originalChapterFile(key, i)
+          .writeAsString(htmlChapters[i], flush: true);
+    }
+    for (final entry in assets.entries) {
+      // 资源路径来自书包内，防 ../ 穿越出 original/
+      final rel = path.normalize(entry.key);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      final file = File(path.join(dir.path, rel));
+      if (!file.parent.existsSync()) {
+        file.parent.createSync(recursive: true);
+      }
+      await file.writeAsBytes(entry.value, flush: true);
+    }
+    await File(path.join(dir.path, 'toc.json')).writeAsString(
+      jsonEncode([
+        for (final e in toc)
+          {
+            'title': e.title,
+            'chapterIndex': e.chapterIndex,
+            'level': e.level,
+            'anchor': e.anchor,
+          },
+      ]),
+      flush: true,
+    );
+  }
+
+  static List<BookTocEntry> loadToc(String key) {
+    try {
+      final file = File(path.join(originalDir(key).path, 'toc.json'));
+      if (!file.existsSync()) return const [];
+      final raw = JsonUtils.parseList(file.readAsStringSync()) ?? const [];
+      return [
+        for (final e in raw)
+          if (e is Map)
+            (
+              title: e['title']?.toString() ?? '',
+              chapterIndex: (e['chapterIndex'] as num?)?.toInt() ?? 0,
+              level: (e['level'] as num?)?.toInt() ?? 0,
+              anchor: e['anchor']?.toString() ?? '',
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 旧导入的 epub/mobi 补原版数据：源文件还在（文件夹导入记了
+  /// localPath）就重解析只写 original/，不动车架条目与进度。
+  /// 返回是否有原版可读。单文件导入没记路径的旧书需重新导入。
+  Future<bool> ensureOriginal(NovelShelfItem item) async {
+    if (hasOriginal(item.key)) return true;
+    if (item.format != 'epub' &&
+        item.format != 'mobi' &&
+        item.format != 'azw3') {
+      return false;
+    }
+    if (item.localPath.isEmpty || !File(item.localPath).existsSync()) {
+      return false;
+    }
+    try {
+      final bytes = await File(item.localPath).readAsBytes();
+      final parsed = item.format == 'epub'
+          ? EpubImport.parse(bytes, fallbackTitle: item.vodName)
+          : MobiImport.parse(bytes,
+              fallbackTitle: item.vodName, isAzw3: item.format == 'azw3');
+      if (parsed.htmlChapters.length != item.chapterTotal) {
+        // 章数对不上（解析口径变过）不写，免目录/进度错位
+        return false;
+      }
+      await writeOriginal(item.key,
+          htmlChapters: parsed.htmlChapters,
+          toc: parsed.toc,
+          assets: parsed.assets);
+      return true;
+    } catch (e) {
+      debugPrint('[original] ensure failed: $e');
+      return false;
+    }
+  }
+
+  /// 原版阅读进度回填（章序 + 章内滚动比例）
+  void updateReadProgress(String key, int chapter, double ratio) {
+    final item = items[key];
+    if (item == null) return;
+    item
+      ..lastReadChapter = chapter
+      ..lastReadRatio = ratio.clamp(0, 1);
+    _persist(item);
+  }
+
+  // ===== 每本书阅读偏好（字体）与书签：bookDir 下小 JSON =====
+
+  static File _readerPrefsFile(String key) =>
+      File(path.join(bookDir(key).path, 'reader_prefs.json'));
+
+  static String bookFontFamily(String key) {
+    try {
+      final file = _readerPrefsFile(key);
+      if (!file.existsSync()) return '';
+      final m = JsonUtils.parseMap(file.readAsStringSync());
+      return m?['fontFamily']?.toString() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<void> setBookFontFamily(String key, String family) async {
+    await _readerPrefsFile(key).writeAsString(
+      jsonEncode({'fontFamily': family}),
+      flush: true,
+    );
+  }
+
+  static File _bookmarksFile(String key) =>
+      File(path.join(bookDir(key).path, 'bookmarks.json'));
+
+  /// 书签：[{chapter, ratio, label, time}]
+  static List<Map<String, dynamic>> loadBookmarks(String key) {
+    try {
+      final file = _bookmarksFile(key);
+      if (!file.existsSync()) return const [];
+      return [
+        for (final e in JsonUtils.parseList(file.readAsStringSync()) ?? const [])
+          if (e is Map) e.cast<String, dynamic>(),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<void> saveBookmarks(
+      String key, List<Map<String, dynamic>> marks) async {
+    await _bookmarksFile(key)
+        .writeAsString(jsonEncode(marks), flush: true);
+  }
 
   /// PDF 阅读进度回填：总页数 + 当前页（书架副标/续读共用字段）
   void updatePdfProgress(String key, int page, int totalPages) {
