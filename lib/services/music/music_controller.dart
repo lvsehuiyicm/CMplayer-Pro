@@ -1002,10 +1002,7 @@ class MusicController extends GetxService {
   /// 曲目/播放态变化走 [updateIslandOverlay]。
   void syncIslandOverlay(bool backgrounded) {
     if (!Platform.isAndroid) return;
-    final show = backgrounded &&
-        Pref.musicIslandBg &&
-        widgetForm.value == MusicWidgetForm.island &&
-        isActive;
+    final show = backgrounded && Pref.musicIslandBg && isActive;
     if (show) {
       IslandOverlay.show(
         title: current?.title ?? '音乐播放中',
@@ -1020,9 +1017,7 @@ class MusicController extends GetxService {
   /// 后台期间曲目切换/播放暂停跟随岛内容（未显示时原生侧 no-op）
   void updateIslandOverlay() {
     if (!Platform.isAndroid) return;
-    if (!Pref.musicIslandBg ||
-        widgetForm.value != MusicWidgetForm.island ||
-        !isActive) {
+    if (!Pref.musicIslandBg || !isActive) {
       return;
     }
     IslandOverlay.update(

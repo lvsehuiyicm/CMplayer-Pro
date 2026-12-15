@@ -3,15 +3,12 @@ import 'dart:async' show Timer;
 import 'package:ds_player/utils/wide_layout.dart';
 import 'package:ds_player/pages/music/widgets/island_capsule.dart';
 import 'package:ds_player/pages/music/widgets/music_mini_bar.dart';
-import 'package:ds_player/pages/music/widgets/widget_morph.dart';
 import 'package:ds_player/pages/pro/pro_section.dart';
 import 'package:ds_player/plugin/mpv_kernel/utils/fullscreen.dart'
     show systemBarHidden;
 import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/music/music_controller.dart';
-import 'package:ds_player/services/music/music_widget_spec.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
-import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -89,8 +86,8 @@ class MusicRouteObserver extends RouteObserver<PageRoute<dynamic>> {
 /// MediaQuery 覆盖之内、页面之外；只在自己的 Positioned 内命中，绝不吞页面
 /// 事件。显隐只跟队列活跃走（不跟音乐总开关——开关关后已播队列仍可控制），
 /// 叠加规则：播放页/视频全屏隐藏、视频接管前台隐藏（融合篇 §三）、
-/// 挂件隐藏态（熔断区/长按菜单，隐藏后底部恢复 pill）。
-/// 形态分发：悬浮球融合 → WidgetMorph；岛形胶囊 → IslandCapsule；关闭 → 无。
+/// 形态（xu 2026-12-15）：影视/书籍顶部岛胶囊（长按可拖），
+/// 音乐分区底部悬浮卡。
 class MusicOverlayHost extends StatefulWidget {
   const MusicOverlayHost({super.key, required this.child});
 
@@ -146,7 +143,6 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
   Widget build(BuildContext context) {
     return Obx(() {
       final c = MusicController.to;
-      final form = c.widgetForm.value;
       final currentRoute = MusicRouteObserver.instance.route.value;
       final inPlayerPage = currentRoute == Routes.music;
       // 横屏界面模式下系统栏常驻隐藏（TV 沉浸），systemBarHidden 不再
@@ -165,14 +161,9 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
           !fsHidden &&
           !popupHidden &&
           !c.videoForeground.value;
-      // 球态宿主不因 widgetHidden 卸载：WidgetMorph 内部做缩隐动画
-      final showBall = baseVisible && form == MusicWidgetForm.ball;
-      final showIsland = baseVisible &&
-          form == MusicWidgetForm.island &&
-          !c.widgetHidden.value;
-      final showPill = baseVisible &&
-          form == MusicWidgetForm.ball &&
-          c.widgetHidden.value;
+      // 影视/书籍：顶部岛胶囊（xu 2026-12-15，前台挂件设置
+      // 已取消，不再分悬浮球/岛形/关闭；旧形态键保留兼容）
+      final showIsland = baseVisible;
       // 音乐分区悬浮播放条（xu 2026-12-14）：只要在音乐界面就
       // 出现，含推入的歌单/搜索页；全屏播放页/弹层时避让。
       // 壳路由（底栏在）悬在底栏上方，推入页悬在底部安全区上方
@@ -185,27 +176,21 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
       // 播放方式汉字提醒：同步段读文案/锚点注册依赖，显隐由 seq 计时
       final modeToast = c.modeToastText.value;
       final modeAnchor = c.modeToastAnchor.value;
-      if (!showBall &&
-          !showIsland &&
-          !showPill &&
-          !showMini &&
-          !_modeToastVisible) {
+      if (!showIsland && !showMini && !_modeToastVisible) {
         return widget.child;
       }
-      // LayoutBuilder 提供真实布局约束口径（悬浮件几何统一来源）：
-      // Positioned.fill 给 WidgetMorph 全屏约束（其内部 LayoutBuilder 会断
-      // ParentData 链，Positioned 必须放进它自建的 Stack）；岛形胶囊的
-      // 展开宽度吃 screenWidth（MediaQuery.sizeOf 是等效口径，uiScale≠1
-      // 时与真实约束错位）
+      // LayoutBuilder 提供真实布局约束口径（悬浮件几何统一来源；
+      // MediaQuery.sizeOf 是等效口径，uiScale≠1 时与真实约束错位）
       return LayoutBuilder(
         builder: (context, cons) => Stack(
           fit: StackFit.passthrough,
           children: [
             widget.child,
-            if (showBall) const Positioned.fill(child: WidgetMorph()),
             if (showIsland)
-              IslandCapsule(screenWidth: cons.biggest.width),
-            if (showPill) const _WidgetRestorePill(),
+              IslandCapsule(
+                screenWidth: cons.biggest.width,
+                screenHeight: cons.biggest.height,
+              ),
             if (showMini)
               Positioned(
                 left: 12,
@@ -225,38 +210,6 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
         ),
       );
     });
-  }
-}
-
-/// 挂件隐藏后的底部恢复 pill（融合篇 §三「底部 toast 提示可恢复」，原型同款）
-class _WidgetRestorePill extends StatelessWidget {
-  const _WidgetRestorePill();
-
-  @override
-  Widget build(BuildContext context) {
-    final bottom = MediaQuery.paddingOf(context).bottom;
-    return Positioned(
-      left: 0,
-      right: 0,
-      bottom: bottom + 36,
-      child: Center(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: MusicController.to.restoreWidget,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-            decoration: BoxDecoration(
-              color: AppColors.text1,
-              borderRadius: BorderRadius.circular(22),
-            ),
-            child: Text(
-              '挂件已隐藏 · 播放继续中 · 点此恢复',
-              style: TextStyle(fontSize: 12, color: AppColors.bgApp),
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 

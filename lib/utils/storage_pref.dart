@@ -1009,6 +1009,16 @@ abstract final class Pref {
   static set musicIslandBg(bool v) =>
       _setting.put(SettingBoxKey.musicIslandBg, v);
 
+  /// 顶部岛胶囊位置（相对比例 [dx, dy]；null=默认顶部居中）
+  static List<double>? get musicIslandPos {
+    final v = _setting.get(SettingBoxKey.musicIslandPos);
+    if (v is List && v.length >= 2) return List<double>.from(v);
+    return null;
+  }
+
+  static set musicIslandPos(List<double>? v) =>
+      _setting.put(SettingBoxKey.musicIslandPos, v);
+
   /// 系统通知权限已主动申请标记（Android 13+，MediaNotif 消费，见其类注释）
   static bool get musicNotifAsked =>
       _setting.get(SettingBoxKey.musicNotifAsked, defaultValue: false);

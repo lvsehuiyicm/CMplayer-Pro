@@ -1,20 +1,15 @@
 import 'dart:async' show unawaited;
 
 import 'package:ds_player/common/widgets/app_sheet.dart';
-import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/models/common/play_repeat_mode.dart';
 import 'package:ds_player/pages/common/focus/tv_slider.dart';
 import 'package:ds_player/pages/music/lx_source_manage_page.dart';
-import 'package:ds_player/pages/music/music_library_page.dart';
 import 'package:ds_player/pages/music/widgets/download_sheet.dart';
 import 'package:ds_player/services/infra/path_picker.dart';
 import 'package:ds_player/services/music/local_music_service.dart';
 import 'package:ds_player/services/music/lx_source_service.dart';
 import 'package:ds_player/services/music/music_controller.dart';
 import 'package:ds_player/services/music/music_download_service.dart';
-import 'package:ds_player/services/music/music_favorite_service.dart';
-import 'package:ds_player/services/music/music_user_library_service.dart';
-import 'package:ds_player/services/music/music_widget_spec.dart';
 import 'package:ds_player/utils/app_background.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:ds_player/utils/storage.dart';
@@ -25,8 +20,9 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 音乐「我的」就是设置（xu 2026-12-14：点我的直接是设置，
-/// 不要再单独做个设置入口）：顶部收藏/历史入口 + 音源 / 播放 /
-/// 外观 / 下载四板块。每项都接真实开关或动作，不做假开关。
+/// 不要再单独做个设置入口）：音源 / 播放 / 外观 / 下载四板块
+/// （收藏/历史在歌单页大卡，xu 2026-12-15）。每项都接真实
+/// 开关或动作，不做假开关。
 class MusicSettingsPage extends StatefulWidget {
   const MusicSettingsPage({super.key});
 
@@ -52,26 +48,6 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
         padding: EdgeInsets.fromLTRB(
             12, 8, 12, 110 + MediaQuery.paddingOf(context).bottom),
         children: [
-          _section('我的音乐', [
-            Obx(() => _tile(
-                  icon: Icons.favorite_outline_rounded,
-                  title: '我喜欢',
-                  subtitle: MusicFavoriteService.to.favorites.isEmpty
-                      ? '还没有收藏的歌曲'
-                      : '收藏了 ${MusicFavoriteService.to.favorites.length} 首',
-                  onTap: () => Get.to<void>(
-                      () => const MusicLibraryPage(initialTab: 0)),
-                )),
-            Obx(() => _tile(
-                  icon: Icons.history_rounded,
-                  title: '播放历史',
-                  subtitle: MusicUserLibraryService.to.history.isEmpty
-                      ? '还没有播放历史'
-                      : '最近播放 ${MusicUserLibraryService.to.history.length} 首',
-                  onTap: () => Get.to<void>(
-                      () => const MusicLibraryPage(initialTab: 2)),
-                )),
-          ]),
           _section('音源', [
             Obx(() {
               final all = LxSourceService.to.sources;
@@ -87,23 +63,13 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
               );
             }),
             _tile(
-              icon: Icons.file_open_outlined,
-              title: '导入本地音源文件',
-              subtitle: '选择洛雪 js 音源文件，可多选',
-              onTap: () => unawaited(_importLocal()),
-            ),
-            _tile(
-              icon: Icons.link_outlined,
-              title: '在线链接导入音源',
-              subtitle: '粘贴洛雪音源脚本的链接',
-              onTap: () => unawaited(_importLink()),
-            ),
-            _tile(
               icon: Icons.system_update_outlined,
               title: '检查音源更新',
               subtitle: '重新拉取链接导入的音源，有新版自动覆盖',
               onTap: () => unawaited(_checkSourceUpdates()),
             ),
+          ]),
+          _section('播放', [
             _choiceTile(
               icon: Icons.high_quality_outlined,
               title: '默认播放音质',
@@ -113,8 +79,6 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
                 onPick: (q) => Pref.lxMusicQuality = q,
               )),
             ),
-          ]),
-          _section('播放', [
             Obx(() {
               final c = MusicController.to;
               // 同步段读 Rx 注册依赖
@@ -140,15 +104,6 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
                         ? '播完当前歌曲停'
                         : '未开启',
                 onTap: () => unawaited(_pickSleepTimer()),
-              );
-            }),
-            Obx(() {
-              final form = MusicController.to.widgetForm.value;
-              return _choiceTile(
-                icon: Icons.bubble_chart_outlined,
-                title: '前台挂件',
-                value: musicWidgetFormTitle(form),
-                onTap: () => unawaited(_pickWidgetForm()),
               );
             }),
             SwitchListTile(
@@ -359,58 +314,7 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
     );
   }
 
-  Future<void> _importLocal() async {
-    try {
-      final (ok, errors) = await LxSourceService.to.importLocalFiles();
-      if (ok == 0 && errors.isEmpty) return;
-      SmartDialog.showToast(errors.isEmpty
-          ? '已导入 $ok 个音源'
-          : '已导入 $ok 个，失败 ${errors.length} 个：${errors.first}');
-    } catch (e) {
-      SmartDialog.showToast('导入失败：$e');
-    }
-  }
 
-  Future<void> _importLink() async {
-    final controller = TextEditingController();
-    final url = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('在线链接导入音源'),
-        content: ClearableTextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: '粘贴洛雪音源脚本链接',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () =>
-                Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('导入'),
-          ),
-        ],
-      ),
-    );
-    if (url == null || url.isEmpty) return;
-    SmartDialog.showLoading(msg: '正在下载音源…');
-    try {
-      final entry = await LxSourceService.to.importFromLink(url);
-      SmartDialog.dismiss(status: SmartStatus.loading);
-      SmartDialog.showToast(entry.lastError.isEmpty
-          ? '已导入「${entry.name}」'
-          : '已导入「${entry.name}」，但初始化未通过：${entry.lastError}');
-    } catch (e) {
-      SmartDialog.dismiss(status: SmartStatus.loading);
-      SmartDialog.showToast('导入失败：$e');
-    }
-  }
 
   /// 检查更新：链接导入的音源逐个按原链接重拉（同内容 md5 覆盖、
   /// 新内容替换旧版）；本地文件导入的无链接可查，如实说明。
@@ -512,17 +416,6 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
     }
   }
 
-  Future<void> _pickWidgetForm() async {
-    final picked = await _pick<MusicWidgetForm>(
-      title: '前台挂件',
-      options: [
-        for (final f in MusicWidgetForm.values) (f, musicWidgetFormTitle(f)),
-      ],
-      current: MusicController.to.widgetForm.value,
-    );
-    if (picked == null) return;
-    MusicController.to.setWidgetForm(picked);
-  }
 
   Future<void> _pickThemeMode() async {
     final picked = await _pick<ThemeMode>(

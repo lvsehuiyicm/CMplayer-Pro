@@ -8,6 +8,7 @@ import 'package:ds_player/pages/music/user_playlist_detail_page.dart';
 import 'package:ds_player/pages/music/widgets/lx_playlist_widgets.dart';
 import 'package:ds_player/pages/music/widgets/lx_song_actions.dart';
 import 'package:ds_player/pages/music/widgets/playlist_dialogs.dart';
+import 'package:ds_player/services/music/lx_source_service.dart';
 import 'package:ds_player/services/music/music_controller.dart';
 import 'package:ds_player/services/music/music_favorite_service.dart';
 import 'package:ds_player/services/music/music_track.dart';
@@ -20,7 +21,7 @@ import 'package:material_ui/material_ui.dart';
 
 /// 音乐歌单（Pro 二级菜单「歌单」，xu 2026-12-15 录屏样式）：
 /// 标题「我的歌单」+ 新建歌单（绿胶囊）/导入（描边胶囊）；
-/// 两列卡片网格：我的收藏 + 自建歌单，封面/歌单名/N首歌曲/
+/// 两列卡片网格：我的收藏 + 播放历史 + 自建歌单，封面/歌单名/N首歌曲/
 /// 播放·编辑·删除·导出。点卡进详情页。平台排行榜/推荐歌单
 /// 在推荐页，不再在本页重复浏览。
 class MusicPlaylistPage extends StatelessWidget {
@@ -36,6 +37,9 @@ class MusicPlaylistPage extends StatelessWidget {
         );
         final favorites = List<MusicTrack>.of(
           MusicFavoriteService.to.favorites,
+        );
+        final history = List<MusicHistoryEntry>.of(
+          MusicUserLibraryService.to.history,
         );
         return ListView(
           padding: EdgeInsets.only(
@@ -99,12 +103,15 @@ class MusicPlaylistPage extends StatelessWidget {
                   crossAxisSpacing: 14,
                   childAspectRatio: 0.72,
                 ),
-                itemCount: lists.length + 1,
+                itemCount: lists.length + 2,
                 itemBuilder: (context, i) {
                   if (i == 0) {
                     return _favoritesCard(context, favorites);
                   }
-                  return _playlistCard(context, lists[i - 1]);
+                  if (i == 1) {
+                    return _historyCard(context, history);
+                  }
+                  return _playlistCard(context, lists[i - 2]);
                 },
               ),
             ),
@@ -170,6 +177,80 @@ class MusicPlaylistPage extends StatelessWidget {
     } else {
       c.selectMode(PlayRepeatMode.sequence, remind: false);
       await c.openFromFavorites();
+    }
+  }
+
+  /// 播放历史卡（xu 2026-12-15：从「我的」挪到歌单页，
+  /// 和收藏一样大卡）：点进历史列表，播放整列播
+  Widget _historyCard(
+    BuildContext context,
+    List<MusicHistoryEntry> history,
+  ) {
+    final cover = history
+        .map((e) => e.cover)
+        .firstWhere((c) => c.isNotEmpty, orElse: () => '');
+    return _cardShell(
+      cover: cover,
+      coverIcon: Icons.history_rounded,
+      name: '播放历史',
+      count: history.length,
+      onTap: () => unawaited(
+        Get.to<void>(() => const MusicLibraryPage(initialTab: 2)),
+      ),
+      actions: [
+        _cardAction(
+          icon: Icons.play_arrow_rounded,
+          label: '播放',
+          onTap: () => unawaited(_playHistory(history)),
+        ),
+        _cardAction(
+          icon: Icons.shuffle_rounded,
+          label: '随机',
+          onTap: () => unawaited(_playHistory(history, shuffle: true)),
+        ),
+      ],
+    );
+  }
+
+  /// 历史整列入队（同音乐库历史分区口径）：洛雪轨占位懒解析、
+  /// 点中曲先实解析，本地/收藏轨原样入队
+  Future<void> _playHistory(
+    List<MusicHistoryEntry> history, {
+    bool shuffle = false,
+  }) async {
+    if (history.isEmpty) {
+      SmartDialog.showToast('还没有播放历史');
+      return;
+    }
+    final index = shuffle ? Random().nextInt(history.length) : 0;
+    try {
+      final tapped = history[index];
+      MusicTrack? resolvedTrack;
+      final lx = tapped.lx;
+      if (lx != null) {
+        final resolved = await LxSourceService.to
+            .resolveMusicUrl(lx, lxDegradedQuality(lx));
+        resolvedTrack = lxTrackOf(lx, resolved: resolved);
+      }
+      final tracks = [
+        for (var i = 0; i < history.length; i++)
+          if (i == index && resolvedTrack != null)
+            resolvedTrack
+          else if (history[i].lx != null)
+            lxTrackOf(history[i].lx!)
+          else
+            history[i].track!,
+      ];
+      final c = MusicController.to;
+      if (shuffle) {
+        c.setShuffle(true, remind: false);
+      } else {
+        c.selectMode(PlayRepeatMode.sequence, remind: false);
+      }
+      await c.openFromTracks(tracks, startIndex: index);
+      SmartDialog.showToast('正在播放：${tapped.title}');
+    } catch (e) {
+      SmartDialog.showToast('$e');
     }
   }
 
