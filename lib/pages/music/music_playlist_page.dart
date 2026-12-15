@@ -163,8 +163,7 @@ class MusicPlaylistPage extends StatelessWidget {
       SmartDialog.showToast('还没有收藏歌曲');
       return;
     }
-    final c = MusicController.to;
-    c.applyCardMode(favorites: true);
+    final c = MusicController.to..applyCardMode(favorites: true);
     await c.openFromFavorites(
       startIndex:
           c.favCardMode.value == 3 ? Random().nextInt(favorites.length) : 0,
@@ -206,8 +205,7 @@ class MusicPlaylistPage extends StatelessWidget {
       SmartDialog.showToast('还没有播放历史');
       return;
     }
-    final c0 = MusicController.to;
-    c0.applyCardMode(favorites: false);
+    final c0 = MusicController.to..applyCardMode(favorites: false);
     final index =
         c0.historyCardMode.value == 3 ? Random().nextInt(history.length) : 0;
     try {
