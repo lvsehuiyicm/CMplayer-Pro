@@ -1,7 +1,7 @@
 name: Apply staged changes
 
 # Applies a pre-staged change set (a tarball produced by Muse) to the
-# master branch, commits it, and triggers the "Build APKs" workflow.
+# target branch, commits it, and triggers the "Build APKs" workflow.
 # The tarball is produced by Muse and hosted on a short-lived Muse
 # storage link; its sha256 is verified before use.
 #
@@ -30,6 +30,10 @@ on:
         description: 'Commit message'
         required: true
         type: string
+    branch:
+    description: Target branch
+    required: true
+    type: string
 
 permissions:
   contents: write
@@ -40,10 +44,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Check out master
+      - name: Check out target branch
         uses: actions/checkout@v4
         with:
-          ref: master
+          ref: ${{ inputs.branch }}
           fetch-depth: 0
 
       - name: Download and verify staged tarball
@@ -97,7 +101,7 @@ jobs:
           git config user.name "lvsehuiyicm"
           git config user.email "20523906@qq.com"
           git commit -m "$COMMIT_MESSAGE"
-          git push origin master
+          git push origin HEAD:${{ inputs.branch }}
           echo "--- new HEAD ---"
           git log -1 --format="%H %s"
           echo "NEW_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -107,5 +111,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/lvsehuiyicm/OpenDsPlayer/actions/workflows/build.yml/dispatches" -f ref=master
+          gh api -X POST "repos/lvsehuiyicm/CMplayer-Pro/actions/workflows/build.yml/dispatches" -f ref=${{ inputs.branch }}
           echo "Build workflow dispatched for commit $NEW_SHA"
