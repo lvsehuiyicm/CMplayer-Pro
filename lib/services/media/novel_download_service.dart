@@ -87,6 +87,10 @@ class NovelShelfItem {
   String status; // downloading | paused | done | failed | partial
   int lastReadChapter;
   double lastReadRatio;
+
+  /// 最近一次阅读时间（毫秒，Pro 0.0.28）：阅读记录按它排序，
+  /// 不是入架时间 shelfTime——旧版记录不跟随最近读就是排错了键
+  int lastReadAt;
   final int shelfTime;
 
   NovelShelfItem({
@@ -108,6 +112,7 @@ class NovelShelfItem {
     this.status = 'paused',
     this.lastReadChapter = 0,
     this.lastReadRatio = 0,
+    this.lastReadAt = 0,
     required this.shelfTime,
   }) : chapterStatus = chapterStatus ?? const [];
 
@@ -144,6 +149,7 @@ class NovelShelfItem {
         status: json['status'] as String? ?? 'paused',
         lastReadChapter: json['lastReadChapter'] as int? ?? 0,
         lastReadRatio: (json['lastReadRatio'] as num?)?.toDouble() ?? 0,
+        lastReadAt: json['lastReadAt'] as int? ?? 0,
         shelfTime: json['shelfTime'] as int? ?? 0,
       );
 
@@ -166,6 +172,7 @@ class NovelShelfItem {
         'status': status,
         'lastReadChapter': lastReadChapter,
         'lastReadRatio': lastReadRatio,
+        'lastReadAt': lastReadAt,
         'shelfTime': shelfTime,
       };
 }
@@ -565,7 +572,8 @@ class NovelDownloadService extends GetxService {
     if (item == null) return;
     item
       ..lastReadChapter = chapter
-      ..lastReadRatio = ratio;
+      ..lastReadRatio = ratio
+      ..lastReadAt = DateTime.now().millisecondsSinceEpoch;
     _persist(item);
   }
 

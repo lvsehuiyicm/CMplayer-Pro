@@ -13,7 +13,9 @@ const String kReaderPagerJs = r'''
   if(window.__cmPagerInstalled) return;
   window.__cmPagerInstalled=true;
   var S={mode:'scroll',simul:false,dual:false,margin:20,
-    page:0,total:1,step:1,ratio:0,building:false};
+    page:0,total:1,step:1,ratio:0,building:false,vw:0,
+    track:null,pageEls:[],raf:0,pendingDx:0,hasSel:false,
+    dragging:false,fontRepaged:false,fs:20};
   window.__cmPaged=false;
   function $(id){return document.getElementById(id);}
   function call(name){
@@ -113,9 +115,11 @@ const String kReaderPagerJs = r'''
     measure.appendChild(inner);
     var units=[];
     collect(wrap,[],units);
+    S.fs=parseFloat(getComputedStyle(document.body).fontSize)||20;
+    var innerH=inner.clientHeight;
     var pageCount=0;
     function fits(){
-      return inner.scrollHeight<=inner.clientHeight+2;
+      return inner.scrollHeight<=innerH+2;
     }
     function finalize(){
       var page=document.createElement('div');
@@ -137,8 +141,8 @@ const String kReaderPagerJs = r'''
       // 标题不落在页尾孤行：后面至少留两行正文的高度
       if(isHeading(unit.el) && inner.childNodes.length>0){
         inner.appendChild(node);
-        var left=inner.clientHeight-inner.scrollHeight;
-        var fs=parseFloat(getComputedStyle(document.body).fontSize)||20;
+        var left=innerH-inner.scrollHeight;
+        var fs=S.fs;
         if(left<fs*2.4 && !fits()){
           inner.removeChild(node);
           finalize();
@@ -216,6 +220,14 @@ const String kReaderPagerJs = r'''
     }
     units.forEach(function(unit){
       var clone=unit.el.cloneNode(true);
+      var imgs=clone.querySelectorAll?clone.querySelectorAll('img'):[];
+      for(var ii=0;ii<imgs.length;ii++){
+        imgs[ii].decoding='async';
+        if(imgs[ii].naturalWidth>0){
+          imgs[ii].style.aspectRatio=
+            imgs[ii].naturalWidth+'/'+imgs[ii].naturalHeight;
+        }
+      }
       var node=wrapChain(unit,clone);
       stripIds(node);
       if(placeUnit(unit,node)) return;
@@ -225,6 +237,9 @@ const String kReaderPagerJs = r'''
     measure.innerHTML='';
     S.total=Math.max(pageCount,1);
     S.building=false;
+    S.track=track;
+    S.pageEls=[].slice.call(track.children);
+    updateWindow();
   }
   function maxStart(){
     if(S.dual) return Math.max(0,S.total-(S.total%2?1:2));
@@ -235,14 +250,28 @@ const String kReaderPagerJs = r'''
     if(S.dual) p=p-(p%2);
     return p;
   }
+  function updateWindow(){
+    // 虚拟化（Pro 0.0.28）：只画当前±2页，远页 visibility
+    // hidden 跳过绘制（保留占位宽度，轨道几何不变）；目录/
+    // 图片章页数多时滑动不再全章一起画
+    var lo=S.page-2,hi=S.page+S.step+1;
+    for(var i=0;i<S.pageEls.length;i++){
+      var v=(i>=lo&&i<=hi)?'visible':'hidden';
+      if(S.pageEls[i].style.visibility!==v){
+        S.pageEls[i].style.visibility=v;
+      }
+    }
+  }
   function applyTransform(dx,animate){
-    var track=$('cm-track');
+    var track=S.track||$('cm-track');
     if(!track) return;
-    var w=window.innerWidth;
+    S.track=track;
+    var w=S.vw||window.innerWidth;
     track.style.transition=animate
       ?('transform '+(S.simul?'.38s':'.25s')+' cubic-bezier(.25,.8,.35,1)')
       :'none';
-    track.style.transform='translateX('+(-S.page*(w/S.step)+(dx||0))+'px)';
+    track.style.transform='translate3d('+
+      (-S.page*(w/S.step)+(dx||0))+'px,0,0)';
   }
   function report(){
     S.ratio=S.total<=1?1:Math.min(1,S.page/(S.total-1));
@@ -251,6 +280,7 @@ const String kReaderPagerJs = r'''
   }
   function setPage(p,animate){
     S.page=align(p);
+    updateWindow();
     applyTransform(0,animate!==false);
     report();
   }
@@ -307,6 +337,7 @@ const String kReaderPagerJs = r'''
     S.dualWanted=!!cfg.dual;
     S.dual=S.dualWanted && window.innerWidth>window.innerHeight;
     S.margin=cfg.margin||20;
+    S.vw=window.innerWidth;
     S.step=S.dual?2:1;
     window.__cmPaged=(S.mode==='paged');
     document.documentElement.classList.toggle('cm-paged',window.__cmPaged);
@@ -325,9 +356,10 @@ const String kReaderPagerJs = r'''
     }
     var ratio=(typeof cfg.ratio==='number')?cfg.ratio:0;
     setPage(Math.round(ratio*(S.total-1)),false);
-    if(document.fonts && document.fonts.ready){
+    if(document.fonts && document.fonts.ready && !S.fontRepaged){
+      S.fontRepaged=true;
       document.fonts.ready.then(function(){
-        if(S.mode==='paged') repaginateKeep();
+        if(S.mode==='paged' && !S.dragging) repaginateKeep();
       });
     }
     return 'ok';
@@ -336,18 +368,19 @@ const String kReaderPagerJs = r'''
     if(S.mode!=='paged') return;
     clearTimeout(repTimer);
     repTimer=setTimeout(function(){
+      S.vw=window.innerWidth;
       S.dual=!!S.dualWanted && window.innerWidth>window.innerHeight;
       S.step=S.dual?2:1;
       document.documentElement.classList.toggle('cm-dual',S.dual);
       repaginateKeep();
     },250);
   });
-  document.addEventListener('load',function(e){
-    if(S.mode==='paged' && e.target && e.target.tagName==='IMG'){
-      clearTimeout(repTimer);
-      repTimer=setTimeout(repaginateKeep,300);
-    }
-  },true);
+  // 图片加载完不再重排（Pro 0.0.28）：图片页 CSS 限高封口、
+  // 已加载图预留 aspect-ratio，迟到解码不改变页几何；
+  // 旧版每张图到货整章重排正是图片页滑动卡顿源头
+  document.addEventListener('selectionchange',function(){
+    S.hasSel=!!window.getSelection().toString();
+  });
   function linkTap(target){
     var a=target && target.closest ? target.closest('a') : null;
     if(!a) return false;
@@ -381,9 +414,10 @@ const String kReaderPagerJs = r'''
       var t=e.touches[0];
       sx=t.clientX;sy=t.clientY;st=Date.now();dx=0;
       dragging=false;decided=false;
+      S.vw=window.innerWidth;
     },{passive:true});
     pages.addEventListener('touchmove',function(e){
-      if(window.getSelection().toString()) return;
+      if(S.hasSel) return;
       var t=e.touches[0];
       dx=t.clientX-sx;
       var dy=t.clientY-sy;
@@ -396,14 +430,24 @@ const String kReaderPagerJs = r'''
       }
       if(dragging){
         e.preventDefault();
+        S.dragging=true;
         var shown=dx;
         if((S.page<=0 && dx>0)||(S.page>=maxStart() && dx<0)){
           shown=dx*0.35;
         }
-        applyTransform(shown,false);
+        // rAF 合帧：一帧只写一次 transform，不读布局
+        S.pendingDx=shown;
+        if(!S.raf){
+          S.raf=requestAnimationFrame(function(){
+            S.raf=0;
+            applyTransform(S.pendingDx,false);
+          });
+        }
       }
     },{passive:false});
     pages.addEventListener('touchend',function(e){
+      S.dragging=false;
+      if(S.raf){cancelAnimationFrame(S.raf);S.raf=0;}
       var t=e.changedTouches[0];
       var dt=Date.now()-st;
       if(dragging){
@@ -423,7 +467,7 @@ const String kReaderPagerJs = r'''
       }
       if(dt<300 && Math.abs(t.clientX-sx)<10 &&
          Math.abs(t.clientY-sy)<10 &&
-         !window.getSelection().toString()){
+         !S.hasSel){
         if(e.target && e.target.tagName==='IMG' && e.target.src){
           call('cmImage',e.target.src);
           return;

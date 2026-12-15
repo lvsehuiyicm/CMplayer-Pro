@@ -26,6 +26,7 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// 原版排版阅读页（Pro 0.0.22，xu：四种格式都做成原版）：
@@ -42,7 +43,8 @@ class OriginalReaderPage extends StatefulWidget {
   State<OriginalReaderPage> createState() => _OriginalReaderPageState();
 }
 
-class _OriginalReaderPageState extends State<OriginalReaderPage> {
+class _OriginalReaderPageState extends State<OriginalReaderPage>
+    with WidgetsBindingObserver {
   iaw.InAppWebViewController? _web;
   late NovelReaderSettings _settings;
   late int _chapter;
@@ -70,6 +72,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _settings = NovelReaderSettings.fromJson(
         GStorage.setting.get(SettingBoxKey.readerNovelSettings));
     _chapter = item.lastReadChapter.clamp(0, _total < 1 ? 0 : _total - 1);
@@ -101,7 +104,18 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _saveTimer?.cancel();
+      NovelDownloadService.to
+          .updateReadProgress(item.key, _chapter, _ratio);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _saveTimer?.cancel();
     _autoTimer?.cancel();
     _clockTimer?.cancel();
@@ -274,10 +288,13 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         ? 'html.cm-paged,html.cm-paged body{height:100% !important;'
             'overflow:hidden !important;}'
             'html.cm-paged #cm-page-wrap{display:none !important;}'
-            '#cm-pages{position:fixed;inset:0;overflow:hidden;}'
-            '#cm-track{display:flex;height:100%;will-change:transform;}'
+            '#cm-pages{position:fixed;inset:0;overflow:hidden;'
+            'touch-action:none;}'
+            '#cm-track{display:flex;height:100%;will-change:transform;'
+            'transform:translate3d(0,0,0);backface-visibility:hidden;}'
             '.cm-page{flex:0 0 auto;width:100vw;height:100%;'
             'box-sizing:border-box;overflow:hidden;'
+            'contain:layout paint style;backface-visibility:hidden;'
             'padding:14px ${margin}px 42px;'
             'background:${_cssColor(palette.background)};$_paperTexture}'
             'html.cm-dual .cm-page{width:50vw;}'
@@ -412,7 +429,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
   void _onScrollRatio(double ratio) {
     _ratio = ratio;
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 800), () {
+    _saveTimer = Timer(const Duration(milliseconds: 300), () {
       NovelDownloadService.to.updateReadProgress(item.key, _chapter, _ratio);
     });
   }
@@ -465,7 +482,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     await _showFontDownloadSheet(
       title: '这本书用的字体不在字体库',
       subtitle: '原书字体：${missing.take(3).join('、')}。'
-          '下载一款接近的字体到字体库，下载完自动套用到这本书。',
+          '下载一款接近的字体到字体库，下载完点「套用」用上；'
+          '也可以去网页自己下载，放到 /sdcard/Fonts。',
     );
   }
 
@@ -475,94 +493,127 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     required String title,
     required String subtitle,
   }) async {
+    var appliedFamily = _bookFont;
     await showAppSheetBox<void>(
       context,
-      builder: (sheetContext) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.75,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-                child: Text(title,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w600)),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Text(subtitle,
-                    style:
-                        TextStyle(fontSize: 13, color: AppColors.text2)),
-              ),
-              Flexible(
-                child: Obx(() {
-                  final downloading =
-                      ReaderFontService.downloadingFamily.value;
-                  final progress = ReaderFontService.progress.value;
-                  return ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final f in ReaderFontService.fonts)
-                        ListTile(
-                          leading: const Icon(Icons.font_download_outlined),
-                          title: Text(f.displayName),
-                          subtitle: Text(
-                            ReaderFontService.isDownloaded(f.family)
-                                ? '已在字体库 · 点选套用'
-                                : '${f.desc} · ${f.sizeLabel}',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          trailing: downloading == f.family
-                              ? SizedBox(
-                                  width: 72,
-                                  child: LinearProgressIndicator(
-                                      value: progress > 0 ? progress : null),
-                                )
-                              : Icon(
-                                  ReaderFontService.isDownloaded(f.family)
-                                      ? Icons.check_circle_outline
-                                      : Icons.download_outlined,
-                                ),
-                          onTap: downloading.isNotEmpty
-                              ? null
-                              : () => unawaited(
-                                  _downloadAndApply(f, sheetContext)),
-                        ),
-                    ],
-                  );
-                }),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: Text(
-                  '字体下载到手机字体库（${ReaderFontService.scanDirs().first}），'
-                  '以后别的书也能用。',
-                  style: TextStyle(fontSize: 12, color: AppColors.text3),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (_, setSheetState) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.75,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                  child: Text(title,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w600)),
                 ),
-              ),
-            ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text(subtitle,
+                      style:
+                          TextStyle(fontSize: 13, color: AppColors.text2)),
+                ),
+                Flexible(
+                  child: Obx(() {
+                    final downloading =
+                        ReaderFontService.downloadingFamily.value;
+                    final progress = ReaderFontService.progress.value;
+                    // 读 RxSet 使下载完成当场刷新成「套用」
+                    final downloaded = ReaderFontService.downloaded.toSet();
+                    return ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final f in ReaderFontService.fonts)
+                          ListTile(
+                            leading:
+                                const Icon(Icons.font_download_outlined),
+                            title: Text(f.displayName),
+                            subtitle: Text(
+                              appliedFamily == f.family
+                                  ? '正在用这款（这本书）'
+                                  : downloaded.contains(f.family)
+                                      ? '已下载 · 点「套用」用上'
+                                      : '${f.desc} · ${f.sizeLabel}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            trailing: downloading == f.family
+                                ? SizedBox(
+                                    width: 72,
+                                    child: LinearProgressIndicator(
+                                        value:
+                                            progress > 0 ? progress : null),
+                                  )
+                                : downloaded.contains(f.family)
+                                    ? TextButton(
+                                        onPressed: downloading.isNotEmpty
+                                            ? null
+                                            : () => unawaited(_applyFont(
+                                                f, () => setSheetState(() =>
+                                                    appliedFamily =
+                                                        f.family))),
+                                        child: Text(appliedFamily == f.family
+                                            ? '已套用'
+                                            : '套用'),
+                                      )
+                                    : const Icon(Icons.download_outlined),
+                            onTap: downloading.isNotEmpty
+                                ? null
+                                : downloaded.contains(f.family)
+                                    ? () => unawaited(_applyFont(
+                                        f,
+                                        () => setSheetState(() =>
+                                            appliedFamily = f.family)))
+                                    : () => unawaited(_downloadFont(f)),
+                          ),
+                        const Divider(),
+                        ListTile(
+                          leading: const Icon(Icons.open_in_browser_outlined),
+                          title: const Text('去网页下载字体'),
+                          subtitle: const Text(
+                              '打开 Google Fonts 自己挑，下载后把 ttf/otf '
+                              '放到 /sdcard/Fonts，再回来选'),
+                          onTap: () => unawaited(launchUrl(
+                            Uri.parse('https://fonts.google.com'),
+                            mode: LaunchMode.externalApplication,
+                          )),
+                        ),
+                      ],
+                    );
+                  }),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Text(
+                    '字体下载到手机字体库（${ReaderFontService.scanDirs().first}），'
+                    '以后别的书也能用。下载完不会自动退出，可继续下别的。',
+                    style: TextStyle(fontSize: 12, color: AppColors.text3),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Future<void> _downloadAndApply(
-      ReaderFontDescriptor font, BuildContext sheetContext) async {
-    if (!ReaderFontService.isDownloaded(font.family)) {
-      SmartDialog.showToast('正在下载${font.displayName}…');
-      final err = await ReaderFontService.download(font);
-      if (err != null) {
-        SmartDialog.showToast(err);
-        return;
-      }
-    }
+  /// 只下载不退出（Pro 0.0.28，xu：下载完一个字体不要自动
+  /// 退出）：下完留在面板里，行变成「套用」按钮自己点。
+  Future<void> _downloadFont(ReaderFontDescriptor font) async {
+    SmartDialog.showToast('正在下载${font.displayName}…');
+    final err = await ReaderFontService.download(font);
+    SmartDialog.showToast(err ?? '已下载${font.displayName}，点「套用」用上');
+  }
+
+  Future<void> _applyFont(
+      ReaderFontDescriptor font, void Function() onApplied) async {
     await NovelDownloadService.setBookFontFamily(item.key, font.family);
-    if (sheetContext.mounted) Navigator.of(sheetContext).pop();
+    onApplied();
     if (!mounted) return;
     setState(() {});
     await _applyCss();
@@ -621,7 +672,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                   Navigator.of(sheetContext).pop();
                   unawaited(_showFontDownloadSheet(
                     title: '下载字体到字体库',
-                    subtitle: '点一款下载，下载完自动套用到这本书。',
+                    subtitle: '点一款下载，下载完点「套用」用上。',
                   ));
                 },
               ),
@@ -1121,13 +1172,13 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.download_outlined),
                     title: const Text('下载字体'),
-                    subtitle: const Text('下到手机字体库，下载完套用到这本书'),
+                    subtitle: const Text('下到手机字体库，下载完点套用'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {
                       Navigator.of(sheetContext).pop();
                       unawaited(_showFontDownloadSheet(
                         title: '下载字体到字体库',
-                        subtitle: '点一款下载，下载完自动套用到这本书。',
+                        subtitle: '点一款下载，下载完点「套用」用上。',
                       ));
                     },
                   ),

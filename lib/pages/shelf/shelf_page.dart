@@ -671,7 +671,10 @@ class _ShelfPageState extends State<ShelfPage> {
       final records = NovelDownloadService.to.items.values
           .where((e) => e.kind != ShelfKind.online)
           .toList()
-        ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
+        ..sort((a, b) {
+          final t = b.lastReadAt.compareTo(a.lastReadAt);
+          return t != 0 ? t : b.shelfTime.compareTo(a.shelfTime);
+        });
       final latest = records.firstOrNull;
       final subtitle = latest == null
           ? '暂无阅读记录'
@@ -679,7 +682,8 @@ class _ShelfPageState extends State<ShelfPage> {
           ? '最近读：${latest.vodName}'
           : '最近读：${latest.vodName} · 读到 '
                 '${latest.lastReadChapter + 1}/${latest.chapterTotal} '
-                '${latest.format == 'pdf' ? '页' : '章'}';
+                '${latest.format == 'pdf' ? '页' : '章'}'
+                '${latest.format == 'pdf' ? '' : ' · 本章${(latest.lastReadRatio * 100).clamp(0, 100).toStringAsFixed(0)}%'}';
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
         child: DecoratedBox(
@@ -1023,7 +1027,8 @@ class _ShelfPageState extends State<ShelfPage> {
     if (item.chapterTotal == 0) {
       return item.author.isEmpty ? '在线书 · 点击阅读' : item.author;
     }
-    final pct = (item.lastReadChapter / item.chapterTotal * 100)
+    final pct =
+        ((item.lastReadChapter + item.lastReadRatio) / item.chapterTotal * 100)
         .clamp(0, 100)
         .toStringAsFixed(0);
     return '读到 ${item.lastReadChapter + 1}/${item.chapterTotal} 章 · $pct%';

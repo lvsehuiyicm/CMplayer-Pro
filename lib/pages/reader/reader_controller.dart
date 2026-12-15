@@ -680,6 +680,9 @@ class ReaderController extends GetxController {
 
   @override
   void onClose() {
+    // 退页先落盘再取消防抖（Pro 0.0.28：旧版直接 cancel，
+    // 最后几页进度丢了，阅读记录不跟随）
+    recordProgress();
     _progressDebounce?.cancel();
     _stopReadTicker();
     _keepAwakeWorker?.dispose();

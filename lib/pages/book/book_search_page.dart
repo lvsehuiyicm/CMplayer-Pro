@@ -27,6 +27,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
   final _total = 0.obs;
   bool _cancelled = false;
   int _runId = 0;
+  String _kw = '';
+  final _scroll = ScrollController();
 
   @override
   void initState() {
@@ -37,6 +39,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   @override
   void dispose() {
     _cancelled = true;
+    _scroll.dispose();
     _keyword.dispose();
     super.dispose();
   }
@@ -44,6 +47,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   Future<void> _search() async {
     final kw = _keyword.text.trim();
     if (kw.isEmpty) return;
+    _kw = kw;
     await LegadoSourceService.to.ensureLoaded();
     final run = ++_runId;
     _cancelled = false;
@@ -63,12 +67,51 @@ class _BookSearchPageState extends State<BookSearchPage> {
         },
         onBatch: (books) {
           if (run != _runId) return;
-          _results..addAll(books)..refresh();
+          // 同名排最前（Pro 0.0.28，xu：搜的不是想要的）：
+          // 每批到货重排，滚动位置保持不动不跳
+          final offset = _scroll.hasClients ? _scroll.offset : 0.0;
+          _results
+            ..addAll(books)
+            ..sort(_byRelevance)
+            ..refresh();
+          if (offset > 0) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (_scroll.hasClients) {
+                _scroll.jumpTo(offset.clamp(
+                    0, _scroll.position.maxScrollExtent));
+              }
+            });
+          }
         },
       );
     } finally {
       if (run == _runId) _searching.value = false;
     }
+  }
+
+  static String _norm(String v) =>
+      v.toLowerCase().replaceAll(RegExp(r'[\s《》〈〉「」『』【】（）()·・:：,，.。!！?？\-—_~～]'), '');
+
+  /// 相关度：书名一模一样 > 书名开头 > 书名包含 >
+  /// 作者一模一样 > 作者包含 > 其他；同档短名优先
+  int _rank(LegadoBook b) {
+    final kw = _norm(_kw);
+    final name = _norm(b.name);
+    final author = _norm(b.author);
+    if (kw.isEmpty) return 5;
+    if (name == kw) return 0;
+    if (name.startsWith(kw)) return 1;
+    if (name.contains(kw)) return 2;
+    if (author == kw) return 3;
+    if (author.contains(kw)) return 4;
+    return 5;
+  }
+
+  int _byRelevance(LegadoBook a, LegadoBook b) {
+    final r = _rank(a).compareTo(_rank(b));
+    if (r != 0) return r;
+    final len = _norm(a.name).length.compareTo(_norm(b.name).length);
+    return len != 0 ? len : a.name.compareTo(b.name);
   }
 
   void _cancel() {
@@ -156,6 +199,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 );
               }
               return ListView.builder(
+                controller: _scroll,
                 itemCount: results.length,
                 itemBuilder: (_, i) => BookResultTile(book: results[i]),
               );

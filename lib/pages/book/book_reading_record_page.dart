@@ -44,7 +44,10 @@ class BookReadingRecordPage extends StatelessWidget {
         final items = NovelDownloadService.to.items.values
             .where((e) => e.kind != ShelfKind.online)
             .toList()
-          ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
+          ..sort((a, b) {
+            final t = b.lastReadAt.compareTo(a.lastReadAt);
+            return t != 0 ? t : b.shelfTime.compareTo(a.shelfTime);
+          });
         if (items.isEmpty) {
           return Padding(
             padding: const EdgeInsets.all(16),
@@ -70,7 +73,8 @@ class BookReadingRecordPage extends StatelessWidget {
                 item.chapterTotal == 0
                     ? item.author
                     : '读到 ${item.lastReadChapter + 1}/${item.chapterTotal} '
-                          '${item.format == 'pdf' ? '页' : '章'}',
+                          '${item.format == 'pdf' ? '页' : '章'}'
+                          '${item.format == 'pdf' ? '' : ' · 本章${(item.lastReadRatio * 100).clamp(0, 100).toStringAsFixed(0)}%'}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
