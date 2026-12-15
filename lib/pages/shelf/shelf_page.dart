@@ -2,21 +2,16 @@ import 'dart:async' show unawaited;
 import 'dart:io' show Directory, File;
 
 import 'package:collection/collection.dart';
-import 'package:ds_player/common/density.dart';
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/common/widgets/app_sheet.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/common/widgets/states.dart';
-import 'package:ds_player/common/widgets/vod_card.dart'
-    show VodCardLayout, vodCardLayoutFromPref;
-import 'package:ds_player/common/widgets/vod_grid.dart';
-import 'package:ds_player/pages/shared/vod_layout_sheet.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart' show DetailArgs;
 import 'package:ds_player/pages/book/book_info_page.dart';
+import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/pages/downloads/downloads_page.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
-import 'package:ds_player/pages/book/book_mine_page.dart';
 import 'package:ds_player/pages/book/book_search_page.dart';
 import 'package:ds_player/pages/reader/pdf_reader_page.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
@@ -41,8 +36,9 @@ import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
-/// 书架 Tab（docs/reader/BOOKSHELF-DESIGN.md）：统一书柜——下载书/本地导入/在线收藏
-/// 三类条目 + 7 种卡片布局 + 搜索 + 一行筛选（全部/在线/本地）+ 存储统计 +
+/// 书架 Tab：统一书柜——下载书/本地导入/在线收藏三类条目 +
+/// 两种排列（列表/网格，筛选行末尾按钮切换）+ 一行筛选
+/// （全部/在线/本地/搜索）+ 存储统计 +
 /// 本地 TXT 导入（GBK 编码检测 + 智能断章）+ 导出 TXT。
 class ShelfPage extends StatefulWidget {
   const ShelfPage({super.key});
@@ -52,10 +48,9 @@ class ShelfPage extends StatefulWidget {
 }
 
 class _ShelfPageState extends State<ShelfPage> {
-  /// 布局以 State 字段驱动（favorite_page 同款：Pref 仅持久化）
-  /// 页内布局 Rx：Obx 消费依赖读取，切布局自动重建（不再 forceAppUpdate）
-  final Rx<VodCardLayout> _layout = vodCardLayoutFromPref(Pref.shelfCardLayout)
-      .obs;
+  /// 书架排列只有两种（xu 2026-12-15）：false=列表（默认，
+  /// 左封面右信息）/ true=网格（一排三本）；Pref 持久化。
+  bool _shelfMode = Pref.shelfLayoutMode == 'shelf';
 
   // ===== 筛选状态（session 内记忆，不落盘）=====
   /// 来源一行筛选（xu 2026-12-15）：0 全部 / 1 在线
@@ -78,7 +73,7 @@ class _ShelfPageState extends State<ShelfPage> {
 
   /// 页级动作（initState 首绑 + build 条目就绪后合并条目 id 覆盖重绑）
   Map<String, VoidCallback> get _pageActions => {
-    'shelf.layout': _pickLayout,
+    'shelf.layout': _toggleLayout,
     'shelf.clear': _clearAll,
     'shelf.import': _importLocal,
     'shelf.importFolder': _pickBookFolder,
@@ -103,14 +98,9 @@ class _ShelfPageState extends State<ShelfPage> {
 
   // ===== 入口动作 =====
 
-  Future<void> _pickLayout() async {
-    final picked = await showVodLayoutPicker<VodCardLayout>(
-      context,
-      current: _layout.value,
-    );
-    if (picked == null || picked == _layout.value) return;
-    _layout.value = picked;
-    Pref.setShelfCardLayout(picked.name);
+  void _toggleLayout() {
+    setState(() => _shelfMode = !_shelfMode);
+    Pref.setShelfLayoutMode(_shelfMode ? 'shelf' : 'list');
   }
 
   void _toggleSearch() => setState(() {
@@ -497,11 +487,6 @@ class _ShelfPageState extends State<ShelfPage> {
             onPressed: _toggleSearch,
           ),
           IconButton(
-            icon: const Icon(Icons.grid_view_outlined, size: 20),
-            tooltip: '布局',
-            onPressed: _pickLayout,
-          ),
-          IconButton(
             icon: const Icon(Icons.upload_file_outlined, size: 20),
             tooltip: '导入本地书（txt/epub/mobi/azw3/pdf）',
             onPressed: _importBusy ? null : _importLocal,
@@ -529,14 +514,6 @@ class _ShelfPageState extends State<ShelfPage> {
                     onPressed: _clearAll,
                   )
                 : const SizedBox.shrink(),
-          ),
-          // 书籍「我的」入口（xu 2026-12-15 底栏改书架/发现/
-          // 搜索/主页，书源管理+阅读记录挪到这里推入）
-          IconButton(
-            icon: const Icon(Icons.person_outline, size: 20),
-            tooltip: '我的（书源管理）',
-            onPressed: () =>
-                unawaited(pushInstant(context, const BookMinePage())),
           ),
         ],
       ),
@@ -646,6 +623,26 @@ class _ShelfPageState extends State<ShelfPage> {
                 onTap: () => unawaited(goInstant(() => const BookSearchPage())),
               ),
             ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 44,
+              height: 36,
+              child: Material(
+                color: AppColors.bgSurface,
+                borderRadius: BorderRadius.circular(18),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(18),
+                  onTap: _toggleLayout,
+                  child: Icon(
+                    _shelfMode
+                        ? Icons.view_list_outlined
+                        : Icons.grid_view_outlined,
+                    size: 20,
+                    color: AppColors.text2,
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       );
@@ -720,93 +717,176 @@ class _ShelfPageState extends State<ShelfPage> {
         return const EmptyState('该筛选下没有书', icon: Icons.filter_alt_off_outlined);
       }
 
-      final layout = _layout.value;
-      final width = MediaQuery.sizeOf(context).width;
-      final isGrid =
-          layout == VodCardLayout.grid ||
-          layout == VodCardLayout.posterLarge ||
-          layout == VodCardLayout.still;
-
-      // 条目级菜单 id（⋮ 与长按同函数）：覆盖式重绑幂等；id 指向全量列表
+      // 条目级菜单 id（⋮ 与长按同函数）：覆盖式重绑幂等
       UiActions.bindScope('shelf', {
         ..._pageActions,
         for (var i = 0; i < books.length; i++)
           'shelf.menu.$i': () => _bookMenu(books[i]),
       });
 
-      Widget bookCard(NovelShelfItem item) {
-        final vod = T4Vod(
-          vodId: item.vodId,
-          vodName: item.vodName,
-          vodPic: item.vodPic,
-          vodRemarks: _remarksOf(item),
-        );
-        // 长按菜单走卡片内建通道（OK 长按/触摸长按同源，2026-10-07 焦点
-        // 审计：外层裸 GD 的长按遥控不可达）
-        final entry = isGrid
-            ? vodGridCardOf(
-                layout,
-                vod,
-                onTap: (_) => _openBook(item),
-                subtitle: _subtitleOf(item),
-                onLongPress: () => _bookMenu(item),
-              )
-            : vodListCardOf(
-                layout,
-                vod,
-                onTap: (_) => _openBook(item),
-                subtitle: _subtitleOf(item),
-                onLongPress: () => _bookMenu(item),
-              );
-        // 列表族行尾 ⋮：菜单入口显性化（原型 09；长按入口保留，只增不减）。
-        // entry 必须是非 positioned 子项（SliverList item 高度无界，
-        // Stack 全 positioned 子项会炸 size.isFinite 断言）
-        if (isGrid) return entry;
-        return Stack(
-          children: [
-            entry,
-            Positioned(
-              right: 4,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: SizedBox(
-                  width: Ds.iconButtonSize,
-                  height: Ds.iconButtonSize,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    icon: Icon(
-                      Icons.more_vert,
-                      size: Ds.ic3,
-                      color: AppColors.text3,
+      return _shelfMode ? _bookGrid(books) : _bookList(books);
+    });
+  }
+
+  /// 列表排列（默认，照阅读截图1）：左封面，右书名（右上角
+  /// 章节数徽标）/作者/读到哪章/状态行。
+  Widget _bookList(List<NovelShelfItem> books) {
+    return ListView.separated(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      itemCount: books.length,
+      separatorBuilder: (_, _) => const Divider(height: 1, indent: 96),
+      itemBuilder: (_, i) {
+        final item = books[i];
+        return InkWell(
+          onTap: () => _openBook(item),
+          onLongPress: () => _bookMenu(item),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: SizedBox(
+                    width: 64,
+                    height: 88,
+                    child: BookCover(
+                      coverUrl: item.vodPic,
+                      title: item.vodName,
                     ),
-                    onPressed: () => _bookMenu(item),
                   ),
                 ),
-              ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.vodName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.text1,
+                              ),
+                            ),
+                          ),
+                          if (item.chapterTotal > 0)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.bgHover,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${item.chapterTotal}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.text3,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      _infoLine(
+                        Icons.person_outline,
+                        item.author.isEmpty ? '佚名' : item.author,
+                      ),
+                      _infoLine(Icons.schedule, _subtitleOf(item)),
+                      _infoLine(Icons.explore_outlined, _remarksOf(item)),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(
+                    Icons.more_vert,
+                    size: 20,
+                    color: AppColors.text3,
+                  ),
+                  onPressed: () => _bookMenu(item),
+                ),
+              ],
             ),
-          ],
+          ),
         );
-      }
+      },
+    );
+  }
 
-      return isGrid
-          ? GridView.builder(
-              padding: const EdgeInsets.all(8),
-              gridDelegate: vodLayoutDelegate(
-                layout,
-                width,
-                padding: const EdgeInsets.all(8),
-              ),
-              itemCount: books.length,
-              itemBuilder: (context, i) => bookCard(books[i]),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(8),
-              itemCount: books.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, i) => bookCard(books[i]),
-            );
-    });
+  Widget _infoLine(IconData icon, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: Row(
+        children: [
+          Icon(icon, size: 14, color: AppColors.text3),
+          const SizedBox(width: 5),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: AppColors.text3),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 网格排列（照截图2的排法，不要木架样式）：一排三本，
+  /// 封面/书脊卡 + 下方书名与进度，普通背景。
+  Widget _bookGrid(List<NovelShelfItem> books) {
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        crossAxisSpacing: 14,
+        mainAxisSpacing: 16,
+        childAspectRatio: 0.58,
+      ),
+      itemCount: books.length,
+      itemBuilder: (_, i) => _gridBook(books[i]),
+    );
+  }
+
+  Widget _gridBook(NovelShelfItem item) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _openBook(item),
+      onLongPress: () => _bookMenu(item),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: BookCover(coverUrl: item.vodPic, title: item.vodName),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            item.vodName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12.5, color: AppColors.text1),
+          ),
+          Text(
+            _subtitleOf(item),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 10.5, color: AppColors.text3),
+          ),
+        ],
+      ),
+    );
   }
 
   // ===== 条目文案与交互 =====

@@ -242,6 +242,13 @@ abstract final class Pref {
   static void setBookImportFolder(String v) =>
       _setting.put(SettingBoxKey.bookImportFolder, v);
 
+  /// 书架排列：list 列表（默认）/ shelf 网格
+  static String get shelfLayoutMode =>
+      _setting.get(SettingBoxKey.shelfLayoutMode, defaultValue: 'list');
+
+  static void setShelfLayoutMode(String v) =>
+      _setting.put(SettingBoxKey.shelfLayoutMode, v);
+
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static int get episodeColumns =>
       _setting.get(SettingBoxKey.episodeColumns, defaultValue: 4);

@@ -13,7 +13,7 @@ import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 书籍「我的」：书源管理入口 + 阅读记录（书架续读）。
+/// 书籍设置（底栏发现后边）：书源管理入口 + 阅读记录（书架续读）。
 class BookMinePage extends StatefulWidget {
   const BookMinePage({super.key});
 
@@ -40,7 +40,7 @@ class _BookMinePageState extends State<BookMinePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppBackground.scaffoldColor,
-      appBar: AppBar(toolbarHeight: 48, title: const Text('我的')),
+      appBar: AppBar(toolbarHeight: 48, title: const Text('设置')),
       body: Obx(() {
         final sourceCount = LegadoSourceService.to.sources.length;
         final enabledCount = LegadoSourceService.to.enabled.length;

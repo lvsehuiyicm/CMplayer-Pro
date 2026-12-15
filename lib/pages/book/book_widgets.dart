@@ -5,7 +5,79 @@ import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 搜索/发现结果一行：封面 + 书名/作者/来源，点进详情。
+/// 无封面书脊卡（xu 2026-12-15 照阅读）：浅色书脊面 +
+/// 书名居中显示，左侧一道装订线。封面加载失败也回落到它，
+/// 不再是灰图标/单字块。
+class BookSpineCover extends StatelessWidget {
+  const BookSpineCover({super.key, required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFE6EDE2), Color(0xFFD3DECF)],
+        ),
+      ),
+      child: Stack(
+        children: [
+          const Positioned(
+            left: 5,
+            top: 0,
+            bottom: 0,
+            child: SizedBox(
+              width: 1,
+              child: ColoredBox(color: Color(0x33000000)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+            child: Center(
+              child: Text(
+                title,
+                maxLines: 6,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13,
+                  height: 1.35,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF33402F),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 书籍封面：有封面显示真封面，没有/加载失败显示书脊卡。
+class BookCover extends StatelessWidget {
+  const BookCover({super.key, required this.coverUrl, required this.title});
+
+  final String coverUrl;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    if (coverUrl.isEmpty) return BookSpineCover(title: title);
+    return T4Image(
+      coverUrl,
+      fit: BoxFit.cover,
+      cacheWidth: 320,
+      placeholder: BookSpineCover(title: title),
+      fallbackTitle: title,
+    );
+  }
+}
+
+/// 搜索/发现结果一行：封面 + 书名/作者/简介，点进详情。
 class BookResultTile extends StatelessWidget {
   const BookResultTile({super.key, required this.book});
 
@@ -13,20 +85,19 @@ class BookResultTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final sub = [
+      if (book.author.isNotEmpty) book.author,
+      if (book.kind.isNotEmpty) book.kind,
+      if (book.lastChapter.isNotEmpty) book.lastChapter,
+    ].join(' · ');
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       leading: ClipRRect(
         borderRadius: BorderRadius.circular(6),
         child: SizedBox(
-          width: 44,
-          height: 60,
-          child: book.coverUrl.isEmpty
-              ? ColoredBox(
-                  color: AppColors.bgHover,
-                  child: Icon(Icons.menu_book_outlined,
-                      color: AppColors.text3),
-                )
-              : T4Image(book.coverUrl, fit: BoxFit.cover),
+          width: 48,
+          height: 66,
+          child: BookCover(coverUrl: book.coverUrl, title: book.name),
         ),
       ),
       title: Text(
@@ -36,15 +107,12 @@ class BookResultTile extends StatelessWidget {
         style: TextStyle(fontSize: 15, color: AppColors.text1),
       ),
       subtitle: Text(
-        [
-          if (book.author.isNotEmpty) book.author,
-          book.sourceName,
-          if (book.lastChapter.isNotEmpty) book.lastChapter,
-        ].join(' · '),
-        maxLines: 2,
+        book.intro.isNotEmpty ? '$sub\n${book.intro}' : sub,
+        maxLines: 3,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 12, color: AppColors.text3),
       ),
+      isThreeLine: book.intro.isNotEmpty,
       onTap: () => goInstant(() => BookInfoPage(book: book)),
     );
   }

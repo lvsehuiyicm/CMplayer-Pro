@@ -74,6 +74,8 @@ abstract final class SettingBoxKey {
   /// 本地书自选导入文件夹（2026-12-14 xu：书籍导入自己选本地文件夹）：
   /// 物理路径，'' = 未选；书架递归扫 .txt 导入，可重新扫描补新书
   static const String bookImportFolder = 'bookImportFolder';
+  /// 书架排列（xu 2026-12-15 只有两种）：list=列表（默认）/ shelf=网格
+  static const String shelfLayoutMode = 'shelfLayoutMode';
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static const String episodeColumns = 'episodeColumns';
   /// 选集按钮高度（逻辑像素 28-72，默认 32；详情面板与播放器弹层共用）

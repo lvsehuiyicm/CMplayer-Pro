@@ -1,6 +1,7 @@
 import 'dart:async' show unawaited;
-import 'package:ds_player/common/widgets/instant_route.dart';
 
+import 'package:ds_player/common/widgets/clearable_text_field.dart';
+import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
@@ -11,7 +12,10 @@ import 'package:ds_player/utils/app_colors.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 书籍发现：选书源 → 分类/排行 → 书单，分页加载更多。
+/// 书籍发现（xu 2026-12-15 照阅读录屏）：顶部「筛选发现」
+/// 搜索框过滤书源列表；下方启用书源逐行（>），点一个源
+/// 原地展开它的发现分类 chips（源给的分组标题如分类/排行榜/
+/// 全本照样分段），点 chip 进书单页。
 class BookExplorePage extends StatefulWidget {
   const BookExplorePage({super.key});
 
@@ -20,14 +24,12 @@ class BookExplorePage extends StatefulWidget {
 }
 
 class _BookExplorePageState extends State<BookExplorePage> {
-  final _source = Rxn<LegadoSource>();
-  final _items = RxList<LegadoExploreItem>();
-  final _selected = Rxn<LegadoExploreItem>();
-  final _books = RxList<LegadoBook>();
-  final _loading = false.obs;
-  final _error = ''.obs;
-  int _page = 1;
-  bool _hasMore = false;
+  final _query = ''.obs;
+  final _expandedKey = RxnString();
+  final _loadingKey = RxnString();
+  final _errors = RxMap<String, String>();
+  final _cache = <String, List<LegadoExploreItem>>{};
+  final _searchCtrl = TextEditingController();
 
   List<LegadoSource> get _explorable => LegadoSourceService.to.enabled
       .where((s) => s.explorable && s.type == 0)
@@ -36,53 +38,284 @@ class _BookExplorePageState extends State<BookExplorePage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_init());
+    unawaited(LegadoSourceService.to.ensureLoaded());
   }
 
-  Future<void> _init() async {
-    await LegadoSourceService.to.ensureLoaded();
-    final list = _explorable;
-    if (list.isNotEmpty && _source.value == null) {
-      await _pickSource(list.first);
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggle(LegadoSource source) async {
+    if (_expandedKey.value == source.key) {
+      _expandedKey.value = null;
+      return;
     }
+    _expandedKey.value = source.key;
+    if (_cache.containsKey(source.key)) return;
+    await _loadItems(source);
   }
 
-  Future<void> _pickSource(LegadoSource source) async {
-    _source.value = source;
-    _items.clear();
-    _books.clear();
-    _selected.value = null;
-    _error.value = '';
-    _loading.value = true;
+  Future<void> _loadItems(LegadoSource source) async {
+    _loadingKey.value = source.key;
+    _errors.remove(source.key);
     try {
-      final items = await LegadoBookService.exploreItems(source);
-      _items.assignAll(items);
-      final first = items.where((e) => e.url.isNotEmpty).firstOrNull;
-      if (first != null) await _pickItem(first);
+      _cache[source.key] = await LegadoBookService.exploreItems(source);
     } catch (e) {
-      _error.value = '$e';
+      _errors[source.key] = '$e';
     } finally {
-      _loading.value = false;
+      if (_loadingKey.value == source.key) _loadingKey.value = null;
+      if (mounted) setState(() {});
     }
   }
 
-  Future<void> _pickItem(LegadoExploreItem item) async {
-    _selected.value = item;
-    _page = 1;
-    _books.clear();
-    await _loadPage();
+  /// 分类分段：url 空的项是源给的分组标题，其后 chips 归该段；
+  /// 没有分组标题时全部归一段（无标题）。
+  List<(String, List<LegadoExploreItem>)> _groups(
+    List<LegadoExploreItem> items,
+  ) {
+    final out = <(String, List<LegadoExploreItem>)>[];
+    var title = '';
+    var chips = <LegadoExploreItem>[];
+    void flush() {
+      if (chips.isNotEmpty || title.isNotEmpty) out.add((title, chips));
+      chips = <LegadoExploreItem>[];
+    }
+
+    for (final item in items) {
+      if (item.url.isEmpty) {
+        flush();
+        title = item.title;
+      } else {
+        chips.add(item);
+      }
+    }
+    flush();
+    return out;
+  }
+
+  Widget _expandedBody(LegadoSource source) {
+    if (_loadingKey.value == source.key) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 18),
+        child: Center(
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+    final error = _errors[source.key] ?? '';
+    if (error.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                error,
+                style: TextStyle(fontSize: 13, color: AppColors.text3),
+              ),
+            ),
+            TextButton(
+              onPressed: () => unawaited(_loadItems(source)),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+    }
+    final items = _cache[source.key] ?? const <LegadoExploreItem>[];
+    if (items.every((e) => e.url.isEmpty)) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        child: Text(
+          '这个书源没有发现分类',
+          style: TextStyle(fontSize: 13, color: AppColors.text3),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (title, chips) in _groups(items)) ...[
+            if (title.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 6),
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.text2,
+                  ),
+                ),
+              ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final chip in chips)
+                  ActionChip(
+                    label: Text(chip.title),
+                    onPressed: () => goInstant(
+                      () => BookExploreListPage(source: source, item: chip),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppBackground.scaffoldColor,
+      appBar: AppBar(toolbarHeight: 48, title: const Text('发现')),
+      body: Obx(() {
+        final loaded = LegadoSourceService.to.loaded.value;
+        final query = _query.value.trim().toLowerCase();
+        final expanded = _expandedKey.value;
+        // 同步段读 Rx 完成，列表构建用局部变量
+        final loadingKey = _loadingKey.value;
+        final errorCount = _errors.length;
+        final all = _explorable;
+        if (loaded && all.isEmpty) {
+          return NoBookSourceHint(
+            onManage: () => goInstant(() => const BookSourceManagePage()),
+          );
+        }
+        final sources = query.isEmpty
+            ? all
+            : all
+                  .where(
+                    (s) =>
+                        s.name.toLowerCase().contains(query) ||
+                        s.group.toLowerCase().contains(query),
+                  )
+                  .toList();
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              child: ClearableTextField(
+                controller: _searchCtrl,
+                onChanged: (v) => _query.value = v,
+                decoration: InputDecoration(
+                  hintText: '筛选发现',
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  isDense: true,
+                  filled: true,
+                  fillColor: AppColors.bgSurface,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: sources.isEmpty
+                  ? Center(
+                      child: Text(
+                        loaded ? '没有匹配的书源' : '正在加载书源…',
+                        style: TextStyle(color: AppColors.text3),
+                      ),
+                    )
+                  : ListView.builder(
+                      key: ValueKey('$expanded-$loadingKey-$errorCount'),
+                      itemCount: sources.length,
+                      itemBuilder: (_, i) {
+                        final source = sources[i];
+                        final isOpen = source.key == expanded;
+                        return Column(
+                          children: [
+                            ListTile(
+                              title: Text(
+                                source.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: AppColors.text1,
+                                ),
+                              ),
+                              subtitle: source.group.isEmpty
+                                  ? null
+                                  : Text(
+                                      source.group,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                              trailing: Icon(
+                                isOpen
+                                    ? Icons.expand_less
+                                    : Icons.chevron_right,
+                                color: AppColors.text3,
+                              ),
+                              onTap: () => unawaited(_toggle(source)),
+                            ),
+                            if (isOpen) _expandedBody(source),
+                            const Divider(height: 1, indent: 16),
+                          ],
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      }),
+    );
+  }
+}
+
+/// 发现分类书单：封面/书名/作者/简介列表，分页加载更多。
+class BookExploreListPage extends StatefulWidget {
+  const BookExploreListPage({
+    super.key,
+    required this.source,
+    required this.item,
+  });
+
+  final LegadoSource source;
+  final LegadoExploreItem item;
+
+  @override
+  State<BookExploreListPage> createState() => _BookExploreListPageState();
+}
+
+class _BookExploreListPageState extends State<BookExploreListPage> {
+  final _books = RxList<LegadoBook>();
+  final _loading = false.obs;
+  final _error = ''.obs;
+  int _page = 1;
+  bool _hasMore = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadPage());
   }
 
   Future<void> _loadPage({bool more = false}) async {
-    final source = _source.value;
-    final item = _selected.value;
-    if (source == null || item == null || _loading.value) return;
+    if (_loading.value) return;
     _loading.value = true;
     _error.value = '';
     try {
       final page = more ? _page + 1 : 1;
-      final books =
-          await LegadoBookService.exploreBooks(source, item, page: page);
+      final books = await LegadoBookService.exploreBooks(
+        widget.source,
+        widget.item,
+        page: page,
+      );
       _page = page;
       _hasMore = books.isNotEmpty;
       if (more) {
@@ -99,92 +332,24 @@ class _BookExplorePageState extends State<BookExplorePage> {
     }
   }
 
-  void _showSourcePicker() {
-    final list = _explorable;
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (sheetContext) => SafeArea(
-        child: ListView.builder(
-          shrinkWrap: true,
-          itemCount: list.length,
-          itemBuilder: (_, i) => ListTile(
-            title: Text(list[i].name,
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: list[i].group.isEmpty ? null : Text(list[i].group),
-            trailing: list[i].url == _source.value?.url
-                ? const Icon(Icons.check)
-                : null,
-            onTap: () {
-              Navigator.of(sheetContext).pop();
-              unawaited(_pickSource(list[i]));
-            },
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppBackground.scaffoldColor,
       appBar: AppBar(
         toolbarHeight: 48,
-        title: const Text('发现'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.library_books_outlined),
-            tooltip: '书源管理',
-            onPressed: () => goInstant(() => const BookSourceManagePage()),
-          ),
-        ],
+        title: Text(
+          '${widget.source.name} · ${widget.item.title}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
       body: Obx(() {
-        final loaded = LegadoSourceService.to.loaded.value;
-        final source = _source.value;
-        final items = List.of(_items);
-        final selected = _selected.value;
         final books = List.of(_books);
         final loading = _loading.value;
         final error = _error.value;
-        if (loaded && _explorable.isEmpty) {
-          return NoBookSourceHint(
-            onManage: () => goInstant(() => const BookSourceManagePage()),
-          );
-        }
         return Column(
           children: [
-            ListTile(
-              leading: const Icon(Icons.source_outlined),
-              title: Text(source?.name ?? '选择书源',
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: source == null || source.group.isEmpty
-                  ? null
-                  : Text(source.group,
-                      maxLines: 1, overflow: TextOverflow.ellipsis),
-              trailing: const Icon(Icons.expand_more),
-              onTap: _showSourcePicker,
-            ),
-            if (items.isNotEmpty)
-              SizedBox(
-                height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: items.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (_, i) {
-                    final item = items[i];
-                    return ChoiceChip(
-                      label: Text(item.title),
-                      selected: item == selected,
-                      onSelected: item.url.isEmpty
-                          ? null
-                          : (_) => _pickItem(item),
-                    );
-                  },
-                ),
-              ),
             if (loading) const LinearProgressIndicator(),
             Expanded(
               child: books.isEmpty
@@ -203,7 +368,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                             child: OutlinedButton(
                               onPressed: loading
                                   ? null
-                                  : () => _loadPage(more: true),
+                                  : () => unawaited(_loadPage(more: true)),
                               child: const Text('加载更多'),
                             ),
                           );
