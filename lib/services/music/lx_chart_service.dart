@@ -3,6 +3,7 @@ import 'dart:convert' show base64, utf8;
 import 'package:ds_player/http/app_http_client.dart';
 import 'package:ds_player/services/music/lx_host.dart' show LxException;
 import 'package:ds_player/services/music/lx_models.dart';
+import 'package:ds_player/services/music/lx_search_service.dart';
 import 'package:ds_player/utils/json_utils.dart';
 
 /// 平台榜单/歌单引用（推荐页与歌单页共用）：点开后按
@@ -306,6 +307,62 @@ abstract final class LxChartService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 按歌名+歌手搜平台拿歌词兜底（xu 2026-12-15「怎么都
+  /// 没有歌词，要默认加载」）：音源 lyric 与本平台 id 歌词都
+  /// 拿不到时（酷狗轨/本地轨/历史轨无平台 id），依次搜
+  /// 酷我/QQ/网易云，歌名歌手最像的一首取其歌词。
+  static Future<LxLyric?> fetchLyricByTitleArtist(
+      String title, String artist) async {
+    final t = title.trim();
+    if (t.isEmpty) return null;
+    final kw = artist.trim().isEmpty ? t : '$t ${artist.trim()}';
+    for (final platform in [LxPlatform.kw, LxPlatform.tx, LxPlatform.wy]) {
+      try {
+        final hits = await LxSearchService.search(platform, kw);
+        final best = _bestLyricHit(hits, t, artist.trim());
+        if (best == null) continue;
+        final lyric = await fetchPlatformLyric(best);
+        if (lyric != null && !lyric.isEmpty) return lyric;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static String _normName(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s\-_/·・.,，。:：;；()（）\[\]【】]'), '');
+
+  static LxMusicInfo? _bestLyricHit(
+      List<LxMusicInfo> hits, String title, String artist) {
+    final nt = _normName(title);
+    final na = _normName(artist);
+    LxMusicInfo? best;
+    var bestScore = 0;
+    for (final h in hits) {
+      var score = 0;
+      final hn = _normName(h.name);
+      if (hn == nt) {
+        score += 4;
+      } else if (hn.contains(nt) || nt.contains(hn)) {
+        score += 2;
+      }
+      if (na.isNotEmpty) {
+        final hs = _normName(h.singer);
+        if (hs == na) {
+          score += 3;
+        } else if (hs.contains(na) || na.contains(hs)) {
+          score += 1;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = h;
+      }
+    }
+    // 歌名对不上宁可没有，不拿错歌词糊弄
+    return bestScore >= 4 ? best : null;
   }
 
   // ===== 酷我 kw =====

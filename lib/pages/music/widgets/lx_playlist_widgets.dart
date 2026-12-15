@@ -151,13 +151,21 @@ class LxPlatformSwitcher extends StatelessWidget {
             color: _dotColors[current] ?? AppColors.primary,
             borderRadius: BorderRadius.circular(999),
           ),
-          child: Text(
-            LxPlatform.shortNameOf(current),
-            style: const TextStyle(
-              fontSize: 13.5,
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                LxPlatform.shortNameOf(current),
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              // 下拉箭头：一看就知道能选（xu 2026-12-15）
+              const Icon(Icons.arrow_drop_down_rounded,
+                  size: 18, color: Colors.white),
+            ],
           ),
         ),
       );

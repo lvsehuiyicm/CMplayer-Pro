@@ -81,6 +81,8 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
                 const Expanded(child: LxPlatformSwitcher()),
                 const SizedBox(width: 8),
                 Expanded(
+                  // 设置钮显眼色（xu 2026-12-15：白色不显眼）：
+                  // 橙色实心+白字加粗，与其他三钮等宽一排
                   child: _tabChip(
                     '设置',
                     false,
@@ -88,6 +90,7 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
                       context,
                       const MusicSettingsPage(embedded: false),
                     )),
+                    filled: const Color(0xFFE8590C),
                   ),
                 ),
               ],
@@ -158,7 +161,8 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
     );
   }
 
-  Widget _tabChip(String label, bool on, VoidCallback onTap) {
+  Widget _tabChip(String label, bool on, VoidCallback onTap,
+      {Color? filled}) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -166,16 +170,17 @@ class _MusicRecommendPageState extends State<MusicRecommendPage> {
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(vertical: 7),
         decoration: BoxDecoration(
-          color: on ? AppColors.primary : AppColors.bgSurface,
+          color: filled ?? (on ? AppColors.primary : AppColors.bgSurface),
           borderRadius: BorderRadius.circular(999),
-          border: on ? null : AppColors.cardBorder,
+          border: on || filled != null ? null : AppColors.cardBorder,
         ),
         child: Text(
           label,
           style: TextStyle(
             fontSize: 13.5,
-            fontWeight: on ? FontWeight.w600 : FontWeight.w400,
-            color: on ? Colors.white : AppColors.text2,
+            fontWeight:
+                on || filled != null ? FontWeight.w700 : FontWeight.w400,
+            color: on || filled != null ? Colors.white : AppColors.text2,
           ),
         ),
       ),

@@ -1,7 +1,9 @@
 import 'package:ds_player/pages/common/focus/ds_focus_box.dart';
 import 'package:ds_player/common/widgets/states.dart';
 import 'package:ds_player/common/t4_image.dart';
+import 'package:ds_player/services/infra/path_picker.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
+import 'package:ds_player/services/music/local_music_service.dart';
 import 'package:ds_player/services/media/txt_export.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -11,8 +13,113 @@ import 'package:material_ui/material_ui.dart';
 /// 下载管理页（docs/reader/READER-DESIGN.md §八 P2）：任务进度/暂停/继续/删除 +
 /// 逐章状态展开（成功/失败/待下三态）+ 失败章一键重试 + 速度/剩余估算。
 /// 队列逻辑在 NovelDownloadService（页面纯渲染 Rx 状态）。
-class DownloadsPage extends StatelessWidget {
+class DownloadsPage extends StatefulWidget {
   const DownloadsPage({super.key});
+
+  @override
+  State<DownloadsPage> createState() => _DownloadsPageState();
+}
+
+class _DownloadsPageState extends State<DownloadsPage> {
+  bool _moving = false;
+
+  Future<void> _changeBookDir() async {
+    final dir = await PathPicker.pickDirectory();
+    if (dir == null) return;
+    await _moveBookDir(dir);
+  }
+
+  Future<void> _moveBookDir(String dir) async {
+    if (_moving) return;
+    setState(() => _moving = true);
+    try {
+      await NovelDownloadService.to.changeDownloadRoot(dir);
+      SmartDialog.showToast(
+        dir.isEmpty ? '已恢复默认下载目录' : '下载目录已改，已有书籍一并搬过去',
+      );
+    } catch (e) {
+      SmartDialog.showToast('改目录失败：$e');
+    } finally {
+      if (mounted) setState(() => _moving = false);
+    }
+  }
+
+  Future<void> _changeMusicDir() async {
+    final dir = await PathPicker.pickDirectory();
+    if (dir == null) return;
+    await LocalMusicService.to.setMainDir(dir);
+    SmartDialog.showToast('音乐下载目录已改，新下载落新目录');
+  }
+
+  /// 下载地址管理卡：书籍/音乐下载目录在哪、改到哪，一处管清
+  Widget _dirCard() {
+    final bookDir = NovelDownloadService.downloadRootPath;
+    final custom = NovelDownloadService.hasCustomDownloadDir;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.bgSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '下载地址管理',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '书籍下载目录${custom ? '' : '（默认）'}',
+            style: TextStyle(fontSize: 12, color: AppColors.text2),
+          ),
+          SelectableText(bookDir, style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              TextButton.icon(
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: Text(_moving ? '搬移中…' : '更改目录'),
+                onPressed: _moving ? null : _changeBookDir,
+              ),
+              if (custom)
+                TextButton(
+                  onPressed: _moving ? null : () => _moveBookDir(''),
+                  child: const Text('恢复默认'),
+                ),
+            ],
+          ),
+          Text(
+            '改目录会把已下载的书一并搬过去；每本书一个文件夹，'
+            '正文、书签、划线都在里面。',
+            style: TextStyle(fontSize: 11, color: AppColors.text3),
+          ),
+          const Divider(height: 20),
+          Text(
+            '音乐下载目录',
+            style: TextStyle(fontSize: 12, color: AppColors.text2),
+          ),
+          Obx(() {
+            final musicDir = LocalMusicService.to.dir.value;
+            return SelectableText(
+              musicDir.isEmpty ? '（未就绪）' : musicDir,
+              style: const TextStyle(fontSize: 12),
+            );
+          }),
+          TextButton.icon(
+            icon: const Icon(Icons.folder_open_outlined, size: 18),
+            label: const Text('更改目录'),
+            onPressed: _changeMusicDir,
+          ),
+          Text(
+            '音乐改目录只影响新下载，已下载的歌登记保留、照样能播。',
+            style: TextStyle(fontSize: 11, color: AppColors.text3),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -24,15 +131,25 @@ class DownloadsPage extends StatelessWidget {
       body: Obx(() {
         final tasks = service.items.values.toList()
           ..sort((a, b) => b.shelfTime.compareTo(a.shelfTime));
-        if (tasks.isEmpty) {
-          return const EmptyState('暂无下载任务');
-        }
         return ListView.separated(
           padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + safeBottom),
-          itemCount: tasks.length,
+          itemCount: tasks.length + 1,
           separatorBuilder: (_, _) => const SizedBox(height: 8),
-          itemBuilder: (context, i) =>
-              _TaskCard(item: tasks[i], service: service),
+          itemBuilder: (context, i) {
+            if (i == 0) {
+              return Column(
+                children: [
+                  _dirCard(),
+                  if (tasks.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 24),
+                      child: EmptyState('暂无下载任务'),
+                    ),
+                ],
+              );
+            }
+            return _TaskCard(item: tasks[i - 1], service: service);
+          },
         );
       }),
     );
@@ -96,6 +213,19 @@ class _TaskCard extends StatelessWidget {
                       '${item.doneCount} / $total 章 · ${_statusLabel()}'
                       '${item.failedCount > 0 ? '（失败 ${item.failedCount}）' : ''}',
                       style: TextStyle(fontSize: 12, color: AppColors.text2),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '来源：${NovelDownloadService.sourceAddressOf(item)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: AppColors.text3),
+                    ),
+                    Text(
+                      '保存：${NovelDownloadService.bookDir(item.key).path}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: AppColors.text3),
                     ),
                     const SizedBox(height: 8),
                     ClipRRect(

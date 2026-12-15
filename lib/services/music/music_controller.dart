@@ -95,6 +95,12 @@ class MusicController extends GetxService {
   /// 歌词后台补齐在途轨 id（防同轨重复请求）
   final _lyricFetching = <String>{};
 
+  /// 歌词加载中（播放页显示「正在加载歌词…」，全失败才「暂无歌词」）
+  final lyricLoading = false.obs;
+
+  /// 歌词缓存（歌名|歌手 → lrc），同曲重播直接用不再请求
+  final _lyricCache = <String, String>{};
+
   MusicQueue _q = MusicQueue();
   MusicCore? _core;
   int _resolveSeq = 0;
@@ -429,11 +435,11 @@ class MusicController extends GetxService {
       try {
         MusicUserLibraryService.to.recordPlayed(track);
       } catch (_) {}
-      // 洛雪轨歌词缺失后台补：音源 lyric 优先，平台歌词兜底
-      // （搜索点播首曲/榜单歌单首曲/历史重播都在此覆盖）
-      final lxInfo = track.lxInfo;
-      if (lxInfo != null && track.lrc.isEmpty) {
-        unawaited(_backfillLxLyric(lxInfo, track));
+      // 歌词默认加载（xu 2026-12-15）：不管洛雪轨/本地轨/历史轨，
+      // 起播即后台补词——音源 lyric → 平台 id 歌词 → 歌名歌手
+      // 搜平台兜底；缓存命中直接回填
+      if (track.lrc.isEmpty) {
+        unawaited(_backfillLyric(track));
       }
     } on TimeoutException {
       unawaited(_ensureCore.stop()); // 超时轮的装载可能仍挂在后台，掐掉防串音
@@ -539,7 +545,7 @@ class MusicController extends GetxService {
         pic: resolved.pic ?? '',
       );
       if (out.lrc.isEmpty) {
-        unawaited(_backfillLxLyric(info, out));
+        unawaited(_backfillLyric(out));
       }
       return out;
     } catch (e) {
@@ -551,20 +557,45 @@ class MusicController extends GetxService {
     }
   }
 
-  /// 洛雪歌词后台补齐：音源 lyric action 优先，拿不到走平台歌词
-  /// 接口兜底（酷我/QQ/网易云直连）；拿到后若该轨仍在队列则回填
-  /// （播放页读 current.lrc）
-  Future<void> _backfillLxLyric(LxMusicInfo info, MusicTrack track) async {
-    if (!_lyricFetching.add(track.id)) return;
-    final LxLyric? lyric;
-    try {
-      lyric = await LxSourceService.to.fetchLyric(info) ??
-          await LxChartService.fetchPlatformLyric(info);
-    } finally {
-      _lyricFetching.remove(track.id);
+  /// 歌词后台补齐（默认加载）：缓存 → 音源 lyric → 平台 id
+  /// 歌词 → 歌名+歌手搜酷我/QQ/网易云兜底。拿到后回填队列
+  /// 同曲（按 id 或歌名歌手匹配，解析后 id 会变）。
+  Future<void> _backfillLyric(MusicTrack track) async {
+    final cacheKey = '${track.title}|${track.artist}';
+    final cached = _lyricCache[cacheKey];
+    if (cached != null && cached.isNotEmpty) {
+      _applyLyric(track, cached);
+      return;
     }
-    if (lyric == null || lyric.isEmpty) return;
-    final i = _q.indexOfTrack(track);
+    if (!_lyricFetching.add(cacheKey)) return;
+    lyricLoading.value = true;
+    String lyricText = '';
+    try {
+      final info = track.lxInfo;
+      LxLyric? lyric;
+      if (info != null) {
+        lyric = await LxSourceService.to.fetchLyric(info) ??
+            await LxChartService.fetchPlatformLyric(info);
+      }
+      lyric ??= await LxChartService.fetchLyricByTitleArtist(
+          track.title, track.artist);
+      lyricText = lyric?.lyric ?? '';
+    } catch (_) {
+    } finally {
+      _lyricFetching.remove(cacheKey);
+      if (_lyricFetching.isEmpty) lyricLoading.value = false;
+    }
+    if (lyricText.trim().isEmpty) return;
+    _lyricCache[cacheKey] = lyricText;
+    _applyLyric(track, lyricText);
+  }
+
+  void _applyLyric(MusicTrack track, String lyricText) {
+    var i = _q.indexOfTrack(track);
+    if (i < 0) {
+      i = _q.tracks.indexWhere(
+          (t) => t.title == track.title && t.artist == track.artist);
+    }
     if (i < 0) return;
     final cur = _q.tracks[i];
     if (cur.lrc.isNotEmpty) return;
@@ -573,7 +604,7 @@ class MusicController extends GetxService {
       headers: cur.headers,
       audioExt: cur.audioExt,
       durationMs: cur.durationMs,
-      lrc: lyric.lyric,
+      lrc: lyricText,
     );
     _q.tracks[i] = filled;
     queue[i] = filled;

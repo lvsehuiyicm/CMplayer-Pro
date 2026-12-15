@@ -257,6 +257,13 @@ abstract final class Pref {
   static void setBookTheme(String v) =>
       _setting.put(SettingBoxKey.bookTheme, v);
 
+  /// 书籍下载目录（'' = 默认应用目录，下载管理页改）
+  static String get bookDownloadDir =>
+      _setting.get(SettingBoxKey.bookDownloadDir, defaultValue: '');
+
+  static void setBookDownloadDir(String v) =>
+      _setting.put(SettingBoxKey.bookDownloadDir, v);
+
   static String get readerFontFolder =>
       _setting.get(SettingBoxKey.readerFontFolder, defaultValue: '');
 
@@ -1141,6 +1148,13 @@ abstract final class Pref {
 
   static set lxMusicSources(String v) =>
       _setting.put(SettingBoxKey.lxMusicSources, v);
+
+  /// 当前使用音源 id（'' = 未选，解析取首个启用源优先）
+  static String get lxCurrentSourceId =>
+      _setting.get(SettingBoxKey.lxCurrentSourceId, defaultValue: '');
+
+  static set lxCurrentSourceId(String v) =>
+      _setting.put(SettingBoxKey.lxCurrentSourceId, v);
 
   /// 洛雪点播默认音质（128k/320k/flac，默认 320k）
   static String get lxMusicQuality =>

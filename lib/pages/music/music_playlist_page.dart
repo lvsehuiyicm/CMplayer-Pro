@@ -2,7 +2,6 @@ import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'dart:math' show Random;
 
-import 'package:ds_player/models/common/play_repeat_mode.dart';
 import 'package:ds_player/pages/common/focus/ds_focusable.dart';
 import 'package:ds_player/pages/music/music_library_page.dart';
 import 'package:ds_player/pages/music/user_playlist_detail_page.dart';
@@ -152,33 +151,23 @@ class MusicPlaylistPage extends StatelessWidget {
           label: '播放',
           onTap: () => unawaited(_playFavorites(favorites)),
         ),
-        _cardAction(
-          icon: Icons.shuffle_rounded,
-          label: '随机',
-          onTap: () => unawaited(_playFavorites(favorites, shuffle: true)),
-        ),
+        _modeAction(),
       ],
     );
   }
 
-  Future<void> _playFavorites(
-    List<MusicTrack> favorites, {
-    bool shuffle = false,
-  }) async {
+  /// 按当前四种播放方式整列播（方式钮轮换顺序/列表循环/
+  /// 单曲循环/随机，播放不重置方式；随机时随机起播）
+  Future<void> _playFavorites(List<MusicTrack> favorites) async {
     if (favorites.isEmpty) {
       SmartDialog.showToast('还没有收藏歌曲');
       return;
     }
     final c = MusicController.to;
-    if (shuffle) {
-      c.setShuffle(true, remind: false);
-      await c.openFromFavorites(
-        startIndex: Random().nextInt(favorites.length),
-      );
-    } else {
-      c.selectMode(PlayRepeatMode.sequence, remind: false);
-      await c.openFromFavorites();
-    }
+    await c.openFromFavorites(
+      startIndex:
+          c.shuffle.value ? Random().nextInt(favorites.length) : 0,
+    );
   }
 
   /// 播放历史卡（xu 2026-12-15：从「我的」挪到歌单页，
@@ -204,26 +193,21 @@ class MusicPlaylistPage extends StatelessWidget {
           label: '播放',
           onTap: () => unawaited(_playHistory(history)),
         ),
-        _cardAction(
-          icon: Icons.shuffle_rounded,
-          label: '随机',
-          onTap: () => unawaited(_playHistory(history, shuffle: true)),
-        ),
+        _modeAction(),
       ],
     );
   }
 
   /// 历史整列入队（同音乐库历史分区口径）：洛雪轨占位懒解析、
   /// 点中曲先实解析，本地/收藏轨原样入队
-  Future<void> _playHistory(
-    List<MusicHistoryEntry> history, {
-    bool shuffle = false,
-  }) async {
+  Future<void> _playHistory(List<MusicHistoryEntry> history) async {
     if (history.isEmpty) {
       SmartDialog.showToast('还没有播放历史');
       return;
     }
-    final index = shuffle ? Random().nextInt(history.length) : 0;
+    final c0 = MusicController.to;
+    final index =
+        c0.shuffle.value ? Random().nextInt(history.length) : 0;
     try {
       final tapped = history[index];
       MusicTrack? resolvedTrack;
@@ -242,13 +226,7 @@ class MusicPlaylistPage extends StatelessWidget {
           else
             history[i].track!,
       ];
-      final c = MusicController.to;
-      if (shuffle) {
-        c.setShuffle(true, remind: false);
-      } else {
-        c.selectMode(PlayRepeatMode.sequence, remind: false);
-      }
-      await c.openFromTracks(tracks, startIndex: index);
+      await c0.openFromTracks(tracks, startIndex: index);
       SmartDialog.showToast('正在播放：${tapped.title}');
     } catch (e) {
       SmartDialog.showToast('$e');
@@ -371,6 +349,23 @@ class MusicPlaylistPage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// 播放方式钮（收藏/历史卡，xu 2026-12-15）：图标在上、
+  /// 汉字在下同卡片按钮样式，点按四档轮换（顺序/列表循环/
+  /// 单曲循环/随机），与播放页同一真源，按钮写着方式不弹提醒
+  Widget _modeAction() {
+    final c = MusicController.to;
+    return Obx(() {
+      // 同步段读 Rx 注册依赖
+      final icon = c.modeIcon;
+      final label = c.modeTitle.replaceAll('播放', '');
+      return _cardAction(
+        icon: icon,
+        label: label,
+        onTap: () => c.cycleMode(remind: false),
+      );
+    });
   }
 
   Widget _cardAction({

@@ -2,6 +2,7 @@ import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/router/app_pages.dart' show Routes;
 
+import 'package:ds_player/pages/book/book_backup_page.dart';
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/pages/book/book_theme_page.dart';
@@ -136,6 +137,14 @@ class _BookMinePageState extends State<BookMinePage> {
               subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => goInstant(() => const BookThemePage()),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.backup_outlined),
+              title: const Text('备份与恢复'),
+              subtitle: const Text('书架/进度/书签/书源/设置导出与恢复'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => goInstant(() => const BookBackupPage()),
             ),
             const Divider(height: 1),
             ListTile(

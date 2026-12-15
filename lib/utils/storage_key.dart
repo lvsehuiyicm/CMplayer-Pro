@@ -85,6 +85,9 @@ abstract final class SettingBoxKey {
   static const String bookSearchHistory = 'bookSearchHistory';
   /// 音乐搜索记录（同上）
   static const String musicSearchHistory = 'musicSearchHistory';
+  /// 书籍下载目录（Pro 0.0.31 下载地址管理）：'' = 默认应用目录 novels，
+  /// 自选后正文/书签/划线都落自选目录下每书一文件夹
+  static const String bookDownloadDir = 'bookDownloadDir';
   /// 选集面板每行列数（1=单列列表形态，默认 4）
   static const String episodeColumns = 'episodeColumns';
   /// 选集按钮高度（逻辑像素 28-72，默认 32；详情面板与播放器弹层共用）
@@ -477,6 +480,8 @@ abstract final class SettingBoxKey {
   static const String musicPickedFolder = 'musicPickedFolder';
   /// 洛雪音源元数据列表 JSON 串（js 原文在 appSupport/lx_sources/）
   static const String lxMusicSources = 'lxMusicSources';
+  /// 当前使用音源 id（LxSourceEntry.id，'' = 未选，取首个启用）
+  static const String lxCurrentSourceId = 'lxCurrentSourceId';
   /// 洛雪点播默认音质（128k/320k/flac）
   static const String lxMusicQuality = 'lxMusicQuality';
   /// 自建歌单 JSON 串（歌单列表，歌曲存 LxMusicInfo 形态可再解析重播）

@@ -134,6 +134,31 @@ class LxSourceService extends GetxService {
   final sources = RxList<LxSourceEntry>();
   final importing = false.obs;
 
+  /// 当前使用音源 id（单选；解析/歌词先用它，失败自动试其他
+  /// 已启用音源兜底）。'' = 未选，取首个启用源。
+  final currentId = ''.obs;
+
+  /// 当前使用音源（未选/已删/已停用时回落首个启用源；无则 null）
+  LxSourceEntry? get current {
+    for (final e in sources) {
+      if (e.id == currentId.value && e.enabled) return e;
+    }
+    for (final e in sources) {
+      if (e.enabled) return e;
+    }
+    return null;
+  }
+
+  bool isCurrent(LxSourceEntry entry) => current?.id == entry.id;
+
+  /// 切换当前音源：选中即启用并落盘，下一次解析起先用它。
+  void setCurrent(LxSourceEntry entry) {
+    if (!entry.enabled) _replace(entry.copyWith(enabled: true));
+    currentId.value = entry.id;
+    Pref.lxCurrentSourceId = entry.id;
+    sources.refresh();
+  }
+
   @override
   void onInit() {
     super.onInit();
@@ -154,6 +179,7 @@ class LxSourceService extends GetxService {
       ..clear()
       ..addAll(list)
       ..refresh();
+    currentId.value = Pref.lxCurrentSourceId;
   }
 
   void _persist() {
@@ -277,6 +303,7 @@ class LxSourceService extends GetxService {
     }
     sources.refresh();
     _persist();
+    if (currentId.value.isEmpty) setCurrent(entry);
     return entry;
   }
 
@@ -326,10 +353,22 @@ class LxSourceService extends GetxService {
 
   Future<void> setEnabled(LxSourceEntry entry, bool enabled) async {
     _replace(entry.copyWith(enabled: enabled));
+    // 当前源被停用：当前使用顺延到下一个启用源，不留假当前
+    if (!enabled && currentId.value == entry.id) {
+      final next = current;
+      currentId.value = next?.id ?? '';
+      Pref.lxCurrentSourceId = currentId.value;
+      sources.refresh();
+    }
   }
 
   Future<void> remove(LxSourceEntry entry) async {
     sources.removeWhere((e) => e.id == entry.id);
+    if (currentId.value == entry.id) {
+      final next = current;
+      currentId.value = next?.id ?? '';
+      Pref.lxCurrentSourceId = currentId.value;
+    }
     sources.refresh();
     _persist();
     try {
@@ -351,12 +390,20 @@ class LxSourceService extends GetxService {
 
   /// 候选源：启用且（声明支持该平台+动作，或声明为空待试）。
   /// 声明明确不支持的跳过，避免无谓 eval。
-  List<LxSourceEntry> _candidates(String platform, String action) =>
-      sources.where((e) {
-        if (!e.enabled) return false;
-        if (e.declared.isEmpty) return true;
-        return e.declares(platform, action);
-      }).toList();
+  List<LxSourceEntry> _candidates(String platform, String action) {
+    final list = sources.where((e) {
+      if (!e.enabled) return false;
+      if (e.declared.isEmpty) return true;
+      return e.declares(platform, action);
+    }).toList();
+    // 当前使用音源排最前先解析；失败再逐个试其他已启用源兜底
+    final cur = current;
+    if (cur != null) {
+      list.sort((a, b) =>
+          (a.id == cur.id ? 0 : 1).compareTo(b.id == cur.id ? 0 : 1));
+    }
+    return list;
+  }
 
   bool get hasEnabled => sources.any((e) => e.enabled);
 

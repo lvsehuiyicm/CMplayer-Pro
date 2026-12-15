@@ -58,12 +58,17 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
             Obx(() {
               final all = LxSourceService.to.sources;
               final on = all.where((e) => e.enabled).length;
+              final cur = LxSourceService.to.current;
+              // 同步段读 currentId，切换当前源后副标题跟随
+              final curId = LxSourceService.to.currentId.value;
               return _tile(
                 icon: Icons.library_music_outlined,
                 title: '音源管理',
                 subtitle: all.isEmpty
                     ? '还没导入音源，导入后可播放在线音乐'
-                    : '已导入 ${all.length} 个，启用 $on 个',
+                    : '当前使用：${cur?.name ?? '无'}'
+                        '${curId.isEmpty && cur != null ? '（自动首选）' : ''}'
+                        ' · 共 ${all.length} 个，启用 $on 个，点进切换',
                 onTap: () =>
                     goInstant<void>(() => const LxSourceManagePage()),
               );

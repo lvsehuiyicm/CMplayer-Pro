@@ -375,7 +375,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
     if (lines == null || lines.isEmpty) {
       return Center(
         child: Text(
-          '暂无歌词',
+          // 默认加载中先报加载，全渠道失败才说暂无（xu 2026-12-15）
+          c.lyricLoading.value ? '正在加载歌词…' : '暂无歌词',
           style: TextStyle(
             fontSize: 14,
             color: Colors.white.withValues(alpha: 0.6),

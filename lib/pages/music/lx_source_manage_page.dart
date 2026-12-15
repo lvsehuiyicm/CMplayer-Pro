@@ -131,11 +131,80 @@ class _LxSourceManagePageState extends State<LxSourceManagePage> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                '导入你自己的洛雪（LX）音源 js，启用后搜索点播时按顺序解析。',
+                '点音源左边圆圈选「当前使用」，播放先用它解析，'
+                '失败自动换其他已启用音源；右边开关是启用/停用。',
                 style: TextStyle(fontSize: 12, color: AppColors.text3),
               ),
             ),
           ),
+          Obx(() {
+            final cur = LxSourceService.to.current;
+            // 同步段读 currentId 注册依赖（current 内部读 sources）
+            final curId = LxSourceService.to.currentId.value;
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: PopupMenuButton<String>(
+                tooltip: '切换当前音源',
+                enabled: LxSourceService.to.sources.isNotEmpty,
+                onSelected: (id) {
+                  for (final e in LxSourceService.to.sources) {
+                    if (e.id == id) {
+                      LxSourceService.to.setCurrent(e);
+                      SmartDialog.showToast('已切换当前音源：${e.name}');
+                    }
+                  }
+                },
+                itemBuilder: (_) => [
+                  for (final e in LxSourceService.to.sources)
+                    PopupMenuItem<String>(
+                      value: e.id,
+                      child: Row(
+                        children: [
+                          Icon(
+                            LxSourceService.to.isCurrent(e)
+                                ? Icons.radio_button_checked_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            size: 18,
+                            color: LxSourceService.to.isCurrent(e)
+                                ? AppColors.primary
+                                : AppColors.text3,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(e.name),
+                        ],
+                      ),
+                    ),
+                ],
+                child: Row(
+                children: [
+                  Icon(Icons.radio_button_checked_rounded,
+                      size: 17, color: AppColors.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      cur == null
+                          ? '当前使用：无（导入并启用音源后可切换）'
+                          : '当前使用：${cur.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.text1),
+                    ),
+                  ),
+                  if (curId.isEmpty && cur != null)
+                    Text('自动首选',
+                        style:
+                            TextStyle(fontSize: 11, color: AppColors.text3)),
+                  // 下拉箭头：一看就知道能切换当前音源
+                  Icon(Icons.arrow_drop_down_rounded,
+                      size: 20, color: AppColors.text2),
+                ],
+                ),
+              ),
+            );
+          }),
           Expanded(child: _list()),
         ],
       ),
@@ -187,21 +256,61 @@ class _LxSourceManagePageState extends State<LxSourceManagePage> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // 单选当前使用：点圆圈切换（选中即启用）
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                LxSourceService.to.setCurrent(entry);
+                SmartDialog.showToast('已切换当前音源：${entry.name}');
+              },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(0, 2, 10, 8),
+                child: Icon(
+                  LxSourceService.to.isCurrent(entry)
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  size: 22,
+                  color: LxSourceService.to.isCurrent(entry)
+                      ? AppColors.primary
+                      : AppColors.text3,
+                ),
+              ),
+            ),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    entry.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                      color: entry.enabled
-                          ? AppColors.text1
-                          : AppColors.text3,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          entry.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            color: entry.enabled
+                                ? AppColors.text1
+                                : AppColors.text3,
+                          ),
+                        ),
+                      ),
+                      if (LxSourceService.to.isCurrent(entry)) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text('当前使用',
+                              style: TextStyle(
+                                  fontSize: 10.5, color: Colors.white)),
+                        ),
+                      ],
+                    ],
                   ),
                   const SizedBox(height: 3),
                   Text(meta,

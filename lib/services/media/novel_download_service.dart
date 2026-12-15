@@ -15,6 +15,7 @@ import 'package:ds_player/services/t4/t4_client.dart';
 import 'package:ds_player/services/site/site_service.dart';
 import 'package:ds_player/utils/path_utils.dart' show appSupportDirPath;
 import 'package:ds_player/utils/storage.dart';
+import 'package:ds_player/utils/storage_pref.dart' show Pref;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:get/get.dart';
 import 'package:path/path.dart' as path;
@@ -210,11 +211,102 @@ class NovelDownloadService extends GetxService {
   static String shelfKey(String siteKey, String vodId) =>
       sha1.convert(utf8.encode('$siteKey:$vodId')).toString();
 
-  /// 正文目录：`<appSupport>/novels/<key>`
+  /// 书籍下载根目录（Pro 0.0.31 下载地址管理）：自选目录优先，
+  /// 未选 = 应用目录 novels（旧行为不变）
+  static String get downloadRootPath {
+    final custom = Pref.bookDownloadDir.trim();
+    return custom.isEmpty
+        ? path.join(appSupportDirPath, 'novels')
+        : custom;
+  }
+
+  static bool get hasCustomDownloadDir =>
+      Pref.bookDownloadDir.trim().isNotEmpty;
+
+  /// 正文目录：`<下载根目录>/<key>`（每书一文件夹）
   static Directory bookDir(String key) {
-    final dir = Directory(path.join(appSupportDirPath, 'novels', key));
+    final dir = Directory(path.join(downloadRootPath, key));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     return dir;
+  }
+
+  /// 每本书的来源地址（下载管理页展示）：本地书显源文件路径，
+  /// 书源书显源名+源址，站源书显源 key/api，拿不到显「—」
+  static String sourceAddressOf(NovelShelfItem item) {
+    if (item.localPath.isNotEmpty) return item.localPath;
+    final name = item.site['sourceName']?.toString() ?? '';
+    final api = item.site['api']?.toString() ?? '';
+    final key = item.site['key']?.toString() ?? '';
+    final addr = api.isNotEmpty ? api : key;
+    if (name.isNotEmpty && addr.isNotEmpty) return '$name · $addr';
+    if (name.isNotEmpty) return name;
+    return addr.isEmpty ? '—' : addr;
+  }
+
+  /// 改下载目录：把旧根目录下每本书的文件夹整体搬到新根目录
+  /// （正文/书签/划线/原版资源都在书文件夹里，一起搬），
+  /// 搬完才落 Pref；任一本搬失败回滚已搬的并抛错，旧目录继续用。
+  /// [newRoot] 空串 = 恢复默认应用目录。
+  Future<void> changeDownloadRoot(String newRoot) async {
+    final oldRoot = downloadRootPath;
+    final target = newRoot.trim().isEmpty
+        ? path.join(appSupportDirPath, 'novels')
+        : newRoot.trim();
+    if (path.equals(oldRoot, target)) return;
+    for (final key in items.keys) {
+      pause(key);
+    }
+    final moved = <(Directory, Directory)>[];
+    try {
+      Directory(target).createSync(recursive: true);
+      // 写探针：选的目录不可写当场报，不等下载时才炸
+      File(path.join(target, '.cm_write_test'))
+        ..writeAsStringSync('1')
+        ..deleteSync();
+      final oldDir = Directory(oldRoot);
+      if (oldDir.existsSync()) {
+        for (final e in oldDir.listSync()) {
+          if (e is! Directory) continue;
+          final dest = Directory(path.join(target, path.basename(e.path)));
+          if (dest.existsSync()) {
+            throw '新目录里已有同名文件夹 ${path.basename(e.path)}，未搬动';
+          }
+          try {
+            e.renameSync(dest.path);
+          } catch (_) {
+            // 跨存储 rename 不行就复制后删
+            await _copyTree(e, dest);
+            await e.delete(recursive: true);
+          }
+          moved.add((dest, e));
+        }
+      }
+    } catch (err) {
+      for (final (dest, back) in moved.reversed) {
+        try {
+          if (dest.existsSync() && !back.existsSync()) {
+            dest.renameSync(back.path);
+          }
+        } catch (_) {}
+      }
+      rethrow;
+    }
+    Pref.setBookDownloadDir(newRoot.trim());
+    items.refresh();
+  }
+
+  static Future<void> _copyTree(Directory src, Directory dest) async {
+    dest.createSync(recursive: true);
+    await for (final e in src.list(recursive: true, followLinks: false)) {
+      final rel = path.relative(e.path, from: src.path);
+      if (e is Directory) {
+        Directory(path.join(dest.path, rel)).createSync(recursive: true);
+      } else if (e is File) {
+        final out = File(path.join(dest.path, rel));
+        out.parent.createSync(recursive: true);
+        await e.copy(out.path);
+      }
+    }
   }
 
   static File chapterFile(String key, int index) =>
@@ -473,7 +565,7 @@ class NovelDownloadService extends GetxService {
     BoxBackups.novelShelf.discard();
     _speedStamps.clear();
     try {
-      final root = Directory(path.join(appSupportDirPath, 'novels'));
+      final root = Directory(downloadRootPath);
       if (root.existsSync()) await root.delete(recursive: true);
     } catch (_) {}
   }
@@ -484,7 +576,7 @@ class NovelDownloadService extends GetxService {
     items.remove(key);
     await GStorage.novelShelf.delete(key);
     try {
-      final dir = Directory(path.join(appSupportDirPath, 'novels', key));
+      final dir = Directory(path.join(downloadRootPath, key));
       if (dir.existsSync()) await dir.delete(recursive: true);
     } catch (_) {}
   }
@@ -931,7 +1023,7 @@ class NovelDownloadService extends GetxService {
   /// 正文目录磁盘占用（字节；存储统计弹层用）
   static Future<int> shelfDiskUsage() async {
     var total = 0;
-    final root = Directory(path.join(appSupportDirPath, 'novels'));
+    final root = Directory(downloadRootPath);
     if (!root.existsSync()) return 0;
     try {
       await for (final entity in root.list(recursive: true, followLinks: false)) {

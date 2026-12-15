@@ -1711,6 +1711,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                 ),
               ),
             ),
+            ),
           ),
           if (_selection.trim().isNotEmpty)
             Positioned(
