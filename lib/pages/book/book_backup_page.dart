@@ -61,8 +61,7 @@ class _BookBackupPageState extends State<BookBackupPage> {
           type: FileType.custom,
           allowedExtensions: ['zip', 'json'],
         );
-        final picked =
-            (res == null || res.files.isEmpty) ? null : res.files.first.path;
+        final picked = res.singleOrNull?.path;
         if (picked == null) return;
         final data = await BookBackupService.readBackupFile(File(picked));
         final sum = BookBackupService.summarize(data);
@@ -81,7 +80,7 @@ class _BookBackupPageState extends State<BookBackupPage> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Get.back(),
+                onPressed: Get.back,
                 child: const Text('取消'),
               ),
               TextButton(

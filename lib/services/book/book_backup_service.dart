@@ -1,8 +1,8 @@
 import 'dart:convert' show utf8;
 import 'dart:io' show Directory, File;
 
-import 'package:archive/archive.dart'
-    show ArchiveFile, ZipDecoder, ZipFileEncoder;
+import 'package:archive/archive.dart' show ArchiveFile, ZipDecoder;
+import 'package:archive/archive_io.dart' show ZipFileEncoder;
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
