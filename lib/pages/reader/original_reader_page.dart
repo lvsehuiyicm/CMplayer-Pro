@@ -710,7 +710,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                       ),
                       onWebViewCreated: (controller) {
                         _web = controller;
-                        controller.addJavaScriptHandler(
+                        controller..addJavaScriptHandler(
                           handlerName: 'cmSelection',
                           callback: (args) {
                             final text =
@@ -719,8 +719,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                               setState(() => _selection = text);
                             }
                           },
-                        );
-                        controller.addJavaScriptHandler(
+                        )
+                        ..addJavaScriptHandler(
                           handlerName: 'cmScroll',
                           callback: (args) {
                             if (args.isEmpty) return;
@@ -728,8 +728,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                                 double.tryParse(args.first.toString()) ?? 0;
                             _onScrollRatio(ratio);
                           },
-                        );
-                        controller.addJavaScriptHandler(
+                        )
+                        ..addJavaScriptHandler(
                           handlerName: 'cmTap',
                           callback: (_) {
                             if (mounted) {

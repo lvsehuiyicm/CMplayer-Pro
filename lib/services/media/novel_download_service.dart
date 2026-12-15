@@ -830,16 +830,6 @@ class NovelDownloadService extends GetxService {
     }
   }
 
-  /// 原版阅读进度回填（章序 + 章内滚动比例）
-  void updateReadProgress(String key, int chapter, double ratio) {
-    final item = items[key];
-    if (item == null) return;
-    item
-      ..lastReadChapter = chapter
-      ..lastReadRatio = ratio.clamp(0, 1);
-    _persist(item);
-  }
-
   // ===== 每本书阅读偏好（字体）与书签：bookDir 下小 JSON =====
 
   static File _readerPrefsFile(String key) =>
