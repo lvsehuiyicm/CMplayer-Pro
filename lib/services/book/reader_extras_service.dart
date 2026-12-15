@@ -143,7 +143,7 @@ final title = a.chapter < chapterTitles.length
 ? chapterTitles[a.chapter]
 : '第 ${a.chapter + 1} 章';
 buf
-..writeln('\n')
+..writeln('\n【$title】')
 ..writeln(a.quote);
 if (a.note.isNotEmpty) buf.writeln('笔记：${a.note}');
 }

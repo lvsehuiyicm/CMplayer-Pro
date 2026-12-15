@@ -596,7 +596,6 @@ class _SliderRow extends StatelessWidget {
     required this.step,
     required this.display,
     required this.onChanged,
-    this.enabled = true,
   });
 
   final String label;
@@ -606,7 +605,6 @@ class _SliderRow extends StatelessWidget {
   final double step;
   final String display;
   final ValueChanged<double> onChanged;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -619,7 +617,7 @@ class _SliderRow extends StatelessWidget {
             child: Text(label,
                 style: TextStyle(
                     color:
-                        enabled ? AppColors.text2 : AppColors.text2.withValues(alpha: 0.45),
+                        AppColors.text2,
                     fontSize: 13)),
           ),
           Expanded(
@@ -635,14 +633,12 @@ class _SliderRow extends StatelessWidget {
                 divisions: ((max - min) / step).round(),
                 label: display,
                 activeColor: AppColors.primary,
-                onChanged: enabled
-                    ? (v) {
+                onChanged: (v) {
                         // 步进对齐 + 浮点尾清理（0.1 步进的二进制误差）
                         final snapped =
                             min + ((v - min) / step).round() * step;
                         onChanged(double.parse(snapped.toStringAsFixed(2)));
-                      }
-                    : null,
+                      },
               ),
             ),
           ),
@@ -651,9 +647,7 @@ class _SliderRow extends StatelessWidget {
             child: Text(display,
                 textAlign: TextAlign.end,
                 style: TextStyle(
-                    color: enabled
-                        ? AppColors.text1
-                        : AppColors.text1.withValues(alpha: 0.45),
+                    color: AppColors.text1,
                     fontSize: 13)),
           ),
         ],
@@ -819,7 +813,6 @@ class _MiniSwitch extends StatelessWidget {
   const _MiniSwitch({required this.value, required this.enabled});
 
   final bool value;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
