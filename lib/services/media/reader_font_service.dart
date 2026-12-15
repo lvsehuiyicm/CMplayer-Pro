@@ -39,10 +39,12 @@ class ReaderFontDescriptor {
   });
 }
 
-/// 字体存放目录（用户可见可拷贝）：/sdcard/cmplayer pro/fonts——与 server/
-/// spider/music 同级的项目 sdcard 惯例。下载落此 + 用户可自行拷字体文件
-/// 进来（文件名去扩展名即字体名），app 扫描加载（[scanExternal]）。
-const String kReaderFontDirPath = '/sdcard/cmplayer pro/fonts';
+/// 字体库默认目录（xu 2026-12-15 定）：手机字体库 /sdcard/Fonts，
+/// 他自己的 ttf 都在那。下载落此 + 扫描加载（[scanExternal]）。
+const String kReaderFontDirPath = '/sdcard/Fonts';
+
+/// 回落目录：/sdcard/Fonts 不可写时用旧目录，字体不丢。
+const String kReaderFontFallbackDirPath = '/sdcard/cmplayer pro/fonts';
 
 /// 旧版私有目录（字体曾落 app 支持目录根下 fonts/，启动迁移到 sdcard）。
 /// ⚠️ getApplicationSupportDirectory 在 Android 已含 .../files 段，勿再拼
@@ -162,11 +164,22 @@ abstract final class ReaderFontService {
   /// family → 字体文件物理路径（原版阅读 @font-face 用）
   static final Map<String, String> fontPaths = {};
 
-  /// 字体目录（/sdcard/cmplayer pro/fonts，不存在则创建）
+  /// 字体目录：默认手机字体库 /sdcard/Fonts（不存在则创建）；
+  /// 不可写（权限/只读挂载）回落旧目录 /sdcard/cmplayer pro/fonts。
   static Future<Directory> fontDir() async {
-    final dir = Directory(kReaderFontDirPath);
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    return dir;
+    for (final path in [kReaderFontDirPath, kReaderFontFallbackDirPath]) {
+      try {
+        final dir = Directory(path);
+        if (!dir.existsSync()) dir.createSync(recursive: true);
+        final probe = File('$path${Platform.pathSeparator}.cm_write_test');
+        probe.writeAsStringSync('1');
+        probe.deleteSync();
+        return dir;
+      } catch (e) {
+        debugPrint('[readerFont] fontDir $path not writable: $e');
+      }
+    }
+    return Directory(kReaderFontFallbackDirPath);
   }
 
   /// 启动时调用：①旧私有目录字体迁移到 sdcard（用户可见可拷贝）；
@@ -186,8 +199,8 @@ abstract final class ReaderFontService {
     }
   }
 
-  /// 旧私有字体一次性迁移：app 支持目录 files/fonts/ → /sdcard/cmplayer pro/
-  /// fonts（用户可见可拷出）。迁移后私有副本删除（省双份空间）。
+  /// 旧私有字体一次性迁移：app 支持目录 files/fonts/ → 手机字体库
+  /// /sdcard/Fonts（用户可见可拷出）。迁移后私有副本删除（省双份空间）。
   static Future<void> _migrateLegacyPrivateFonts() async {
     final support = await getApplicationSupportDirectory();
     final legacy = Directory(
@@ -215,10 +228,11 @@ abstract final class ReaderFontService {
 
   /// 扫描字体目录中**非内置清单**的字体文件（用户拷入）：文件名去扩展名
   /// 即字体名。已注册的跳过；损坏文件注册失败则不进列表。
-  /// 手机字体库常见位置（xu 的字体库）：自有目录 + Download/fonts +
-  /// /sdcard/fonts + 用户自选文件夹（Pref.readerFontFolder）
+  /// 扫描位置：手机字体库 /sdcard/Fonts（默认）+ 旧目录 +
+  /// Download/fonts + /sdcard/fonts + 用户自选（Pref.readerFontFolder）
   static List<String> scanDirs() => [
         kReaderFontDirPath,
+        kReaderFontFallbackDirPath,
         '/sdcard/Download/fonts',
         '/sdcard/fonts',
         if (Pref.readerFontFolder.isNotEmpty) Pref.readerFontFolder,

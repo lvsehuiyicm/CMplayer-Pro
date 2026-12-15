@@ -7,6 +7,7 @@ import 'package:ds_player/pages/reader/reader_controller.dart'
     show NovelReaderSettings, ReaderPageMode;
 import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
 import 'package:ds_player/services/book/reader_extras_service.dart';
+import 'package:ds_player/services/book/volume_key_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/media/reader_font_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
@@ -21,6 +22,7 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 /// 原版排版阅读页（Pro 0.0.22，xu：四种格式都做成原版）：
 /// epub/mobi 章节原 HTML/CSS 在 WebView 渲染（标题样式/图片/
@@ -61,6 +63,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         GStorage.setting.get(SettingBoxKey.readerNovelSettings));
     _chapter = item.lastReadChapter.clamp(0, _total < 1 ? 0 : _total - 1);
     _ratio = item.lastReadRatio;
+    VolumeKeyService.register(_onVolumeKey,
+        enabled: _settings.volumeKeyPage);
+    _syncKeepAwake();
     unawaited(_prepare());
   }
 
@@ -83,6 +88,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     _saveTimer?.cancel();
     _autoTimer?.cancel();
     _ttsGeneration++;
+    VolumeKeyService.unregister(_onVolumeKey);
+    unawaited(WakelockPlus.disable());
     unawaited(_tts.stop());
     NovelDownloadService.to.updateReadProgress(item.key, _chapter, _ratio);
     super.dispose();
@@ -137,17 +144,35 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
             ? 'column-width:100vw;column-gap:0;overflow-x:auto;'
                 'scroll-snap-type:x mandatory;height:100vh;'
             : '';
+    // 字号必须压过原书 CSS（Pro 0.0.24 修：只压 body 时书里
+    // p/div/span 自带 px/pt 字号盖过继承，滑到 32 仍显小）：
+    // html 根字号 + 正文元素 1em 全 !important，标题按比例放大；
+    // -webkit-text-size-adjust 关掉 WebView 自动缩放字号
+    final fs = _settings.fontSize;
     return '$face'
-        'html{background:${_cssColor(palette.background)} !important;}'
+        'html{background:${_cssColor(palette.background)} !important;'
+        'font-size:${fs}px !important;'
+        '-webkit-text-size-adjust:none !important;'
+        'text-size-adjust:none !important;}'
         'body{background:${_cssColor(palette.background)} !important;'
         'color:${_cssColor(palette.text)} !important;'
-        'font-size:${_settings.fontSize}px !important;'
+        'font-size:${fs}px !important;'
+        '-webkit-text-size-adjust:none !important;'
         'line-height:${_settings.lineHeight} !important;'
         'padding:12px ${_settings.pageMargin}px 48px !important;'
         'word-break:break-word;$columns}'
+        'body p,body div,body span,body li,body td,body th,'
+        'body blockquote,body section,body article,body a,'
+        'body font{font-size:1em !important;'
+        'line-height:${_settings.lineHeight} !important;}'
+        'body h1{font-size:1.7em !important;}'
+        'body h2{font-size:1.45em !important;}'
+        'body h3{font-size:1.25em !important;}'
+        'body h4,body h5,body h6{font-size:1.1em !important;}'
         'mark.cm-hl{background:#ffe58a;color:inherit;'
         'border-radius:2px;padding:0 1px;}'
-        'p{line-height:${_settings.lineHeight} !important;}'
+        'p{margin-bottom:${_settings.paraSpacing}em !important;'
+        '${_settings.firstLineIndent ? 'text-indent:2em !important;' : 'text-indent:0 !important;'}}'
         'img{max-width:100% !important;height:auto !important;}'
         '$fontRule';
   }
@@ -157,6 +182,11 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     if (web == null) return;
     await web.evaluateJavascript(source: '''
       (function(){
+        var vp=document.querySelector('meta[name=viewport]');
+        if(!vp){vp=document.createElement('meta');vp.name='viewport';
+          document.head.appendChild(vp);}
+        vp.content='width=device-width,initial-scale=1,'
+          +'maximum-scale=1,user-scalable=no';
         var old=document.getElementById('cm-reader-css');
         if(old) old.remove();
         var st=document.createElement('style');
@@ -735,6 +765,27 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     }
   }
 
+  void _syncKeepAwake() {
+    unawaited(_settings.keepAwake
+        ? WakelockPlus.enable()
+        : WakelockPlus.disable());
+  }
+
+  /// 音量键翻页：下键下一页/上键上一页（滚动模式滚一屏）
+  void _onVolumeKey(int dir) {
+    if (!mounted) return;
+    if (_settings.pageMode == ReaderPageMode.scroll) {
+      unawaited(_web?.evaluateJavascript(source: '''
+        (function(){
+          var h=document.documentElement;
+          h.scrollBy({top:$dir*h.clientHeight*0.9,behavior:'smooth'});
+        })();
+      '''));
+    } else {
+      unawaited(_onTapZone(dir > 0 ? 0.9 : 0.1));
+    }
+  }
+
   Future<void> _toggleTts() async {
     if (_ttsPlaying) {
       _ttsGeneration++;
@@ -777,6 +828,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         SettingBoxKey.readerNovelSettings, jsonEncode(next.toJson()));
     unawaited(_applyCss());
     _syncAutoPage();
+    _syncKeepAwake();
+    VolumeKeyService.setEnabled(next.volumeKeyPage);
   }
 
   Future<void> _showSettings() async {
@@ -798,12 +851,70 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                 shrinkWrap: true,
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
                 children: [
-                  _sliderRow('字号', _settings.fontSize, 14, 32,
+                  const Text('阅读设置',
+                      style: TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w600)),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.text_fields_outlined),
+                    title: const Text('字体选择'),
+                    subtitle: Text(_bookFont.isEmpty
+                        ? '原版字体 · 手机字体库 /sdcard/Fonts'
+                        : '当前：${ReaderFontService.descriptorOf(_bookFont)?.displayName ?? _bookFont}'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      unawaited(_showFontPicker());
+                    },
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.download_outlined),
+                    title: const Text('下载字体'),
+                    subtitle: const Text('下到手机字体库，下载完套用到这本书'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      unawaited(_showFontDownloadSheet(
+                        title: '下载字体到字体库',
+                        subtitle: '点一款下载，下载完自动套用到这本书。',
+                      ));
+                    },
+                  ),
+                  const Divider(),
+                  _sliderRow('字号', _settings.fontSize, 14, 48,
                       (v) => update(_settings.copyWith(fontSize: v))),
-                  _sliderRow('行距', _settings.lineHeight, 1.4, 2.4,
+                  _sliderRow('行距', _settings.lineHeight, 1.2, 2.6,
                       (v) => update(_settings.copyWith(lineHeight: v))),
+                  _sliderRow('段距', _settings.paraSpacing, 0, 3,
+                      (v) => update(_settings.copyWith(paraSpacing: v))),
                   _sliderRow('页边距', _settings.pageMargin, 8, 48,
                       (v) => update(_settings.copyWith(pageMargin: v))),
+                  _sliderRow('亮度', _settings.dimLevel * 100, 0, 50,
+                      (v) => update(_settings.copyWith(dimLevel: v / 100))),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('首行缩进'),
+                    subtitle: const Text('每段开头空两字'),
+                    value: _settings.firstLineIndent,
+                    onChanged: (v) =>
+                        update(_settings.copyWith(firstLineIndent: v)),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('屏幕常亮'),
+                    value: _settings.keepAwake,
+                    onChanged: (v) =>
+                        update(_settings.copyWith(keepAwake: v)),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('音量键翻页'),
+                    subtitle: const Text('音量下键下一页，上键上一页'),
+                    value: _settings.volumeKeyPage,
+                    onChanged: (v) =>
+                        update(_settings.copyWith(volumeKeyPage: v)),
+                  ),
                   const Divider(),
                   const Text('翻页方式',
                       style: TextStyle(fontWeight: FontWeight.w600)),
@@ -894,22 +1005,33 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
     );
   }
 
+  /// 滑条行：步进吸附（字号/边距 1、行距/段距 0.1、亮度 5、
+  /// 速度 1），滑块位置/显示数字/实际生效值三者一致
+  /// （Pro 0.0.24 修：原连续滑条显示取整、生效是小数）
   Widget _sliderRow(String label, double value, double min, double max,
       ValueChanged<double> onChanged) {
+    final step = max - min <= 3 ? 0.1 : (label == '亮度' ? 5.0 : 1.0);
+    final snapped =
+        (min + ((value.clamp(min, max) - min) / step).round() * step)
+            .clamp(min, max);
     return Row(
       children: [
         SizedBox(width: 56, child: Text(label)),
         Expanded(
           child: Slider(
-            value: value.clamp(min, max),
+            value: snapped.toDouble(),
             min: min,
             max: max,
-            onChanged: onChanged,
+            divisions: ((max - min) / step).round(),
+            onChanged: (v) =>
+                onChanged(double.parse(v.toStringAsFixed(2))),
           ),
         ),
         SizedBox(
             width: 44,
-            child: Text(value.toStringAsFixed(value < 10 ? 1 : 0))),
+            child: Text(label == '亮度'
+                ? '${snapped.round()}%'
+                : snapped.toStringAsFixed(step < 1 ? 1 : 0))),
       ],
     );
   }
@@ -922,8 +1044,10 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
         _chapter < titles.length ? titles[_chapter] : '第 ${_chapter + 1} 章';
     return Scaffold(
       backgroundColor: palette.background,
-      body: SafeArea(
-        child: Column(
+      body: Stack(
+        children: [
+          SafeArea(
+            child: Column(
           children: [
             if (_chrome)
               SizedBox(
@@ -1181,8 +1305,19 @@ class _OriginalReaderPageState extends State<OriginalReaderPage> {
                   ),
                 ),
               ),
-          ],
-        ),
+            ],
+            ),
+          ),
+          if (_settings.dimLevel > 0)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color:
+                      Colors.black.withValues(alpha: _settings.dimLevel),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

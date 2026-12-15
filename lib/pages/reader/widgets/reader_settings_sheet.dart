@@ -136,7 +136,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     UiActions.bindScope('readerFont', {
       'reader.font.download': () => unawaited(_downloadFontAuto()),
       'reader.font.apply': _applyFont,
-      // 重扫 /sdcard/cmplayer pro/fonts（用户拷入新字体后无需重启）
+      // 重扫 /sdcard/Fonts（用户拷入新字体后无需重启）
       'reader.font.rescan': () => unawaited(ReaderFontService.scanExternal()),
     });
     // 进面板即扫外部字体（新拷入的即时出现；幂等，已注册的跳过）
@@ -292,7 +292,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
             font: f,
             onDownload: () => unawaited(_downloadFont(f)),
           ),
-        // 外部拷入字体（/sdcard/cmplayer pro/fonts 里用户自放的 ttf/otf，
+        // 外部拷入字体（/sdcard/Fonts 里用户自放的 ttf/otf，
         // 文件名即字体名）：进面板时重扫目录，新拷入的即时出现
         if (ReaderFontService.externalFamilies.isNotEmpty) ...[
           const _SectionLabel('外部字体'),
@@ -300,7 +300,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
             _ExternalFontCard(reader: reader, s: s, family: family),
           Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Text('拷贝 ttf/otf 到 /sdcard/cmplayer pro/fonts 即可在此使用',
+            child: Text('拷贝 ttf/otf 到 /sdcard/Fonts 即可在此使用',
                 style: TextStyle(
                     fontSize: 11,
                     color: AppColors.text2.withValues(alpha: 0.7))),
@@ -316,7 +316,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
   Widget _stepRow(ReaderController reader, NovelReaderSettings s) {
     void step(double delta) {
       final cur = reader.novelSettings.value;
-      final v = (cur.fontSize + delta).clamp(14.0, 32.0);
+      final v = (cur.fontSize + delta).clamp(14.0, 48.0);
       if (v != cur.fontSize) {
         reader.updateNovelSettings(cur.copyWith(fontSize: v));
       }
@@ -336,7 +336,7 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
             width: 34,
             child: Text('${s.fontSize.round()}',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 18, color: AppColors.text1)),
+                style: TextStyle(fontSize: 20, color: AppColors.text1)),
           ),
           const SizedBox(width: 14),
           _HoldStepButton(
@@ -355,8 +355,8 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
         _SliderRow(
           label: '行距',
           value: s.lineHeight,
-          min: 1.4,
-          max: 2.4,
+          min: 1.2,
+          max: 2.6,
           step: 0.1,
           display: s.lineHeight.toStringAsFixed(1),
           onChanged: (v) =>
@@ -526,6 +526,20 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
               update2(reader, (n) => n.copyWith(toSimplified: v)),
         ),
         _SwitchRow(
+          label: '首行缩进',
+          hint: '每段开头空两字',
+          value: s.firstLineIndent,
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(firstLineIndent: v)),
+        ),
+        _SwitchRow(
+          label: '音量键翻页',
+          hint: '音量下键下一页，上键上一页（阅读时不调音量）',
+          value: s.volumeKeyPage,
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(volumeKeyPage: v)),
+        ),
+        _SwitchRow(
           label: '横屏双页',
           hint: '原版阅读横屏双栏；txt 横屏版心放宽',
           value: s.dualPage,
@@ -559,13 +573,13 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
               // 重置排版参数；主题/开关/模式类用户偏好保留（§3.4）
               final cur = reader.novelSettings.value;
               reader.updateNovelSettings(cur.copyWith(
-                fontSize: 18,
+                fontSize: 20,
                 bold: false,
                 fontFamily: '',
-                lineHeight: 1.8,
+                lineHeight: 1.7,
                 letterSpacing: 0,
                 paraSpacing: 0.6,
-                pageMargin: 24,
+                pageMargin: 20,
                 vMarginTop: 16,
                 vMarginBottom: 16,
               ));
@@ -725,7 +739,7 @@ class _HoldStepButtonState extends State<_HoldStepButton> {
           border: Border.all(color: AppColors.text1.withValues(alpha: 0.7)),
         ),
         child: Text(widget.label,
-            style: TextStyle(fontSize: 18, color: AppColors.text1)),
+            style: TextStyle(fontSize: 20, color: AppColors.text1)),
       ),
     );
     if (!tv) return btn;
@@ -962,7 +976,7 @@ class _DownloadableFontCard extends StatelessWidget {
   }
 }
 
-/// 外部拷入字体卡（/sdcard/cmplayer pro/fonts 用户自放文件，文件名即字体名）：
+/// 外部拷入字体卡（/sdcard/Fonts 用户自放文件，文件名即字体名）：
 /// 必然已注册可用（scanExternal 注册成功才进集合），无下载钮——用户自行
 /// 管理文件（目录里删掉即消失，重启/重扫后不再出现）。
 class _ExternalFontCard extends StatelessWidget {

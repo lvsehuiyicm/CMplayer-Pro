@@ -35,6 +35,13 @@ import com.dsplayer.ds_player.kernel_bridge.KernelBridgeHost
 class MainActivity : AudioServiceActivity() {
     private var engineRef: FlutterEngine? = null
 
+    // 音量键翻页（Pro 0.0.24）：阅读页开启时拦截音量键翻页，
+    // 未开启走系统音量（VolumeKeyBridge.enabled 门控）
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VolumeKeyBridge.dispatch(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         // Web 多开窗口「关窗回主窗口」的路由目标（WebWindowActivity.closeToMain）
@@ -309,6 +316,7 @@ class MainActivity : AudioServiceActivity() {
         // PDF 预览桥（TEXT-PREVIEW-ACTION-DESIGN §五）：PdfRenderer 按页渲 PNG
         PdfBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         DictionaryBridge.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        VolumeKeyBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         // 图片原生下载：部分图床（如豆瓣）按 TLS 指纹风控，dart:io 带
         // 正确 Referer/UA 仍 403，原生 HttpURLConnection 可过。仅 Android 用。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.dsplayer/image")

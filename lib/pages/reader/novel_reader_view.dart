@@ -16,6 +16,7 @@ import 'package:ds_player/pages/reader/widgets/reader_top_bar.dart';
 import 'package:ds_player/pages/reader/widgets/tts_bar.dart';
 import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/book/reader_tts_service.dart';
+import 'package:ds_player/services/book/volume_key_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/site/site_service.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
@@ -101,6 +102,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
   final ValueNotifier<String> _progressText = ValueNotifier<String>('');
 
   Worker? _autoWorker;
+  Worker? _volumeWorker;
   Worker? _closeTickWorker;
 
   @override
@@ -163,6 +165,15 @@ class _NovelReaderViewState extends State<NovelReaderView>
       (_) => _syncAutoScroll(),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncAutoScroll());
+    // 音量键翻页（Pro 0.0.24）：仅全屏沉浸注册，开关变化即时同步
+    if (widget.immersive) {
+      VolumeKeyService.register(_onVolumeKey,
+          enabled: _reader.novelSettings.value.volumeKeyPage);
+      _volumeWorker = ever<NovelReaderSettings>(
+        _reader.novelSettings,
+        (s) => VolumeKeyService.setEnabled(s.volumeKeyPage),
+      );
+    }
     // 内嵌实例：全屏关闭时按 ratio 一次性回同步（comic
     // fullscreenCloseTick 同构，升级稿风险节顺手项）
     if (!widget.immersive) {
@@ -181,6 +192,8 @@ class _NovelReaderViewState extends State<NovelReaderView>
     // 退出阅读停听书（Pro）
     unawaited(ReaderTtsService.instance.stop());
     _autoWorker?.dispose();
+    _volumeWorker?.dispose();
+    if (widget.immersive) VolumeKeyService.unregister(_onVolumeKey);
     _closeTickWorker?.dispose();
     _autoTimer?.cancel();
     _pageController?.dispose();
@@ -490,6 +503,22 @@ class _NovelReaderViewState extends State<NovelReaderView>
       if (_reader.chapterIndex < _reader.chapterTotal - 1) {
         _reader.nextChapter();
       }
+    }
+  }
+
+  /// 音量键翻页：滚动模式滚一屏，翻页模式翻页
+  void _onVolumeKey(int dir) {
+    if (!mounted) return;
+    if (_paging(_reader.novelSettings.value)) {
+      _pageBy(dir);
+    } else if (_scroll.hasClients) {
+      final m = _scroll.position;
+      _scroll.animateTo(
+        (m.pixels + dir * m.viewportDimension * 0.9)
+            .clamp(0.0, m.maxScrollExtent),
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
     }
   }
 
@@ -863,15 +892,19 @@ class _NovelReaderViewState extends State<NovelReaderView>
   NovelChapterContent _transformed(
       NovelChapterContent content, NovelReaderSettings settings) {
     final key = '${content.hashCode}|${settings.toSimplified}'
-        '|${ReaderExtras.rulesRevision}';
+        '|${settings.firstLineIndent}|${ReaderExtras.rulesRevision}';
     if (_transformKey == key && _transformCache != null) {
       return _transformCache!;
     }
-    final out = NovelChapterContent(
-      title: content.title,
-      content: ReaderExtras.transform(content.content,
-          simplified: settings.toSimplified),
-    );
+    var text = ReaderExtras.transform(content.content,
+        simplified: settings.toSimplified);
+    if (settings.firstLineIndent) {
+      text = text.split('\n').map((line) {
+        final t = line.trimLeft();
+        return t.isEmpty || t.startsWith('　') ? line : '　　$t';
+      }).join('\n');
+    }
+    final out = NovelChapterContent(title: content.title, content: text);
     _transformKey = key;
     _transformCache = out;
     return out;

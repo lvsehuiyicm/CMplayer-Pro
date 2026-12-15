@@ -32,13 +32,13 @@ enum ReaderPageMode { scroll, horizontal, cover, simul }
 /// 回退默认值，数值一律 clamp 到面板范围（防旧版数据/手改 JSON 越界）。
 class NovelReaderSettings {
   final ReaderThemeMode theme;
-  final double fontSize; // 14–32，默认 18
+  final double fontSize; // 14–48，默认 20
   final bool bold; // 默认 false
   final String fontFamily; // '' = 系统默认（P2 接入霞鹜文楷）
-  final double lineHeight; // 1.4–2.4，默认 1.8
+  final double lineHeight; // 1.2–2.6，默认 1.7
   final double letterSpacing; // 0–2.0，默认 0（逻辑像素）
   final double paraSpacing; // 0–3.0，默认 0.6（段间距 = fontSize × 值）
-  final double pageMargin; // 左右边距 8–48，默认 24（存量字段语义收窄）
+  final double pageMargin; // 左右边距 8–48，默认 20（存量字段语义收窄）
   final double vMarginTop; // 8–48，默认 16
   final double vMarginBottom; // 8–48，默认 16
   final ReaderPageMode pageMode; // 默认 scroll（仅全屏沉浸生效）
@@ -51,16 +51,18 @@ class NovelReaderSettings {
   final double dimLevel; // 阅读亮度遮罩 0–0.5，默认 0（遮罩法，勿碰系统亮度）
   final bool toSimplified; // 繁转简（Pro 0.0.23）
   final bool dualPage; // 横屏双页（Pro 0.0.23，原版阅读 CSS 双栏）
+  final bool firstLineIndent; // 首行缩进两字（Pro 0.0.24）
+  final bool volumeKeyPage; // 音量键翻页（Pro 0.0.24）
 
   const NovelReaderSettings({
     this.theme = ReaderThemeMode.adaptive,
-    this.fontSize = 18,
+    this.fontSize = 20,
     this.bold = false,
     this.fontFamily = '',
-    this.lineHeight = 1.8,
+    this.lineHeight = 1.7,
     this.letterSpacing = 0,
     this.paraSpacing = 0.6,
-    this.pageMargin = 24,
+    this.pageMargin = 20,
     this.vMarginTop = 16,
     this.vMarginBottom = 16,
     this.pageMode = ReaderPageMode.scroll,
@@ -73,6 +75,8 @@ class NovelReaderSettings {
     this.dimLevel = 0,
     this.toSimplified = false,
     this.dualPage = false,
+    this.firstLineIndent = true,
+    this.volumeKeyPage = false,
   });
 
   /// 版心之外固定占用的页脚行高：三开关全关时为 0（纯沉浸不占位）。
@@ -101,6 +105,8 @@ class NovelReaderSettings {
     double? dimLevel,
     bool? toSimplified,
     bool? dualPage,
+    bool? firstLineIndent,
+    bool? volumeKeyPage,
   }) =>
       NovelReaderSettings(
         theme: theme ?? this.theme,
@@ -123,6 +129,8 @@ class NovelReaderSettings {
         dimLevel: dimLevel ?? this.dimLevel,
         toSimplified: toSimplified ?? this.toSimplified,
         dualPage: dualPage ?? this.dualPage,
+        firstLineIndent: firstLineIndent ?? this.firstLineIndent,
+        volumeKeyPage: volumeKeyPage ?? this.volumeKeyPage,
       );
 
   Map<String, dynamic> toJson() => {
@@ -146,6 +154,8 @@ class NovelReaderSettings {
         'dimLevel': dimLevel,
         'toSimplified': toSimplified,
         'dualPage': dualPage,
+        'firstLineIndent': firstLineIndent,
+        'volumeKeyPage': volumeKeyPage,
       };
 
   factory NovelReaderSettings.fromJson(dynamic raw) {
@@ -161,13 +171,13 @@ class NovelReaderSettings {
     return NovelReaderSettings(
       theme: ReaderThemeMode.values[((m['theme'] as num?)?.toInt() ?? 0)
           .clamp(0, ReaderThemeMode.values.length - 1)],
-      fontSize: numv('fontSize', 18, 14, 32),
+      fontSize: numv('fontSize', 20, 14, 48),
       bold: m['bold'] == true,
       fontFamily: m['fontFamily'] as String? ?? '',
-      lineHeight: numv('lineHeight', 1.8, 1.4, 2.4),
+      lineHeight: numv('lineHeight', 1.7, 1.2, 2.6),
       letterSpacing: numv('letterSpacing', 0, 0, 2.0),
       paraSpacing: numv('paraSpacing', 0.6, 0, 3.0),
-      pageMargin: numv('pageMargin', 24, 8, 48),
+      pageMargin: numv('pageMargin', 20, 8, 48),
       vMarginTop: numv('vMarginTop', 16, 8, 48),
       vMarginBottom: numv('vMarginBottom', 16, 8, 48),
       // pageMode 全域可选（Pro 0.0.23 起仿真可选项，txt 按覆盖式
@@ -183,6 +193,8 @@ class NovelReaderSettings {
       dimLevel: numv('dimLevel', 0, 0, 0.5),
       toSimplified: m['toSimplified'] == true,
       dualPage: m['dualPage'] == true,
+      firstLineIndent: m['firstLineIndent'] != false,
+      volumeKeyPage: m['volumeKeyPage'] == true,
     );
   }
 }
