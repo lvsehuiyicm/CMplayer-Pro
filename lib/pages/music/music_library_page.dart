@@ -61,7 +61,6 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 
   void _flashPlayAll() {
     _playAllFlashTimer?.cancel();
-    _localSearchCtrl.dispose();
     setState(() => _playAllFlash = true);
     _playAllFlashTimer = Timer(const Duration(milliseconds: 700), () {
       if (mounted) setState(() => _playAllFlash = false);
@@ -90,6 +89,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   @override
   void dispose() {
     _playAllFlashTimer?.cancel();
+    _localSearchCtrl.dispose();
     UiActions.unbindOwner('music_lib');
     super.dispose();
   }

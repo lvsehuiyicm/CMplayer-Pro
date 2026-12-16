@@ -158,10 +158,19 @@ class LxSourceService extends GetxService {
 
   /// 当前音源声明的平台名（未知 key 如 sd 用音源自己报的名字）
   String declaredNameOf(String key) {
-    for (final d in current?.declared ?? const <LxDeclaredSource>[]) {
-      if (d.key == key && d.name.isNotEmpty) return d.name;
+    // 已知平台用统一中文名，不裸显英文 key；未知 key 用音源声明名
+    if (LxPlatform.names.containsKey(key)) {
+      return LxPlatform.fullNameOf(key);
     }
-    return LxPlatform.fullNameOf(key);
+    for (final d in current?.declared ?? const <LxDeclaredSource>[]) {
+      if (d.key == key && d.name.isNotEmpty) {
+        // 与已知平台同名（如 sd 与 qs 都叫汽水音乐）时加 key 区分
+        final dup = currentDeclaredKeys.any((k) =>
+            k != key && LxPlatform.fullNameOf(k) == d.name);
+        return dup ? '${d.name}（$key）' : d.name;
+      }
+    }
+    return key;
   }
 
   /// 切换当前音源：选中即启用并落盘，下一次解析起先用它；

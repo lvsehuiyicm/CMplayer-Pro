@@ -28,6 +28,9 @@ const lxAllPlatformKeys = [
   LxPlatform.joox,
   LxPlatform.jo,
   LxPlatform.bl,
+  LxPlatform.bili,
+  LxPlatform.ytb,
+  LxPlatform.xm,
   LxPlatform.local,
 ];
 

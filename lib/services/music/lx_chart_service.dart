@@ -39,6 +39,18 @@ class LxPlaylistRef {
   final List<String> preview;
 
   String get platformName => LxPlatform.nameOf(platform);
+
+  LxPlaylistRef withCover(String c) => LxPlaylistRef(
+        platform: platform,
+        id: id,
+        name: name,
+        cover: c,
+        desc: desc,
+        playCount: playCount,
+        trackCount: trackCount,
+        isChart: isChart,
+        preview: preview,
+      );
 }
 
 /// 平台排行榜/推荐歌单/歌词直连（LX Music 本体同款公开端点，
@@ -109,7 +121,7 @@ abstract final class LxChartService {
       LxPlatform.tx => _txCharts(),
       LxPlatform.wy => _wyCharts(),
       LxPlatform.kg => _kgCharts(),
-      _ => Future.value(_curatedRefs(platform, chart: true)),
+      _ => _curatedWithCovers(platform, chart: true),
     };
   }
 
@@ -125,23 +137,24 @@ abstract final class LxChartService {
       LxPlatform.kw => _kwPlaylists(),
       LxPlatform.tx => _txPlaylists(category),
       LxPlatform.wy => _wyPlaylists(category),
-      LxPlatform.kg => _kgPlaylists(),
-      _ => Future.value(_curatedRefs(platform, chart: false)),
+      LxPlatform.kg => _kgPlaylistsOrCurated(),
+      _ => _curatedWithCovers(platform, chart: false),
     };
   }
 
   /// 榜单/歌单歌曲列表（归一为 LxMusicInfo，点播走洛雪懒解析队列）
   static Future<List<LxMusicInfo>> fetchSongs(LxPlaylistRef ref) {
+    // 精选关键词卡（id=kw:词）一律走该平台搜索，含酷狗兜底卡
+    if (ref.id.startsWith('kw:')) {
+      return LxSearchService.search(ref.platform, ref.id.substring(3));
+    }
     return switch (ref.platform) {
       LxPlatform.kw => ref.isChart ? _kwBangSongs(ref.id) : _kwPlaylistSongs(ref.id),
       LxPlatform.tx => ref.isChart ? _txTopSongs(ref.id) : _txDissSongs(ref.id),
       LxPlatform.wy => _wyPlaylistSongs(ref.id),
       LxPlatform.kg =>
         ref.isChart ? _kgRankSongs(ref.id) : _kgPlaylistSongs(ref.id),
-      // 其余平台精选入口 id='kw:关键词'，点开按该平台搜索出歌
-      _ => ref.id.startsWith('kw:')
-          ? LxSearchService.search(ref.platform, ref.id.substring(3))
-          : Future.value(const <LxMusicInfo>[]),
+      _ => Future.value(const <LxMusicInfo>[]),
     };
   }
 
@@ -175,6 +188,62 @@ abstract final class LxChartService {
           isChart: chart,
         ),
     ];
+  }
+
+  /// 关键词卡封面缓存：platform|word -> 封面 URL（空串=试过没拿到）
+  static final _coverCache = <String, String>{};
+
+  /// 精选关键词卡填封面（xu 2026-12-16 问切换平台为什么有的
+  /// 没封面：无榜单端点平台原是无图占位）：用该平台搜该词的
+  /// 首条带图结果封面填充，并发限 3、单卡 8 秒封顶，失败
+  /// 保留占位不挡页面；结果缓存，切回平台不再重搜。
+  static Future<List<LxPlaylistRef>> _curatedWithCovers(String platform,
+      {required bool chart}) async {
+    final refs = _curatedRefs(platform, chart: chart);
+    if (platform == LxPlatform.local) return refs;
+    final out = List<LxPlaylistRef>.of(refs);
+    var next = 0;
+    Future<void> worker() async {
+      while (next < out.length) {
+        final i = next++;
+        final ref = out[i];
+        final word = ref.id.substring(3);
+        final cacheKey = '$platform|$word';
+        var cover = _coverCache[cacheKey];
+        if (cover == null) {
+          cover = '';
+          try {
+            final songs = await LxSearchService.search(platform, word)
+                .timeout(const Duration(seconds: 8));
+            for (final song in songs) {
+              if (song.img.isNotEmpty) {
+                cover = song.img;
+                break;
+              }
+            }
+          } catch (_) {
+            cover = '';
+          }
+          _coverCache[cacheKey] = cover;
+        }
+        if (cover.isNotEmpty) out[i] = ref.withCover(cover);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 3; i++) worker()]);
+    return out;
+  }
+
+  /// 酷狗歌单端点挂了走精选关键词兜底出内容（带封面），
+  /// 不整页报错；重试入口在页面层照常保留
+  static Future<List<LxPlaylistRef>> _kgPlaylistsOrCurated() async {
+    try {
+      final list = await _kgPlaylists();
+      if (list.isNotEmpty) return list;
+    } catch (_) {
+      // 落到精选兜底
+    }
+    return _curatedWithCovers(LxPlatform.kg, chart: false);
   }
 
   /// 从网络歌单导入（Pro 0.0.10）：[input] 为歌单链接或 id，
