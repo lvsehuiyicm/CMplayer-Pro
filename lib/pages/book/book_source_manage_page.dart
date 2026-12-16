@@ -180,68 +180,33 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
         },
         child: Scaffold(
       backgroundColor: BookTheme.scaffoldColor,
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(kToolbarHeight),
-        child: Obx(() {
-          if (_selecting.value) {
-            final visible = _visible();
-            final allSelected = visible.isNotEmpty &&
-                visible.every((s) => _selected.contains(s.key));
-            return AppBar(
-              leading: IconButton(
-                icon: const Icon(Icons.close),
-                tooltip: '退出多选',
-                onPressed: _exitSelecting,
-              ),
-              title: Text('已选 ${_selected.length} 个'),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    if (allSelected) {
-                      _selected.removeAll(visible.map((s) => s.key));
-                    } else {
-                      _selected.addAll(visible.map((s) => s.key));
-                    }
-                  },
-                  child: Text(allSelected ? '取消全选' : '全选'),
-                ),
-                TextButton(
-                  onPressed:
-                      _selected.isEmpty ? null : _removeSelected,
-                  child: const Text('删除选中'),
-                ),
-              ],
-            );
-          }
-          return AppBar(
-            title: const Text('书源管理'),
-            actions: [
-              PopupMenuButton<String>(
-                icon: const Icon(Icons.more_vert),
-                onSelected: (v) {
-                  if (v == 'enableAll') unawaited(_svc.setAllEnabled(true));
-                  if (v == 'disableAll') {
-                    unawaited(_svc.setAllEnabled(false));
-                  }
-                  if (v == 'enableGroup' && _group.value.isNotEmpty) {
-                    unawaited(_svc.setGroupEnabled(_group.value, true));
-                  }
-                  if (v == 'disableGroup' && _group.value.isNotEmpty) {
-                    unawaited(_svc.setGroupEnabled(_group.value, false));
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'enableAll', child: Text('全部启用')),
-                  PopupMenuItem(value: 'disableAll', child: Text('全部停用')),
-                  PopupMenuItem(
-                      value: 'enableGroup', child: Text('启用当前分组')),
-                  PopupMenuItem(
-                      value: 'disableGroup', child: Text('停用当前分组')),
-                ],
-              ),
+      appBar: AppBar(
+        title: const Text('书源管理'),
+        actions: [
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert),
+            onSelected: (v) {
+              if (v == 'enableAll') unawaited(_svc.setAllEnabled(true));
+              if (v == 'disableAll') {
+                unawaited(_svc.setAllEnabled(false));
+              }
+              if (v == 'enableGroup' && _group.value.isNotEmpty) {
+                unawaited(_svc.setGroupEnabled(_group.value, true));
+              }
+              if (v == 'disableGroup' && _group.value.isNotEmpty) {
+                unawaited(_svc.setGroupEnabled(_group.value, false));
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'enableAll', child: Text('全部启用')),
+              PopupMenuItem(value: 'disableAll', child: Text('全部停用')),
+              PopupMenuItem(
+                  value: 'enableGroup', child: Text('启用当前分组')),
+              PopupMenuItem(
+                  value: 'disableGroup', child: Text('停用当前分组')),
             ],
-          );
-        }),
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -297,6 +262,8 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
             final group = _group.value;
             // 读 keyword 保证筛选变化时列表重建
             final _ = _keyword.value;
+            final selecting = _selecting.value;
+            final selectedCount = _selected.length;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -307,6 +274,48 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                     style: TextStyle(fontSize: 12, color: BookTheme.text3),
                   ),
                 ),
+                if (selecting)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          tooltip: '退出多选',
+                          onPressed: _exitSelecting,
+                        ),
+                        Text('已选 $selectedCount 个'),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () {
+                            final visible = _visible();
+                            final allSelected = visible.isNotEmpty &&
+                                visible
+                                    .every((e) => _selected.contains(e.key));
+                            if (allSelected) {
+                              _selected.removeAll(visible.map((e) => e.key));
+                            } else {
+                              _selected.addAll(visible.map((e) => e.key));
+                            }
+                          },
+                          child: const Text('全选'),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            for (final e in _visible()) {
+                              _toggleSelected(e);
+                            }
+                          },
+                          child: const Text('反选'),
+                        ),
+                        TextButton(
+                          onPressed:
+                              selectedCount == 0 ? null : _removeSelected,
+                          child: const Text('删除选中'),
+                        ),
+                      ],
+                    ),
+                  ),
                 if (groups.isNotEmpty)
                   SizedBox(
                     height: 42,
