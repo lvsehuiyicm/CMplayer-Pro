@@ -1,3 +1,5 @@
+import 'dart:io' show File;
+
 import 'package:ds_player/common/t4_image.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
@@ -77,6 +79,31 @@ class BookCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (coverUrl.isEmpty) return BookSpineCover(title: title);
+    // 本地封面直读文件（0.0.44 定罪）：封面在应用私有目录
+    // novels/<key>/cover.*，T4Image 走网关 /file 代理，而网关
+    // 前缀闸门只放行公共区，私有路径一律 403 → 导入提取成功
+    // 也全显书脊。file:// 不经网关，Image.file 直读；
+    // key 带大小+修改时间，手动换同格式封面立即刷新。
+    if (coverUrl.startsWith('file://')) {
+      String path;
+      try {
+        path = Uri.parse(coverUrl).toFilePath();
+      } catch (_) {
+        path = coverUrl.substring(7);
+      }
+      final file = File(path);
+      if (!file.existsSync() || file.lengthSync() < 100) {
+        return BookSpineCover(title: title);
+      }
+      final stat = file.statSync();
+      return Image.file(
+        file,
+        key: ValueKey('$path|${stat.size}|${stat.modified.microsecondsSinceEpoch}'),
+        fit: BoxFit.cover,
+        cacheWidth: 320,
+        errorBuilder: (_, _, _) => BookSpineCover(title: title),
+      );
+    }
     // 不传 fallbackTitle：T4Image 失败时它优先于 placeholder
     // 显示单字彩色块，书籍失败要回落书脊卡（全书名）。
     return T4Image(

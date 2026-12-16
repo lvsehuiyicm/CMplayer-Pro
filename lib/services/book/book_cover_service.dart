@@ -191,6 +191,7 @@ BookCoverCandidate candidate,
 ) async {
 final got = await download(candidate.coverUrl);
 if (got == null) return '';
+if (!NovelDownloadService.to.items.containsKey(item.key)) return '';
 final (bytes, ext) = got;
 final file =
 File(path.join(NovelDownloadService.bookDir(item.key).path,
@@ -205,6 +206,12 @@ return item.vodPic;
 /// 补到后条目更新书架自动刷新；找不到保留书脊。
 static void ensureForShelfItems(List<NovelShelfItem> items) {
 for (final item in items) {
+// 封面路径失效（改下载目录/文件被清）当无封面重新补，不留死书脊
+if (item.vodPic.startsWith('file://')) {
+String fp;
+try { fp = Uri.parse(item.vodPic).toFilePath(); } catch (_) { fp = item.vodPic.substring(7); }
+if (!File(fp).existsSync()) item.vodPic = '';
+}
 if (item.vodPic.isNotEmpty) continue;
 if (_inFlight.contains(item.key)) continue;
 final failed = _failedAt[item.key];
@@ -220,7 +227,7 @@ _pump();
 }
 
 static void _pump() {
-while (_running < 2 && _queue.isNotEmpty) {
+while (_queue.isNotEmpty && (_running < 2 || (_running < 6 && _queue.first.kind == ShelfKind.local))) {
 final item = _queue.removeAt(0);
 _running++;
 unawaited(() async {

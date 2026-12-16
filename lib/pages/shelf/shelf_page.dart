@@ -74,6 +74,12 @@ class _ShelfPageState extends State<ShelfPage> {
   /// 导入忙碌态（单文件/文件夹共用互斥，防两路并发导入交错）
   bool _importBusy = false;
 
+  /// 长按多选删除（xu 2026-12-16）：小方框勾选、全选/反选、
+  /// 本地/在线分别选；右上删除全部保留不动。
+  bool _selecting = false;
+  final _selected = <String>{};
+  List<NovelShelfItem> _visibleBooks = const [];
+
   /// 文件夹扫描/导入进度文案（忙碌行展示，'' = 无进度只转圈）
   String _importStatus = '';
 
@@ -520,18 +526,25 @@ class _ShelfPageState extends State<ShelfPage> {
     final service = NovelDownloadService.to;
     return ValueListenableBuilder<int>(
       valueListenable: BookTheme.revision,
-      builder: (context, _, _) => Scaffold(
+      builder: (context, _, _) => PopScope(
+        canPop: !_selecting,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _selecting) _exitSelecting();
+        },
+        child: Scaffold(
         backgroundColor: BookTheme.scaffoldColor,
         body: SafeArea(
           child: Column(
             children: [
               _bookFolderBar(),
+              if (_selecting) _selectionBar(),
               if (_shelfSearchOpen) _shelfSearchBar(),
               _filterBar(),
               _readingRecordBar(),
               Expanded(child: _grid(service)),
             ],
           ),
+        ),
         ),
       ),
     );
@@ -862,10 +875,105 @@ class _ShelfPageState extends State<ShelfPage> {
           'shelf.menu.$i': () => _bookMenu(books[i]),
       });
 
+      _visibleBooks = books;
       // 无封面联网补封面（后台排队，补到自动刷新，找不到留书脊）
       BookCoverService.ensureForShelfItems(books);
       return _shelfMode ? _bookGrid(books) : _bookList(books);
     });
+  }
+
+  void _enterSelecting(NovelShelfItem item) {
+    setState(() {
+      _selecting = true;
+      _selected.add(item.key);
+    });
+  }
+
+  void _exitSelecting() {
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+    });
+  }
+
+  void _toggleSelected(NovelShelfItem item) {
+    setState(() {
+      if (!_selected.remove(item.key)) _selected.add(item.key);
+    });
+  }
+
+  void _selectWhere(bool Function(NovelShelfItem) test) {
+    setState(() {
+      _selected
+        ..clear()
+        ..addAll(_visibleBooks.where(test).map((e) => e.key));
+    });
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selected.isEmpty) return;
+    final n = _selected.length;
+    final ok = await confirmAction(
+      context,
+      content: '删除选中的 $n 本书？已下载正文与本地导入书将一并删除',
+      confirmText: '删除',
+    );
+    if (!ok || !mounted) return;
+    final done = await NovelDownloadService.to.removeMany(_selected);
+    _exitSelecting();
+    SmartDialog.showToast('已删除 $done 本');
+  }
+
+  /// 多选操作行：× 退出 / 已选 N / 全选 / 反选 / 本地 / 在线 / 删除选中
+  Widget _selectionBar() {
+    Widget btn(String label, VoidCallback? onTap, {bool danger = false}) =>
+        TextButton(
+          onPressed: onTap,
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13.5,
+              color: danger ? AppColors.danger : null,
+            ),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 2, 8, 2),
+      child: Row(
+        children: [
+          IconButton(
+            icon: const Icon(Icons.close, size: 20),
+            tooltip: '退出多选',
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            padding: EdgeInsets.zero,
+            onPressed: _exitSelecting,
+          ),
+          Text('已选 ${_selected.length} 本',
+              style: const TextStyle(fontSize: 13.5)),
+          const Spacer(),
+          btn('全选', () => _selectWhere((_) => true)),
+          btn('反选', () {
+            setState(() {
+              final visible = _visibleBooks.map((e) => e.key).toSet();
+              final inverted = visible.difference(_selected);
+              _selected
+                ..removeWhere(visible.contains)
+                ..addAll(inverted);
+            });
+          }),
+          btn('本地', () => _selectWhere((e) => e.kind == ShelfKind.local)),
+          btn('在线', () => _selectWhere((e) => e.kind != ShelfKind.local)),
+          btn('删除选中', _selected.isEmpty ? null : _deleteSelected,
+              danger: true),
+        ],
+      ),
+    );
   }
 
   /// 列表排列（默认，照阅读截图1）：左封面，右书名（右上角
@@ -878,13 +986,18 @@ class _ShelfPageState extends State<ShelfPage> {
       itemBuilder: (_, i) {
         final item = books[i];
         return InkWell(
-          onTap: () => _openBook(item),
-          onLongPress: () => _bookMenu(item),
+          onTap: () => _selecting ? _toggleSelected(item) : _openBook(item),
+          onLongPress: () => _enterSelecting(item),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_selecting)
+                  Checkbox(
+                    value: _selected.contains(item.key),
+                    onChanged: (_) => _toggleSelected(item),
+                  ),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(6),
                   child: SizedBox(
@@ -945,6 +1058,7 @@ class _ShelfPageState extends State<ShelfPage> {
                     ],
                   ),
                 ),
+                if (!_selecting)
                 IconButton(
                   icon: Icon(
                     Icons.more_vert,
@@ -1000,15 +1114,37 @@ class _ShelfPageState extends State<ShelfPage> {
   Widget _gridBook(NovelShelfItem item) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => _openBook(item),
-      onLongPress: () => _bookMenu(item),
+      onTap: () => _selecting ? _toggleSelected(item) : _openBook(item),
+      onLongPress: () => _enterSelecting(item),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: BookCover(coverUrl: item.vodPic, title: item.vodName),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: BookCover(coverUrl: item.vodPic, title: item.vodName),
+                ),
+                if (_selecting)
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: BookTheme.surface.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Checkbox(
+                        value: _selected.contains(item.key),
+                        onChanged: (_) => _toggleSelected(item),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(height: 6),

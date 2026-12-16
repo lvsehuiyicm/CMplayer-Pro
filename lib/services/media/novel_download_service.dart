@@ -581,6 +581,17 @@ class NovelDownloadService extends GetxService {
     } catch (_) {}
   }
 
+  /// 批量删除（书架长按多选，xu 2026-12-16）
+  Future<int> removeMany(Iterable<String> keys) async {
+    var n = 0;
+    for (final key in keys.toList()) {
+      if (!items.containsKey(key)) continue;
+      await remove(key);
+      n++;
+    }
+    return n;
+  }
+
   /// 书架条目站点解析：**运行时站点优先**。存量条目的 site 只存了
   /// SiteTuple 三字段（key/api/ext），`T4Site.fromJson` 对缺失 sourceType
   /// 回落 't4'——py/qjs/drpy3/cms 源会降级走 HTTP 通道，playRaw 打到
@@ -941,6 +952,7 @@ class NovelDownloadService extends GetxService {
 
   Future<void> _saveLocalCover(
       NovelShelfItem item, List<int> bytes, String ext) async {
+    if (!items.containsKey(item.key)) return; // 已删的书不复活
     final file = File(path.join(bookDir(item.key).path, 'cover.$ext'));
     await file.writeAsBytes(bytes, flush: true);
     item.vodPic = 'file://${file.path}';
