@@ -209,9 +209,8 @@ abstract final class LxChartService {
         final ref = out[i];
         final word = ref.id.substring(3);
         final cacheKey = '$platform|$word';
-        var cover = _coverCache[cacheKey];
-        if (cover == null) {
-          cover = '';
+        var cover = _coverCache[cacheKey] ?? '';
+        if (!_coverCache.containsKey(cacheKey)) {
           try {
             final songs = await LxSearchService.search(platform, word)
                 .timeout(const Duration(seconds: 8));
