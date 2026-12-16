@@ -60,10 +60,9 @@ class _NovelReaderViewState extends State<NovelReaderView>
   PageController? _pageController;
 
   String _pageBuildKey = '';
-  int _pageIndex = 0;
   int _pageCount = 1;
 
-  /// 连点翻页目标页：动画未落位时 _pageIndex 还没变，旧版
+  /// 连点翻页目标页：动画未落位时页码还没变，旧版
   /// 快速连点每次都 animate 到同一页（只翻一页）
   int _pageTarget = 0;
   bool _pageAnimating = false;
@@ -660,7 +659,6 @@ class _NovelReaderViewState extends State<NovelReaderView>
           ? ((ratio * pages.length) - 0.5).round().clamp(0, pages.length - 1)
           : 0;
       _pageController = PageController(initialPage: initial);
-      _pageIndex = initial;
       _pageTarget = initial;
       _pageAnimating = false;
       _hasSelection = false;
@@ -691,7 +689,6 @@ class _NovelReaderViewState extends State<NovelReaderView>
       onSelectionAction: _onSelectionAction,
       onSelectionChanged: (v) => _hasSelection = v,
       onPageChanged: (page) {
-        _pageIndex = page;
         if (!_pageAnimating) _pageTarget = page; // 手滑落位同步
         _hasSelection = false;
         _reader.reportScrollRatio((page + 0.5) / _pageCount);

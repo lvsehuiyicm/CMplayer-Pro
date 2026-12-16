@@ -638,6 +638,7 @@ class LxSourceService extends GetxService {
     var remaining = candidates.length;
     var started = 0;
     Timer? headTimer;
+    late final void Function() startRest;
     void finishOne() {
       // 首源抢先窗内快速失败：立刻让其余候选并行补位
       if (started == 1 && candidates.length > 1) startRest();
@@ -663,12 +664,12 @@ class LxSourceService extends GetxService {
       }());
     }
 
-    void startRest() {
+    startRest = () {
       headTimer?.cancel();
       while (started < candidates.length) {
         startOne(candidates[started]);
       }
-    }
+    };
 
     startOne(candidates.first);
     if (candidates.length > 1) {
@@ -934,7 +935,7 @@ class LxSourceService extends GetxService {
   }
 
   /// 封面：pic action 兜底（搜索结果无图时）；失败返回 null。
-  Future<String?> fetchPic(LxMusicInfo info) async {
+  Future<String?> fetchPic(LxMusicInfo info) {
     final errors = <String>[];
     return _raceCandidates<String>(
       _candidates(info.source, 'pic'),

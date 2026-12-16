@@ -554,9 +554,13 @@ class MusicController extends GetxService {
         _publishProgress(force: true);
         return;
       }
-      unawaited(_ensureCore.play().catchError((Object e) {
-        if (!stale()) _onLoadError(track, '$e', seq: seq);
-      }));
+      unawaited(() async {
+        try {
+          await _ensureCore.play();
+        } catch (e) {
+          if (!stale()) _onLoadError(track, '$e', seq: seq);
+        }
+      }());
     } on TimeoutException {
       if (stale()) return; // 旧轮超时不许停新歌的引擎
       unawaited(_ensureCore.stop()); // 超时轮的装载可能仍挂在后台，掐掉防串音

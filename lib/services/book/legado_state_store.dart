@@ -418,7 +418,7 @@ abstract final class LegadoStateStore {
         'path': cookiePath,
         'hostOnly': hostOnly,
         'secure': attrs.containsKey('secure'),
-        if (expiresMs != null) 'expires': expiresMs,
+        'expires': ?expiresMs,
       };
     }
     _schedulePersist();

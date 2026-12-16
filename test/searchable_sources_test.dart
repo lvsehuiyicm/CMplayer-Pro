@@ -188,10 +188,11 @@ void main() {
       ];
       SiteController.to.sites.assignAll(sites);
       SiteController.to.current.value = sites[0];
-      searchController.setOnlyDefault(true);
       // search() 内部 _effectiveSites 为私有：以状态未变验证未发出
       // 搜索（sites 状态表保持空、关键词不落）
-      searchController.search('三体');
+      searchController
+        ..setOnlyDefault(true)
+        ..search('三体');
       expect(searchController.states, isEmpty);
       expect(searchController.keyword.value, isEmpty);
 

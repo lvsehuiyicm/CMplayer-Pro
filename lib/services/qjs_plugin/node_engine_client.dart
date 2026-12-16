@@ -122,9 +122,10 @@ abstract final class NodeEngineChoice {
 
   static void remember(T4Site site) {
     try {
-      final table = Map<dynamic, dynamic>.from(_table());
-      table.remove(site.key); // 旧版单键条目迁移后删除
-      table[identityOf(site)] = fingerprintOf(site.api, site.ext);
+      final table = Map<dynamic, dynamic>.from(_table())
+        // 旧版单键条目迁移后删除
+        ..remove(site.key)
+        ..[identityOf(site)] = fingerprintOf(site.api, site.ext);
       // 封顶防无限增长（源改 api/ext 留下的旧条目）：超限删最旧
       while (table.length > 256) {
         table.remove(table.keys.first);
@@ -910,9 +911,9 @@ abstract final class _NodeEngineProcess {
         bytes[3] != 0x46) {
       throw NodeUnavailable('node24.zip 内 $name 不是有效 ELF');
     }
-    final tmp = File('${args.dirPath}/$name.tmp');
-    tmp.writeAsBytesSync(bytes, flush: true);
-    tmp.renameSync('${args.dirPath}/$name');
+    File('${args.dirPath}/$name.tmp')
+      ..writeAsBytesSync(bytes, flush: true)
+      ..renameSync('${args.dirPath}/$name');
     sizes[name] = bytes.length;
   }
   if (sizes.length != 2) {

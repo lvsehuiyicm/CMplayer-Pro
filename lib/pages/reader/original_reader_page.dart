@@ -1046,9 +1046,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
           if(at<0){
             var stripped=''; var map=[];
             for(var i=0;i<full.length;i++){
-              if(!/\s/.test(full[i])){ stripped+=full[i]; map.push(i); }
+              if(!/\\s/.test(full[i])){ stripped+=full[i]; map.push(i); }
             }
-            var q2=q.replace(/\s+/g,'');
+            var q2=q.replace(/\\s+/g,'');
             var at2=stripped.indexOf(q2);
             if(at2<0 || !q2) return;
             at=map[at2]; end=map[at2+q2.length-1]+1;
