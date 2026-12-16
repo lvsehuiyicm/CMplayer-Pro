@@ -96,6 +96,25 @@ abstract final class LegadoBookService {
     required void Function(int done, int total) onProgress,
     required bool Function() isCancelled,
   }) async {
+    // 粘贴书籍链接：按 bookUrlPattern 认源直达详情（312 源），
+    // 认到就只走匹配源，不再全源搜链接文本
+    final kw = keyword.trim();
+    if (kw.startsWith('http://') || kw.startsWith('https://')) {
+      final matched = matchBookUrl(kw);
+      if (matched.isNotEmpty) {
+        var done = 0;
+        for (final book in matched) {
+          if (isCancelled()) break;
+          try {
+            final info = await fetchInfo(book);
+            if (!isCancelled()) onBatch([info]);
+          } catch (_) {}
+          done++;
+          onProgress(done, matched.length);
+        }
+        return (done, matched.length);
+      }
+    }
     final sources = LegadoSourceService.to.searchable;
     var done = 0;
     var next = 0;
@@ -118,6 +137,23 @@ abstract final class LegadoBookService {
       for (var i = 0; i < _searchConcurrency; i++) worker(),
     ]);
     return (done, sources.length);
+  }
+
+  /// bookUrlPattern 认源：粘贴的书籍地址匹配哪些启用小说源。
+  /// pattern 是正则（Java 式），坏 pattern 跳过不拖垮整批。
+  static List<LegadoBook> matchBookUrl(String url) {
+    final out = <LegadoBook>[];
+    for (final source in LegadoSourceService.to.enabled) {
+      if (source.type != 0) continue;
+      final pattern = source.bookUrlPattern.trim();
+      if (pattern.isEmpty) continue;
+      try {
+        if (RegExp(pattern).hasMatch(url)) {
+          out.add(LegadoBook(source: source, name: url, bookUrl: url));
+        }
+      } catch (_) {}
+    }
+    return out;
   }
 
   // ===== 发现 =====

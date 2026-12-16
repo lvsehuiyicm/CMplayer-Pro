@@ -64,6 +64,17 @@ class _NovelReaderViewState extends State<NovelReaderView>
 
   bool _chromeVisible = false;
 
+  // 点按判定（Pro 0.0.40）：正文每段 SelectableText 的 tap 识别器在手势
+  // 竞技场赢过外层 GestureDetector，点在字上（几乎全屏）菜单不出、只有
+  // 点空白边距才灵。改走 Listener 原始指针：短按小位移即点按，不经竞技
+  // 场；长按（选字）时长超阈值不触发，滑动位移超阈值不触发。
+  int? _tapPointer;
+  Offset _tapDownPos = Offset.zero;
+  DateTime _tapDownAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _hasSelection = false;
+  bool _selectionAtDown = false;
+  int? _buttonPointer;
+
   /// BACK 收栏后等待消费的 KeyUp 尾巴：Android 引擎对**未被消费的 BACK
   /// KeyUp** 兜底 popRoute（标准 KEYCODE_BACK 语义在 up 触发）——chrome
   /// 层 KeyDown 收栏后焦点已回正文，KeyUp 冒泡到 _onKey，不消费会把
@@ -523,13 +534,37 @@ class _NovelReaderViewState extends State<NovelReaderView>
   }
 
   /// 点击三分区（§6.1）：左 1/3 上一页、右 1/3 下一页、中 1/3 chrome
-  void _onPageTap(TapUpDetails d) {
+  void _onPageTap(double dx) {
     final w = MediaQuery.sizeOf(context).width;
-    final dx = d.localPosition.dx;
     if (dx < w / 3) {
       _pageBy(-1);
     } else if (dx > w * 2 / 3) {
       _pageBy(1);
+    } else {
+      _setChrome(!_chromeVisible);
+    }
+  }
+
+  void _onTapPointerDown(PointerDownEvent e) {
+    _stopAutoScrollByTouch();
+    if (_tapPointer != null) return;
+    _tapPointer = e.pointer;
+    _tapDownPos = e.position;
+    _tapDownAt = DateTime.now();
+    _selectionAtDown = _hasSelection;
+  }
+
+  void _onTapPointerUp(PointerUpEvent e) {
+    if (e.pointer != _tapPointer) return;
+    _tapPointer = null;
+    final dt = DateTime.now().difference(_tapDownAt).inMilliseconds;
+    final moved = (e.position - _tapDownPos).distance;
+    // 长按选字（>=400ms）/滑动翻页滚动（位移>=24）/点按消选区/翻章按钮
+    // 都不算点按分区；快速轻点立即开关上下栏或翻页
+    if (dt >= 400 || moved >= 24 || _selectionAtDown) return;
+    if (e.pointer == _buttonPointer) return;
+    if (_paging(_reader.novelSettings.value)) {
+      _onPageTap(e.position.dx);
     } else {
       _setChrome(!_chromeVisible);
     }
@@ -618,6 +653,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
           if (a.chapter == _reader.chapterIndex) a.quote,
       ],
       onSelectionAction: _onSelectionAction,
+      onSelectionChanged: (v) => _hasSelection = v,
       onPageChanged: (page) {
         _pageIndex = page;
         _reader.reportScrollRatio((page + 0.5) / _pageCount);
@@ -1016,13 +1052,13 @@ class _NovelReaderViewState extends State<NovelReaderView>
               else
                 Positioned.fill(
                   child: Listener(
-                    onPointerDown: (_) => _stopAutoScrollByTouch(),
+                    onPointerDown: _onTapPointerDown,
+                    onPointerUp: _onTapPointerUp,
+                    onPointerCancel: (e) {
+                      if (e.pointer == _tapPointer) _tapPointer = null;
+                    },
                     onPointerMove: _onPointerMove,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: paging ? null : () => _setChrome(!_chromeVisible),
-                      onTapUp: paging ? _onPageTap : null,
-                      child: NotificationListener<ScrollNotification>(
+                    child: NotificationListener<ScrollNotification>(
                         onNotification: (n) {
                           if (n is ScrollUpdateNotification ||
                               n is ScrollEndNotification) {
@@ -1065,8 +1101,11 @@ class _NovelReaderViewState extends State<NovelReaderView>
                                       a.quote,
                                 ],
                                 onSelectionAction: _onSelectionAction,
+                                onSelectionChanged: (v) =>
+                                    _hasSelection = v,
+                                onButtonPointer: (id) =>
+                                    _buttonPointer = id,
                               ),
-                      ),
                     ),
                   ),
                 ),
@@ -1239,6 +1278,8 @@ class _ChapterBody extends StatefulWidget {
     required this.reader,
     this.highlights = const [],
     this.onSelectionAction,
+    this.onSelectionChanged,
+    this.onButtonPointer,
   });
 
   final ScrollController scroll;
@@ -1257,6 +1298,8 @@ class _ChapterBody extends StatefulWidget {
   final ReaderController reader;
   final List<String> highlights;
   final void Function(String action, String text)? onSelectionAction;
+  final ValueChanged<bool>? onSelectionChanged;
+  final ValueChanged<int>? onButtonPointer;
 
   @override
   State<_ChapterBody> createState() => _ChapterBodyState();
@@ -1425,9 +1468,13 @@ class _ChapterBodyState extends State<_ChapterBody> {
                       if (i == _paragraphs.length) {
                         return Padding(
                           padding: const EdgeInsets.only(top: 32),
-                          child: _FlipButtons(
-                            reader: widget.reader,
-                            palette: p,
+                          child: Listener(
+                            onPointerDown: (e) =>
+                                widget.onButtonPointer?.call(e.pointer),
+                            child: _FlipButtons(
+                              reader: widget.reader,
+                              palette: p,
+                            ),
                           ),
                         );
                       }
@@ -1452,6 +1499,9 @@ class _ChapterBodyState extends State<_ChapterBody> {
                                 ? SizedBox(height: s.fontSize * s.lineHeight)
                                 : SelectableText.rich(
                                     _highlightSpan(para, bodyStyle),
+                                    onSelectionChanged: (selection, _) =>
+                                        widget.onSelectionChanged?.call(
+                                            !selection.isCollapsed),
                                     contextMenuBuilder:
                                         (menuContext, editableState) =>
                                             _selectionMenu(

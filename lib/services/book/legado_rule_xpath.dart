@@ -510,18 +510,40 @@ extension LegadoRuleXpath on LegadoRule {
     var i = 0;
     while (i < e.length) {
       if (e.startsWith('..', i)) {
-        // 递归下降 ..field
+        // 递归下降 ..field / ..*（全部后代值）/ ..['field']
         i += 2;
-        final m = RegExp(r'^[\w-]+').firstMatch(e.substring(i));
-        if (m == null) break;
-        final field = m.group(0)!;
-        i += field.length;
+        String? field;
+        var all = false;
+        if (i < e.length && e[i] == '*') {
+          all = true;
+          i++;
+        } else if (i < e.length && e[i] == '[') {
+          final end = e.indexOf(']', i);
+          if (end < 0) break;
+          var body = e.substring(i + 1, end).trim();
+          if (body.length >= 2 &&
+              (body.startsWith("'") || body.startsWith('"'))) {
+            body = body.substring(1, body.length - 1);
+          }
+          field = body;
+          i = end + 1;
+        } else {
+          final m = RegExp(r'^[\w-]+').firstMatch(e.substring(i));
+          if (m == null) break;
+          field = m.group(0)!;
+          i += field.length;
+        }
         final next = <Object?>[];
         void walk(Object? v) {
           if (v is Map) {
-            if (v.containsKey(field)) next.add(v[field]);
+            if (all) {
+              next.addAll(v.values);
+            } else if (v.containsKey(field)) {
+              next.add(v[field]);
+            }
             v.values.forEach(walk);
           } else if (v is List) {
+            if (all) next.addAll(v);
             v.forEach(walk);
           }
         }
@@ -562,6 +584,28 @@ extension LegadoRuleXpath on LegadoRule {
           ];
         } else if (body.startsWith('?')) {
           current = _jsonFilter(current, body);
+        } else if (body.contains(':') &&
+            !body.startsWith("'") &&
+            !body.startsWith('"')) {
+          // 切片 [a:b] / [a:b:step]（负数从尾算）
+          current = _jsonSlice(current, body);
+        } else if (body.contains(',')) {
+          // 并集 [0,2] / ['a','b']
+          final next = <Object?>[];
+          for (final part in body.split(',')) {
+            final t = part.trim();
+            if (t.startsWith("'") || t.startsWith('"')) {
+              final field = t.substring(1, t.length - 1);
+              next.addAll([
+                for (final v in current)
+                  if (v is Map && v.containsKey(field)) v[field],
+              ]);
+            } else {
+              final idx = int.tryParse(t);
+              if (idx != null) next.addAll(_jsonIndex(current, idx));
+            }
+          }
+          current = next;
         } else if (body.startsWith("'") || body.startsWith('"')) {
           final field = body.substring(1, body.length - 1);
           current = [
@@ -570,17 +614,7 @@ extension LegadoRuleXpath on LegadoRule {
           ];
         } else {
           final idx = int.tryParse(body);
-          if (idx == null) {
-            current = const [];
-          } else {
-            current = [
-              for (final v in current)
-                if (v is List)
-                  if ((idx < 0 ? v.length + idx : idx) >= 0 &&
-                      (idx < 0 ? v.length + idx : idx) < v.length)
-                    v[idx < 0 ? v.length + idx : idx],
-            ];
-          }
+          current = idx == null ? const [] : _jsonIndex(current, idx);
         }
       } else {
         break;
@@ -590,24 +624,122 @@ extension LegadoRuleXpath on LegadoRule {
     return current.where((v) => v != null).toList();
   }
 
+  static List<Object?> _jsonIndex(List<Object?> current, int idx) {
+    return [
+      for (final v in current)
+        if (v is List)
+          if ((idx < 0 ? v.length + idx : idx) >= 0 &&
+              (idx < 0 ? v.length + idx : idx) < v.length)
+            v[idx < 0 ? v.length + idx : idx],
+    ];
+  }
+
+  static List<Object?> _jsonSlice(List<Object?> current, String body) {
+    final parts = body.split(':');
+    int? num(String t) => t.trim().isEmpty ? null : int.tryParse(t.trim());
+    final start = parts.isNotEmpty ? num(parts[0]) : null;
+    final end = parts.length > 1 ? num(parts[1]) : null;
+    var step = parts.length > 2 ? num(parts[2]) ?? 1 : 1;
+    if (step == 0) step = 1;
+    final out = <Object?>[];
+    for (final v in current) {
+      if (v is! List) continue;
+      final len = v.length;
+      int norm(int? n, int fallback) {
+        if (n == null) return fallback;
+        final x = n < 0 ? len + n : n;
+        return x.clamp(0, len);
+      }
+
+      if (step > 0) {
+        for (var i = norm(start, 0); i < norm(end, len); i += step) {
+          out.add(v[i]);
+        }
+      } else {
+        final from = start == null
+            ? len - 1
+            : (start < 0 ? len + start : start).clamp(-1, len - 1);
+        final to = end == null
+            ? -1
+            : (end < 0 ? len + end : end).clamp(-1, len - 1);
+        for (var i = from; i > to; i += step) {
+          out.add(v[i]);
+        }
+      }
+    }
+    return out;
+  }
+
   static List<Object?> _jsonFilter(List<Object?> current, String body) {
-    // [?(@.field=='v')] / [?(@.field)] 子集
-    final m = RegExp(r'''^\(\s*@\.([\w-]+)\s*(?:==\s*(?:"([^"]*)"|'([^']*)'|([\d.]+)))?\s*\)$''')
-        .firstMatch(body.substring(1));
+    // [?(@.a.b op 'v')]：== != > < >= <= =~（正则）与存在性
+    final m = RegExp(
+      r"^\(\s*@((?:\.[\w-]+|\['[^']+'\]|\[" + '"' + r'[^"]+"\])+)'
+      r'\s*(?:(==|!=|>=|<=|>|<|=~)\s*'
+      r'''(?:"([^"]*)"|'([^']*)'|(-?[\d.]+)))?\s*\)$''',
+    ).firstMatch(body.substring(1));
     if (m == null) return const [];
-    final field = m.group(1)!;
-    final expected = m.group(2) ?? m.group(3) ?? m.group(4);
+    final path = m.group(1)!;
+    final op = m.group(2);
+    final expected = m.group(3) ?? m.group(4) ?? m.group(5);
+    Object? actualOf(Object? item) {
+      var cur = item;
+      final segRe =
+          RegExp(r"\.([\w-]+)|\['([^']+)'\]|\[" + '"' + r'([^"]+)"\]');
+      for (final seg in segRe.allMatches(path)) {
+        final field = seg.group(1) ?? seg.group(2) ?? seg.group(3)!;
+        if (cur is Map) {
+          cur = cur[field];
+        } else {
+          return null;
+        }
+      }
+      return cur;
+    }
+
+    bool hit(Object? actual) {
+      if (op == null) {
+        return actual != null && actual != false && actual != '';
+      }
+      if (actual == null) return op == '!=';
+      if (op == '=~') {
+        try {
+          return RegExp(expected ?? '').hasMatch(actual.toString());
+        } catch (_) {
+          return false;
+        }
+      }
+      final aNum =
+          actual is num ? actual.toDouble() : double.tryParse('$actual');
+      final eNum = double.tryParse(expected ?? '');
+      if (aNum != null && eNum != null) {
+        return switch (op) {
+          '==' => aNum == eNum,
+          '!=' => aNum != eNum,
+          '>' => aNum > eNum,
+          '<' => aNum < eNum,
+          '>=' => aNum >= eNum,
+          '<=' => aNum <= eNum,
+          _ => false,
+        };
+      }
+      final a = actual.toString();
+      final e = expected ?? '';
+      return switch (op) {
+        '==' => a == e,
+        '!=' => a != e,
+        '>' => a.compareTo(e) > 0,
+        '<' => a.compareTo(e) < 0,
+        '>=' => a.compareTo(e) >= 0,
+        '<=' => a.compareTo(e) <= 0,
+        _ => false,
+      };
+    }
+
     final out = <Object?>[];
     for (final v in current) {
       final items = v is List ? v : [v];
       for (final item in items) {
-        if (item is! Map) continue;
-        final actual = item[field];
-        if (expected == null) {
-          if (actual != null && actual != false && actual != '') out.add(item);
-        } else if (actual?.toString() == expected) {
-          out.add(item);
-        }
+        if (item is Map && hit(actualOf(item))) out.add(item);
       }
     }
     return out;

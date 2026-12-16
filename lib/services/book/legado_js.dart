@@ -2,6 +2,7 @@ import 'dart:async' show TimeoutException;
 import 'dart:convert' show base64, utf8;
 
 import 'package:crypto/crypto.dart' show md5;
+import 'package:dio/dio.dart' show Dio, Options, ResponseType;
 import 'package:ds_player/services/book/legado_js_prelude.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
@@ -26,6 +27,7 @@ abstract final class LegadoJs {
   static const _softTimeout = Duration(seconds: 40);
   static String? _cryptoJs;
   static String? _pakoJs;
+  static final _remoteJsLib = <String, String>{};
 
   /// 构造可挂到 [RuleContext.jsEval] 的求值函数。
   /// [content] 为当前页原文（java.getString 预求值用）。
@@ -80,12 +82,13 @@ abstract final class LegadoJs {
       r'CryptoJS|md5|HMac|digest|Cipher|SecretKey|createSymmetric|'
       r'aes|des|encrypt|decrypt|MessageDigest|Mac\.',
       caseSensitive: false,
-    ).hasMatch(js)) {
+    ).hasMatch('$js\n${source.jsLib}')) {
       _cryptoJs ??=
           await rootBundle.loadString('assets/qjs/catlib/crypto-js.js');
       buf.writeln(_cryptoJs);
     }
-    if (js.contains('ZipUtil') || js.contains('unGzip') ||
+    if ('$js\n${source.jsLib}'.contains('ZipUtil') ||
+        js.contains('unGzip') ||
         js.contains('gzip')) {
       _pakoJs ??=
           await rootBundle.loadString('assets/qjs/catlib/pako.min.js');
@@ -104,8 +107,12 @@ abstract final class LegadoJs {
     };
     buf
       ..writeln('globalThis.__legadoInject = ${JsonUtils.encode(inject)};')
-      ..writeln(_prelude)
-      ..writeln('globalThis.__legadoRun(${JsonUtils.encode(js)});');
+      ..writeln(_prelude);
+    // 源自带脚本库 jsLib（31 源）：每次求值前注入，规则 JS 里
+    // 调的库函数才有定义；远程地址形态拉一次缓存（样本全是内嵌）
+    final lib = await _jsLibCode(source);
+    if (lib.isNotEmpty) buf.writeln(lib);
+    buf.writeln('globalThis.__legadoRun(${JsonUtils.encode(js)});');
 
     final Map? res;
     try {
@@ -138,6 +145,60 @@ abstract final class LegadoJs {
       throw LegadoException(payload['error']?.toString() ?? '书源脚本失败');
     }
     return payload['result'];
+  }
+
+  static Future<String> _jsLibCode(LegadoSource source) async {
+    final raw = source.jsLib.trim();
+    if (raw.isEmpty) return '';
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+      return raw;
+    }
+    final cached = _remoteJsLib[raw];
+    if (cached != null) return cached;
+    try {
+      final resp = await Dio().get<String>(
+        raw,
+        options: Options(
+          responseType: ResponseType.plain,
+          receiveTimeout: const Duration(seconds: 15),
+        ),
+      );
+      final code = resp.data ?? '';
+      _remoteJsLib[raw] = code;
+      return code;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// header 是 JS / 带 {{ }} 时求值成请求头表（80 源签名头）。
+  /// 普通 JSON/行式 header 返回 null，由网络层原样解析。
+  static Future<Map<String, String>?> evalHeader(
+    LegadoSource source,
+  ) async {
+    final raw = source.header.trim();
+    final lower = raw.toLowerCase();
+    final isJs = lower.startsWith('@js:') || raw.contains('<js>');
+    if (!isJs && !raw.contains('{{')) return null;
+    final ctx = RuleContext(baseUrl: source.url)
+      ..jsEval = evaluator(source: source, content: '');
+    final text = (await LegadoRule.getString('', raw, ctx)).trim();
+    if (text.isEmpty) return const {};
+    final parsed = JsonUtils.parse(text);
+    if (parsed is Map) {
+      return {
+        for (final e in parsed.entries)
+          e.key.toString(): e.value?.toString() ?? '',
+      };
+    }
+    final out = <String, String>{};
+    for (final line in text.split(RegExp(r'[\n;]'))) {
+      final i = line.indexOf(':');
+      if (i > 0) {
+        out[line.substring(0, i).trim()] = line.substring(i + 1).trim();
+      }
+    }
+    return out;
   }
 
   /// Dart 侧 md5（java.md5Encode 的 JS 实现走 CryptoJS 时用不到，

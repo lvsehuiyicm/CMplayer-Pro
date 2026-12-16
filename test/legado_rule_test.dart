@@ -165,6 +165,25 @@ void main() {
     });
   });
 
+
+    test('切片并集过滤递归通配', () async {
+      const j = '{"list":[{"name":"甲","id":1},{"name":"乙","id":2},'
+          '{"name":"丙","id":3},{"name":"丁","id":4}]}';
+      final slice = await LegadoRule.getElements(j, r'$.list[1:3]', ctx());
+      expect(slice.length, 2);
+      expect(await LegadoRule.getString(slice[0], 'name', ctx()), '乙');
+      final union = await LegadoRule.getElements(j, r'$.list[0,3]', ctx());
+      expect(union.length, 2);
+      final filtered =
+          await LegadoRule.getElements(j, r'$.list[?(@.id>2)]', ctx());
+      expect(filtered.length, 2);
+      final ne =
+          await LegadoRule.getElements(j, r"$.list[?(@.name!='甲')]", ctx());
+      expect(ne.length, 3);
+      final all = await LegadoRule.getElements(j, r'$..*', ctx());
+      expect(all.isNotEmpty, isTrue);
+    });
+
   group('模板与变量', () {
     test('@put/@get', () async {
       final c = ctx();
@@ -181,6 +200,15 @@ void main() {
           'https://a.com/x/z.html');
       expect(LegadoRule.resolveUrl('https://a.com/x/', '//b.com/i.jpg'),
           'https://b.com/i.jpg');
+    });
+
+    test('Java 正则内联标志', () async {
+      expect(
+          await LegadoRule.getString(
+              'Hello World', r'##(?i)hello##你好', ctx()),
+          '你好 World');
+      expect(
+          await LegadoRule.getString('a1b2', r'##\p{L}##', ctx()), '12');
     });
   });
 }

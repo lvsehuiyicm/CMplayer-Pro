@@ -210,7 +210,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 Expanded(
                   child: ClearableTextField(
                     controller: _keyword,
-                    decoration: const InputDecoration(hintText: '书名或作者'),
+                    decoration: const InputDecoration(hintText: '书名、作者或粘贴书籍链接'),
                     onSubmitted: (_) => _search(),
                   ),
                 ),

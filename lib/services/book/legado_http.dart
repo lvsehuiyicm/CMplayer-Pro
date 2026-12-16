@@ -3,6 +3,7 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:charset/charset.dart' show gbk;
 import 'package:dio/dio.dart';
+import 'package:ds_player/services/book/legado_js.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/txt_codec.dart';
@@ -23,6 +24,10 @@ abstract final class LegadoHttp {
 
   static final _cookies = <String, String>{};
 
+  /// concurrentRate 节流状态：每源上次放行时刻 + 串行链
+  static final _rateLast = <String, DateTime>{};
+  static final _rateChain = <String, Future<void>>{};
+
   static const _ua =
       'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
@@ -34,13 +39,22 @@ abstract final class LegadoHttp {
     String? referer,
     Duration timeout = const Duration(seconds: 20),
   }) async {
+    await _throttle(source);
     final (url, option) = splitOption(urlWithOption);
+    // header 是 JS/带模板时先求值（签名头源），失败回落静态解析
+    Map<String, String> sourceHeaders;
+    try {
+      sourceHeaders =
+          await LegadoJs.evalHeader(source) ?? _sourceHeaders(source);
+    } catch (_) {
+      sourceHeaders = _sourceHeaders(source);
+    }
     final headers = <String, String>{
       'User-Agent': _ua,
       'Accept':
           'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
       if (referer != null && referer.isNotEmpty) 'Referer': referer,
-      ..._sourceHeaders(source),
+      ...sourceHeaders,
     };
     final optHeaders = option['headers'];
     if (optHeaders is Map) {
@@ -97,6 +111,30 @@ abstract final class LegadoHttp {
     final text = _decode(bytes, charsetName, resp.headers.value('content-type'));
     final finalUrl = resp.realUri.toString();
     return (text, finalUrl.isEmpty ? url : finalUrl);
+  }
+
+  /// concurrentRate 节流（14 源）：「次数/毫秒」或单数字=间隔毫秒，
+  /// 同源请求按间隔串行放行，防慢站限流把源打死。
+  static Future<void> _throttle(LegadoSource source) async {
+    final raw = source.concurrentRate.trim();
+    if (raw.isEmpty) return;
+    final parts = raw.split('/');
+    final count = parts.length > 1 ? int.tryParse(parts[0].trim()) ?? 1 : 1;
+    final intervalMs = int.tryParse(parts.last.trim()) ?? 0;
+    if (intervalMs <= 0 || count <= 0) return;
+    final gap = Duration(milliseconds: (intervalMs / count).ceil());
+    final key = source.key;
+    final prev = _rateChain[key] ?? Future<void>.value();
+    final mine = prev.then((_) async {
+      final last = _rateLast[key];
+      if (last != null) {
+        final wait = gap - DateTime.now().difference(last);
+        if (wait > Duration.zero) await Future<void>.delayed(wait);
+      }
+      _rateLast[key] = DateTime.now();
+    });
+    _rateChain[key] = mine.catchError((_) {});
+    await mine;
   }
 
   /// 切分地址尾部 ,{选项}（选项可为 JSON5 宽松写法）。

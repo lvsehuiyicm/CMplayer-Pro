@@ -374,7 +374,7 @@ abstract final class LegadoRule {
       var out = s;
       for (final (pat, rep) in pairs) {
         try {
-          final re = RegExp(pat, dotAll: true);
+          final re = _javaRegExp(pat);
           out = firstOnly
               ? out.replaceFirstMapped(re, (m) => _expandRep(rep, m))
               : out.replaceAllMapped(re, (m) => _expandRep(rep, m));
@@ -389,6 +389,48 @@ abstract final class LegadoRule {
       return [for (final e in result) apply(_stringify(e))];
     }
     return apply(_stringify(result));
+  }
+
+
+  /// Java 正则转写（30 源）：内联标志 (?i)/(?s)/(?m) 与作用域
+  /// (?i:...)、\p{...} Unicode 类、\Q...\E 字面、占有量词与
+  /// 原子组降级，Dart RegExp 原生不认这些写法。
+  static RegExp _javaRegExp(String pat) {
+    var p = pat;
+    var caseSensitive = true;
+    var multiLine = false;
+    // 作用域标志 (?i:...) / (?-i:...) -> (?:...)，标志作用全式近似
+    p = p.replaceAllMapped(RegExp(r'\(\?([a-z]*)(?:-([a-z]*))?:'), (m) {
+      final on = m.group(1) ?? '';
+      if (on.contains('i')) caseSensitive = false;
+      if (on.contains('m')) multiLine = true;
+      return '(?:';
+    });
+    // 全局标志 (?i) (?is) (?i-m) 等，出现在式中任意处按全局处理
+    p = p.replaceAllMapped(RegExp(r'\(\?([a-z]*)(?:-([a-z]*))?\)'), (m) {
+      final on = m.group(1) ?? '';
+      final off = m.group(2) ?? '';
+      if (on.contains('i')) caseSensitive = false;
+      if (off.contains('i')) caseSensitive = true;
+      if (on.contains('m')) multiLine = true;
+      if (off.contains('m')) multiLine = false;
+      return '';
+    });
+    // \Q...\E 字面引用
+    p = p.replaceAllMapped(RegExp(r'\\Q(.*?)\\E', dotAll: true),
+        (m) => RegExp.escape(m.group(1) ?? ''));
+    // 原子组 (?>...) 与占有量词 a++ a*+ a?+ a{n,m}+
+    p = p.replaceAll('(?>', '(?:');
+    p = p.replaceAllMapped(
+        RegExp(r'([+*?]|\{\d+(?:,\d*)?\})\+'), (m) => m.group(1)!);
+    final unicode = p.contains(r'\p{') || p.contains(r'\P{');
+    return RegExp(
+      p,
+      dotAll: true,
+      caseSensitive: caseSensitive,
+      multiLine: multiLine,
+      unicode: unicode,
+    );
   }
 
   static String _expandRep(String rep, Match m) {

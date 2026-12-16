@@ -19,6 +19,7 @@ class NovelPageBody extends StatelessWidget {
     required this.onPageChanged,
     this.highlights = const [],
     this.onSelectionAction,
+    this.onSelectionChanged,
   });
 
   final PageController controller;
@@ -29,6 +30,7 @@ class NovelPageBody extends StatelessWidget {
   final ValueChanged<int> onPageChanged;
   final List<String> highlights;
   final void Function(String action, String text)? onSelectionAction;
+  final ValueChanged<bool>? onSelectionChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -52,6 +54,7 @@ class NovelPageBody extends StatelessWidget {
           textColor: palette.text,
           highlights: highlights,
           onSelectionAction: onSelectionAction,
+          onSelectionChanged: onSelectionChanged,
         );
         return cover
             ? _PinnedPage(controller: controller, index: i, child: page)
@@ -69,6 +72,7 @@ Widget buildReaderPageContent({
   required Color textColor,
   List<String> highlights = const [],
   void Function(String action, String text)? onSelectionAction,
+  ValueChanged<bool>? onSelectionChanged,
 }) {
   return Padding(
     // 版心三向边距 + 4：与排版 viewport 扣除一致（view 层计算处同式）
@@ -95,6 +99,8 @@ Widget buildReaderPageContent({
                         : null,
                   ),
                   maxLines: 1,
+                  onSelectionChanged: (selection, _) =>
+                      onSelectionChanged?.call(!selection.isCollapsed),
                   textDirection: TextDirection.ltr,
                   contextMenuBuilder: (menuContext, editableState) {
                     final selection =

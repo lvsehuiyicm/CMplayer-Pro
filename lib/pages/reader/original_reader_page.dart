@@ -1513,9 +1513,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                             document.addEventListener('touchend',function(e){
                               if(window.__cmPaged) return;
                               var t=e.changedTouches[0];
-                              if(Date.now()-st<250 &&
-                                 Math.abs(t.clientX-sx)<10 &&
-                                 Math.abs(t.clientY-sy)<10 &&
+                              if(Date.now()-st<400 &&
+                                 Math.abs(t.clientX-sx)<24 &&
+                                 Math.abs(t.clientY-sy)<24 &&
                                  !window.getSelection().toString() &&
                                  !(e.target && e.target.tagName==='IMG') &&
                                  !(e.target && e.target.closest &&

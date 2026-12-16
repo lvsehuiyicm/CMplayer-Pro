@@ -27,11 +27,57 @@ abstract final class LegadoJsPrelude {
     getLoginHeader: function () { return vars.__loginHeader || ''; },
     putLoginInfo: function (v) { vars.__loginInfo = String(v); },
     getLoginInfo: function () { return vars.__loginInfo || ''; },
+    getLoginInfoMap: function () {
+      try { return JSON.parse(vars.__loginInfo || '{}'); }
+      catch (e) { return {}; }
+    },
+    getLoginHeaderMap: function () {
+      try { return JSON.parse(vars.__loginHeader || '{}'); }
+      catch (e) { return {}; }
+    },
+    removeLoginHeader: function () { vars.__loginHeader = ''; },
+    refreshExplore: function () {},
+    refreshJSLib: function () {},
+    putConcurrent: function () {},
+    get: function (k) { return vars['source:' + k] || ''; },
+    put: function (k, v) { vars['source:' + k] = String(v); },
   };
   globalThis.cookie = {
     getCookie: function () { return vars.__cookie || ''; },
     setCookie: function (u, c) { vars.__cookie = String(c == null ? u : c); },
     removeCookie: function () { vars.__cookie = ''; },
+    getKey: function (url, key) {
+      var pairs = (vars.__cookie || '').split(';');
+      for (var i = 0; i < pairs.length; i++) {
+        var kv = pairs[i].split('=');
+        if (kv[0] && kv[0].trim() === String(key)) {
+          return kv.slice(1).join('=').trim();
+        }
+      }
+      return '';
+    },
+    setWebCookie: function (u, c) {
+      vars.__cookie = String(c == null ? u : c);
+    },
+    mapToCookie: function (map) {
+      if (!map) return '';
+      if (typeof map === 'string') return map;
+      return Object.keys(map).map(function (k) {
+        return k + '=' + map[k];
+      }).join('; ');
+    },
+    replaceCookie: function (cookieStr, map) {
+      var out = {};
+      String(cookieStr || '').split(';').forEach(function (pair) {
+        var i = pair.indexOf('=');
+        if (i > 0) out[pair.substring(0, i).trim()] =
+          pair.substring(i + 1).trim();
+      });
+      if (map && typeof map === 'object') {
+        Object.keys(map).forEach(function (k) { out[k] = map[k]; });
+      }
+      return globalThis.cookie.mapToCookie(out);
+    },
   };
   globalThis.cache = {
     get: function (k) { var v = vars['cache:' + k]; return v == null ? null : v; },
@@ -1104,6 +1150,16 @@ abstract final class LegadoJsPrelude {
     webview: function (html, url, js) {
       return globalThis.java.webView(html, url, js);
     },
+    importScript: function (url) {
+      var code = httpSync(url, 'GET', null, null);
+      if (code) (0, eval)(code);
+      return code;
+    },
+    base64Decoder: function (s) { return b64DecodeBytes(s); },
+    createAsymmetricCrypto: function () {
+      throw new Error('非对称加密暂不支持');
+    },
+    searchBook: function () { return []; },
     copyText: function () {},
     openVideoPlayer: function () {},
     toast: function () {},

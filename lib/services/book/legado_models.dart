@@ -21,6 +21,8 @@ class LegadoSource {
   String get header => _s('header');
   String get loginUrl => _s('loginUrl');
   String get bookUrlPattern => _s('bookUrlPattern');
+  String get jsLib => _s('jsLib');
+  String get concurrentRate => _s('concurrentRate');
 
   /// 唯一键：源地址（同址重复导入以新替旧）
   String get key => url;

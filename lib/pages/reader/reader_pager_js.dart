@@ -465,8 +465,8 @@ const String kReaderPagerJs = r'''
         dragging=false;
         return;
       }
-      if(dt<300 && Math.abs(t.clientX-sx)<10 &&
-         Math.abs(t.clientY-sy)<10 &&
+      if(dt<400 && Math.abs(t.clientX-sx)<24 &&
+         Math.abs(t.clientY-sy)<24 &&
          !S.hasSel){
         if(e.target && e.target.tagName==='IMG' && e.target.src){
           call('cmImage',e.target.src);
