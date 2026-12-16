@@ -109,7 +109,7 @@ abstract final class LxChartService {
       LxPlatform.tx => _txCharts(),
       LxPlatform.wy => _wyCharts(),
       LxPlatform.kg => _kgCharts(),
-      _ => throw LxException('暂不支持${LxPlatform.nameOf(platform)}榜单'),
+      _ => Future.value(_curatedRefs(platform, chart: true)),
     };
   }
 
@@ -126,7 +126,7 @@ abstract final class LxChartService {
       LxPlatform.tx => _txPlaylists(category),
       LxPlatform.wy => _wyPlaylists(category),
       LxPlatform.kg => _kgPlaylists(),
-      _ => throw LxException('暂不支持${LxPlatform.nameOf(platform)}歌单'),
+      _ => Future.value(_curatedRefs(platform, chart: false)),
     };
   }
 
@@ -138,8 +138,43 @@ abstract final class LxChartService {
       LxPlatform.wy => _wyPlaylistSongs(ref.id),
       LxPlatform.kg =>
         ref.isChart ? _kgRankSongs(ref.id) : _kgPlaylistSongs(ref.id),
-      _ => throw LxException('暂不支持${ref.platformName}歌单'),
+      // 其余平台精选入口 id='kw:关键词'，点开按该平台搜索出歌
+      _ => ref.id.startsWith('kw:')
+          ? LxSearchService.search(ref.platform, ref.id.substring(3))
+          : Future.value(const <LxMusicInfo>[]),
     };
+  }
+
+  /// 无公开榜单/歌单端点的平台（mg/qs/jo/joox/bl/sd/未知/
+  /// local，xu 2026-12-16 全部接上）：给精选关键词入口，
+  /// 点开走该平台搜索（音源 search 动作/公开端点/本地过滤），
+  /// 页面有内容、能播，不再报错。local 入口搜本地曲目。
+  static List<LxPlaylistRef> _curatedRefs(String platform,
+      {required bool chart}) {
+    if (platform == LxPlatform.local) {
+      return const [
+        LxPlaylistRef(
+            platform: LxPlatform.local,
+            id: 'kw:',
+            name: '全部本地歌曲',
+            desc: '本地曲目',
+            isChart: true),
+      ];
+    }
+    final name = LxPlatform.nameOf(platform);
+    final words = chart
+        ? const ['热门歌曲', '流行音乐', '抖音热歌', '经典老歌', '伤感情歌']
+        : const ['热门', '短视频', '经典', '情歌', '伤感', '怀旧'];
+    return [
+      for (final w in words)
+        LxPlaylistRef(
+          platform: platform,
+          id: 'kw:$w',
+          name: '$name · $w',
+          desc: chart ? '按「$w」精选' : '「$w」精选歌单',
+          isChart: chart,
+        ),
+    ];
   }
 
   /// 从网络歌单导入（Pro 0.0.10）：[input] 为歌单链接或 id，

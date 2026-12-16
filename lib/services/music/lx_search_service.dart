@@ -2,7 +2,9 @@ import 'dart:convert' show utf8;
 
 import 'package:ds_player/http/app_http_client.dart';
 import 'package:ds_player/services/music/lx_host.dart' show LxException;
+import 'package:ds_player/services/music/local_music_service.dart';
 import 'package:ds_player/services/music/lx_models.dart';
+import 'package:ds_player/services/music/lx_source_service.dart';
 import 'package:ds_player/utils/json_utils.dart';
 
 /// 平台搜索（LX 协议里搜索不走音源，由宿主直连平台公开搜索接口，
@@ -32,8 +34,10 @@ abstract final class LxSearchService {
       LxPlatform.tx => _searchTx(kw, page),
       LxPlatform.wy => _searchWy(kw, page),
       LxPlatform.kg => _searchKg(kw, page),
-      _ => throw LxException(
-          '暂不支持${LxPlatform.nameOf(platform)}搜索'),
+      // 其余全部平台（mg/qs/jo/joox/bl/sd/未知/local，xu
+      // 2026-12-16「把所有的都接上」）：先走当前音源 handler
+      // 的 search 动作，再走公开端点兜底
+      _ => _searchOther(platform, kw, page),
     };
   }
 
@@ -340,6 +344,161 @@ abstract final class LxSearchService {
           'sqhash': item['sqhash']?.toString() ?? '',
           'albumId': item['album_id']?.toString() ?? '',
         },
+      ));
+    }
+    return out;
+  }
+
+  // ===== 其余平台 mg/qs/jo/joox/bl/sd/未知/local =====
+  // 顺序：本地曲目过滤（local）→ 音源 search 动作（聚合源
+  // 声明了 search 的平台靠它，含 qs/sd 等无公开端点的）→
+  // 公开端点（咪咕/JOOX/哔哩 LX 本体同款形态）。全无结果
+  // 如实返回空，搜索页显暂无结果，不造假。
+  static Future<List<LxMusicInfo>> _searchOther(
+      String platform, String kw, int page) async {
+    if (platform == LxPlatform.local) return _searchLocal(kw);
+    try {
+      final via = await LxSourceService.to
+          .searchViaSource(platform, kw, page)
+          .timeout(const Duration(seconds: 25));
+      if (via.isNotEmpty) return via;
+    } catch (_) {}
+    try {
+      return switch (platform) {
+        LxPlatform.mg => await _searchMg(kw, page),
+        LxPlatform.jo || LxPlatform.joox => await _searchJoox(platform, kw, page),
+        LxPlatform.bl => await _searchBl(kw, page),
+        _ => const <LxMusicInfo>[],
+      };
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<LxMusicInfo> _searchLocal(String kw) {
+    final q = kw.toLowerCase();
+    return [
+      for (final t in LocalMusicService.to.tracks)
+        if (t.title.toLowerCase().contains(q) ||
+            t.artist.toLowerCase().contains(q) ||
+            t.url.toLowerCase().contains(q))
+          LxMusicInfo(
+            source: LxPlatform.local,
+            songmid: t.url,
+            name: t.title,
+            singer: t.artist,
+            img: t.cover ?? '',
+            durationSec: t.durationMs ~/ 1000,
+            interval: _interval(t.durationMs ~/ 1000),
+            qualitys: const ['128k'],
+            raw: {'path': t.url, 'url': t.url},
+          ),
+    ];
+  }
+
+  // 咪咕 mg：LX 本体同款 scr_search_tag，musics[] 字段
+  // songName/singerName/albumName/copyrightId/picM/时长。
+  // VM 出口连不上该域未实测（2026-12-16 curl HTTP 000），
+  // 形态照 LX 本体，音源 search 动作排在它前面。
+  static Future<List<LxMusicInfo>> _searchMg(String kw, int page) async {
+    final url = 'https://m.music.migu.cn/migu/remoting/scr_search_tag'
+        '?rows=$pageSize&type=2&keyword=${Uri.encodeComponent(kw)}'
+        '&pgc=$page';
+    final json = JsonUtils.parseMap(await _getText(url, headers: const {
+      'referer': 'https://m.music.migu.cn/',
+    }));
+    final list = json?['musics'];
+    if (list is! List) return const [];
+    final out = <LxMusicInfo>[];
+    for (final item in list.whereType<Map>()) {
+      final id = (item['copyrightId'] ?? item['songId'] ?? '').toString();
+      if (id.isEmpty) continue;
+      out.add(LxMusicInfo(
+        source: LxPlatform.mg,
+        songmid: id,
+        name: _unescapeHtml((item['songName'] ?? '').toString()),
+        singer: _unescapeHtml((item['singerName'] ?? '').toString()),
+        albumName: _unescapeHtml((item['albumName'] ?? '').toString()),
+        img: (item['picM'] ?? item['picS'] ?? '').toString(),
+        qualitys: const ['128k', '320k', 'flac'],
+        raw: {
+          'copyrightId': id,
+          'songId': (item['songId'] ?? '').toString(),
+          'hash': id,
+        },
+      ));
+    }
+    return out;
+  }
+
+  // JOOX jo/joox：openjoox search/track，tracks[] 字段
+  // id/name/artist_list/album/image。VM 出口未通未实测。
+  static Future<List<LxMusicInfo>> _searchJoox(
+      String platform, String kw, int page) async {
+    final url = 'https://api-jooxtt.sanook.com/openjoox/v3/search/track'
+        '?country=hk&lang=zh_TW&key=${Uri.encodeComponent(kw)}'
+        '&limit=$pageSize&page=${page - 1}';
+    final json = JsonUtils.parseMap(await _getText(url));
+    final tracks = json?['tracks'] ?? json?['data'];
+    final list = tracks is Map ? tracks['items'] ?? tracks['list'] : tracks;
+    if (list is! List) return const [];
+    final out = <LxMusicInfo>[];
+    for (final item in list.whereType<Map>()) {
+      final id = (item['id'] ?? '').toString();
+      if (id.isEmpty) continue;
+      final artists = item['artist_list'] ?? item['artists'];
+      final singer = artists is List
+          ? artists
+              .map((e) => e is Map ? (e['name'] ?? '').toString() : '$e')
+              .where((e) => e.isNotEmpty)
+              .join('、')
+          : (item['artist'] ?? '').toString();
+      final album = item['album'];
+      final dur = int.tryParse('${item['duration'] ?? ''}') ?? 0;
+      out.add(LxMusicInfo(
+        source: platform,
+        songmid: id,
+        name: _unescapeHtml((item['name'] ?? '').toString()),
+        singer: _unescapeHtml(singer),
+        albumName: album is Map
+            ? (album['name'] ?? '').toString()
+            : (album ?? '').toString(),
+        interval: _interval(dur),
+        durationSec: dur,
+        img: (item['image'] ?? item['cover'] ?? '').toString(),
+        qualitys: const ['128k', '320k'],
+        raw: {'hash': id},
+      ));
+    }
+    return out;
+  }
+
+  // 哔哩哔哩 bl：站内视频搜索（音乐区投稿），bvid 作 songmid，
+  // 播放解析走音源 handler。VM 出口未通未实测。
+  static Future<List<LxMusicInfo>> _searchBl(String kw, int page) async {
+    final url = 'https://api.bilibili.com/x/web-interface/search/type'
+        '?search_type=video&keyword=${Uri.encodeComponent(kw)}&page=$page';
+    final json = JsonUtils.parseMap(await _getText(url, headers: const {
+      'referer': 'https://www.bilibili.com/',
+    }));
+    final data = json?['data'];
+    final list = data is Map ? data['result'] : null;
+    if (list is! List) return const [];
+    final out = <LxMusicInfo>[];
+    for (final item in list.whereType<Map>()) {
+      final bvid = (item['bvid'] ?? '').toString();
+      if (bvid.isEmpty) continue;
+      final pic = (item['pic'] ?? '').toString();
+      out.add(LxMusicInfo(
+        source: LxPlatform.bl,
+        songmid: bvid,
+        name: _unescapeHtml(
+            (item['title'] ?? '').toString().replaceAll(RegExp(r'<[^>]+>'), '')),
+        singer: _unescapeHtml((item['author'] ?? '').toString()),
+        interval: (item['duration'] ?? '').toString(),
+        img: pic.startsWith('//') ? 'https:$pic' : pic,
+        qualitys: const ['128k'],
+        raw: {'bvid': bvid, 'hash': bvid},
       ));
     }
     return out;

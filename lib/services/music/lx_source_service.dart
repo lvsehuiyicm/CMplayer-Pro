@@ -156,6 +156,14 @@ class LxSourceService extends GetxService {
   List<String> get currentDeclaredKeys =>
       [for (final d in current?.declared ?? const []) d.key];
 
+  /// 当前音源声明的平台名（未知 key 如 sd 用音源自己报的名字）
+  String declaredNameOf(String key) {
+    for (final d in current?.declared ?? const <LxDeclaredSource>[]) {
+      if (d.key == key && d.name.isNotEmpty) return d.name;
+    }
+    return LxPlatform.fullNameOf(key);
+  }
+
   /// 切换当前音源：选中即启用并落盘，下一次解析起先用它；
   /// 平台下拉随新音源声明变，当前平台不支持时自动校正
   void setCurrent(LxSourceEntry entry) {
@@ -473,6 +481,89 @@ class LxSourceService extends GetxService {
       }
     }
     return null;
+  }
+
+  /// 搜索走音源 handler 的 search 动作（聚合源扩展协议，
+  /// 样本 qs/jo/bl/mg 等声明了 search）：info 带 key/keyword/
+  /// limit/page 多种叫法，返回列表形态各源不一，宽容解析。
+  /// 无源支持/全失败返回空列表，由调用方走公开端点兜底。
+  Future<List<LxMusicInfo>> searchViaSource(
+      String platform, String keyword, int page) async {
+    for (final entry in _candidates(platform, 'search')) {
+      try {
+        final script = await readScript(entry);
+        if (script == null) continue;
+        final outcome = await LxHost.request(
+          script: script,
+          scriptInfo: _scriptInfo(entry, script),
+          source: platform,
+          action: 'search',
+          musicInfo: const {},
+          extraInfo: {
+            'key': keyword,
+            'keyword': keyword,
+            'limit': 30,
+            'page': page,
+          },
+        );
+        final list = _parseSearchResult(platform, outcome.result);
+        if (list.isNotEmpty) return list;
+      } catch (_) {}
+    }
+    return const [];
+  }
+
+  List<LxMusicInfo> _parseSearchResult(String platform, Object? raw) {
+    Object? list = raw;
+    if (raw is Map) {
+      list = raw['list'] ?? raw['data'] ?? raw['songs'] ?? raw['result'];
+      if (list is Map) list = list['list'] ?? list['songs'];
+    }
+    if (list is! List) return const [];
+    final out = <LxMusicInfo>[];
+    for (final item in list.whereType<Map>()) {
+      final mid = (item['songmid'] ??
+              item['id'] ??
+              item['hash'] ??
+              item['mid'] ??
+              item['copyrightId'] ??
+              '')
+          .toString();
+      final name = (item['name'] ?? item['title'] ?? item['songname'] ?? '')
+          .toString();
+      if (mid.isEmpty || name.isEmpty) continue;
+      final singerRaw = item['singer'] ?? item['artist'] ?? item['author'];
+      final singer = singerRaw is List
+          ? singerRaw
+              .map((e) => e is Map ? (e['name'] ?? '').toString() : '$e')
+              .where((e) => e.isNotEmpty)
+              .join('、')
+          : (singerRaw ?? '').toString();
+      final albumRaw = item['albumName'] ?? item['album'];
+      final dur = item['durationSec'] is num
+          ? (item['durationSec'] as num).toInt()
+          : int.tryParse('${item['duration'] ?? ''}') ?? 0;
+      out.add(LxMusicInfo(
+        source: platform,
+        songmid: mid,
+        name: name,
+        singer: singer,
+        albumName: albumRaw is Map
+            ? (albumRaw['name'] ?? '').toString()
+            : (albumRaw ?? '').toString(),
+        interval: (item['interval'] ?? '').toString(),
+        durationSec: dur,
+        img: (item['img'] ?? item['pic'] ?? item['cover'] ?? '').toString(),
+        qualitys: const ['128k', '320k', 'flac'],
+        raw: {
+          for (final e in item.entries)
+            if (e.value is String || e.value is num || e.value is bool)
+              e.key.toString(): e.value,
+          'hash': mid,
+        },
+      ));
+    }
+    return out;
   }
 
   /// 歌词：逐个支持 lyric 的音源尝试；全失败返回 null（不挡播放）。

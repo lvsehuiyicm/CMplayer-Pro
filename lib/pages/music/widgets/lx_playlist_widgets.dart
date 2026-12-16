@@ -84,11 +84,10 @@ class LxPlatformChips extends StatelessWidget {
 }
 
 
-/// 平台切换钮（xu 2026-12-15 纠正）：下拉按当前 LX 音源
-/// 声明动态列它支持的全部平台，不再写死四家；有浏览端点
-/// 的可选，咪咕/本地/未知平台禁用注明「暂不支持浏览」，
-/// 当前音源没声明的禁用注明「当前音源不支持」。音源本身
-/// 的切换在音乐设置→音源管理（照旧）。
+/// 平台切换钮（xu 2026-12-15/16 纠正）：下拉只列当前
+/// LX 音源声明的全部平台，声明了的全部可选，不再有灰掉
+/// 的「暂不支持浏览/当前音源不支持」行；未知 key 名字用
+/// 音源声明的 name。音源本身切换在音乐设置→音源管理。
 class LxPlatformSwitcher extends StatelessWidget {
   const LxPlatformSwitcher({super.key});
 
@@ -98,6 +97,10 @@ class LxPlatformSwitcher extends StatelessWidget {
     LxPlatform.kw: Color(0xFFF08A24),
     LxPlatform.tx: Color(0xFF2EA05A),
     LxPlatform.mg: Color(0xFF8E44AD),
+    LxPlatform.qs: Color(0xFF00B8A9),
+    LxPlatform.joox: Color(0xFF7C4DFF),
+    LxPlatform.jo: Color(0xFF7C4DFF),
+    LxPlatform.bl: Color(0xFFFB7299),
     LxPlatform.local: Color(0xFF7A7A7A),
   };
 
@@ -106,11 +109,8 @@ class LxPlatformSwitcher extends StatelessWidget {
     return Obx(() {
       final current = lxCurrentPlatform.value;
       final svc = LxSourceService.to;
-      // 同步段读 Rx：切音源/声明变化时下拉跟着变
       final source = svc.current;
-      final declared = svc.currentDeclaredKeys;
-      final hasDeclared = declared.isNotEmpty;
-      final keys = lxPlatformKeysForDeclared(declared);
+      final keys = lxPlatformKeysForDeclared(svc.currentDeclaredKeys);
       return PopupMenuButton<String>(
         tooltip: '切换平台',
         initialValue: current,
@@ -125,10 +125,8 @@ class LxPlatformSwitcher extends StatelessWidget {
               style: TextStyle(fontSize: 12, color: AppColors.text3),
             ),
           ),
-          for (final p in keys) _item(p, current, declared, hasDeclared),
+          for (final p in keys) _item(p, current, svc),
         ],
-        // 胶囊形与旁边歌单/排行榜一致（xu 2026-12-15：不要圆形）：
-        // 同 padding/字号/圆角，底色保留平台色区分当前平台
         child: Container(
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(vertical: 7),
@@ -147,7 +145,6 @@ class LxPlatformSwitcher extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              // 下拉箭头：一看就知道能选（xu 2026-12-15）
               const Icon(Icons.arrow_drop_down_rounded,
                   size: 18, color: Colors.white),
             ],
@@ -158,33 +155,17 @@ class LxPlatformSwitcher extends StatelessWidget {
   }
 
   PopupMenuItem<String> _item(
-    String p,
-    String current,
-    List<String> declared,
-    bool hasDeclared,
-  ) {
-    final supported = !hasDeclared || declared.contains(p);
-    final browseable = lxPlatformBrowseable(p);
-    final enabled = supported && browseable;
-    final note = !supported
-        ? '当前音源不支持'
-        : !browseable
-            ? '暂不支持浏览'
-            : '';
-    final dim = enabled ? null : AppColors.text3;
+      String p, String current, LxSourceService svc) {
+    final label = svc.declaredNameOf(p);
     return PopupMenuItem<String>(
       value: p,
-      enabled: enabled,
       child: Row(
         children: [
           CircleAvatar(
             radius: 11,
-            backgroundColor:
-                (_dotColors[p] ?? AppColors.primary).withValues(
-              alpha: enabled ? 1 : 0.35,
-            ),
+            backgroundColor: _dotColors[p] ?? AppColors.primary,
             child: Text(
-              LxPlatform.shortNameOf(p).substring(0, 1),
+              label.substring(0, 1),
               style: const TextStyle(
                   fontSize: 11,
                   color: Colors.white,
@@ -193,20 +174,14 @@ class LxPlatformSwitcher extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Text(
-            LxPlatform.fullNameOf(p),
+            label,
             style: TextStyle(
               fontSize: 14,
-              color: dim ??
-                  (p == current ? AppColors.primary : AppColors.text1),
+              color: p == current ? AppColors.primary : AppColors.text1,
               fontWeight:
                   p == current ? FontWeight.w600 : FontWeight.w400,
             ),
           ),
-          if (note.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            Text(note,
-                style: TextStyle(fontSize: 11, color: AppColors.text3)),
-          ],
           if (p == current) ...[
             const SizedBox(width: 24),
             Icon(Icons.check_rounded, size: 18, color: AppColors.primary),
@@ -216,6 +191,79 @@ class LxPlatformSwitcher extends StatelessWidget {
     );
   }
 }
+
+/// 歌单封面卡、榜单行、播放量文案。
+
+const lxBrowsePlatforms = lxBrowsePlatformKeys;
+
+/// 播放量文案：12345 → 1.2万，123456789 → 1.2亿
+String playCountText(int count) {
+  if (count <= 0) return '';
+  if (count >= 100000000) {
+    return '${(count / 100000000).toStringAsFixed(1)}亿';
+  }
+  if (count >= 10000) return '${(count / 10000).toStringAsFixed(1)}万';
+  return '$count';
+}
+
+/// 平台切换行（酷我/QQ音乐/网易云）
+class LxPlatformChips extends StatelessWidget {
+  const LxPlatformChips({
+    super.key,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Row(
+        children: [
+          for (final p in lxBrowsePlatforms)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: DsFocusable(
+                showBadge: false,
+                borderRadius: 999,
+                focusFill: true,
+                onActivate: () => onSelected(p),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onSelected(p),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 6),
+                    decoration: BoxDecoration(
+                      color:
+                          selected == p ? AppColors.primary : AppColors.bgHover,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      LxPlatform.nameOf(p),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: selected == p
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                        color: selected == p
+                            ? AppColors.bgSurface
+                            : AppColors.text2,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 
 /// 歌单封面（空图给音符占位）
 class LxCoverBox extends StatelessWidget {

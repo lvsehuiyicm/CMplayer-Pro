@@ -197,13 +197,21 @@ class _LxSearchPageState extends State<LxSearchPage> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
         child: Row(
           children: [
-            for (final p in platforms)
-              chip(LxPlatform.nameOf(p), platform == p, () {
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final p in platforms)
+              chip(LxSourceService.to.declaredNameOf(p), platform == p, () {
                 if (_platform.value == p) return;
                 _platform.value = p;
                 if (_lastKeyword.isNotEmpty) unawaited(_search());
               }),
-            const Spacer(),
+                  ],
+                ),
+              ),
+            ),
             PopupMenuButton<String>(
               tooltip: '音质',
               initialValue: quality,

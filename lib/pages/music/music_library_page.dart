@@ -53,10 +53,15 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   /// 「播放全部」点按即时反馈（xu 2026-12-15 实锤点了没变化：
   /// 首曲已在播时重装同曲画面几乎不变、又无提示，看着像没反应）
   bool _playAllFlash = false;
+
+  /// 本地搜索（xu 2026-12-16）：按歌名/歌手/文件名过滤
+  final _localQuery = ''.obs;
+  final _localSearchCtrl = TextEditingController();
   Timer? _playAllFlashTimer;
 
   void _flashPlayAll() {
     _playAllFlashTimer?.cancel();
+    _localSearchCtrl.dispose();
     setState(() => _playAllFlash = true);
     _playAllFlashTimer = Timer(const Duration(milliseconds: 700), () {
       if (mounted) setState(() => _playAllFlash = false);
@@ -292,6 +297,11 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
             ),
           ),
           _actionRow(tracks.length),
+          if (shown.isEmpty)
+            const Expanded(
+              child: Center(child: Text('没有找到匹配的本地歌曲')),
+            )
+          else
           Expanded(
             child: ListView.builder(
               // 底部 90 预留（迷你播放条）+ 系统导航栏 inset（条自身已避让，
@@ -587,20 +597,53 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           ),
         );
       }
+      final q = _localQuery.value.trim().toLowerCase();
+      final shown = q.isEmpty
+          ? tracks
+          : tracks
+              .where((t) =>
+                  t.title.toLowerCase().contains(q) ||
+                  t.artist.toLowerCase().contains(q) ||
+                  t.url.toLowerCase().contains(q))
+              .toList();
       return Column(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: TextField(
+              controller: _localSearchCtrl,
+              onChanged: (v) => _localQuery.value = v,
+              decoration: InputDecoration(
+                hintText: '搜索本地歌曲、歌手…',
+                prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                suffixIcon: q.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () {
+                          _localSearchCtrl.clear();
+                          _localQuery.value = '';
+                        },
+                      ),
+                isDense: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+          ),
           // 文件夹卡/共N首行已去掉（xu 2026-12-15 红框整块）；
           // 选文件夹/雷达/扫描三个图标挪进播放全部这一行
-          _actionRow(tracks.length, localIcons: true),
+          _actionRow(shown.length, localIcons: true),
           Expanded(
             child: ListView.builder(
               // 底部 90 预留（迷你播放条）+ 系统导航栏 inset（条自身已避让，
               // 三大金刚虚拟键机型，2026-10-17 全仓排查）
               padding: EdgeInsets.fromLTRB(
                   12, 4, 12, 90 + MediaQuery.paddingOf(context).bottom),
-              itemCount: tracks.length,
+              itemCount: shown.length,
               itemBuilder: (context, i) {
-                final t = tracks[i];
+                final t = shown[i];
                 return Obx(() {
                   final c = MusicController.to;
                   final idx = c.index.value;

@@ -10,6 +10,10 @@ abstract final class LxPlatform {
   static const kg = 'kg';
   static const mg = 'mg';
   static const local = 'local';
+  static const qs = 'qs';
+  static const jo = 'jo';
+  static const joox = 'joox';
+  static const bl = 'bl';
 
   static const names = <String, String>{
     kw: '酷我',
@@ -18,6 +22,10 @@ abstract final class LxPlatform {
     kg: '酷狗',
     mg: '咪咕',
     local: '本地',
+    qs: '汽水',
+    jo: 'JOOX',
+    joox: 'JOOX',
+    bl: '哔哩哔哩',
   };
 
   static String nameOf(String key) => names[key] ?? key;
@@ -30,6 +38,10 @@ abstract final class LxPlatform {
     kg: '酷狗',
     mg: '咪咕',
     local: '本地',
+    qs: '汽水',
+    jo: 'JOOX',
+    joox: 'JOOX',
+    bl: '哔哩',
   };
 
   static String shortNameOf(String key) => shortNames[key] ?? key;
@@ -41,6 +53,11 @@ abstract final class LxPlatform {
     wy: '网易云音乐',
     kg: '酷狗音乐',
     mg: '咪咕音乐',
+    local: '本地音乐',
+    qs: '汽水音乐',
+    jo: 'JOOX音乐',
+    joox: 'JOOX音乐',
+    bl: '哔哩哔哩',
   };
 
   static String fullNameOf(String key) => fullNames[key] ?? nameOf(key);

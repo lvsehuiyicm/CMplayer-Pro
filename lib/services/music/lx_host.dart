@@ -71,6 +71,7 @@ abstract final class LxHost {
     required String action,
     required Map<String, Object?> musicInfo,
     String? quality,
+    Map<String, Object?> extraInfo = const {},
   }) =>
       _run(
         script: script,
@@ -81,6 +82,7 @@ abstract final class LxHost {
           'info': {
             'type': ?quality,
             'musicInfo': musicInfo,
+            ...extraInfo,
           },
         },
       );
