@@ -323,9 +323,8 @@ abstract final class LegadoWebView {
     required DateTime deadline,
     required LegadoWebViewCancelToken? cancelToken,
   }) async {
-    final budget = _RenderBudget(deadline, cancelToken, url);
     // 排队已过期/已取消：直接跳过，不种 cookie 不起引擎
-    budget.check();
+    final budget = _RenderBudget(deadline, cancelToken, url)..check();
     final htmlText = html ?? '';
     final hasHtml = htmlText.isNotEmpty;
     final isHttp = url.startsWith('http://') || url.startsWith('https://');

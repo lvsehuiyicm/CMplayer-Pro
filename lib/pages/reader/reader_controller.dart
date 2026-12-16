@@ -524,7 +524,7 @@ class ReaderController extends GetxController {
     int index,
     String firstImage,
   ) async {
-    if (item == null) return (const {}, '');
+    if (item == null) return (const <String, String>{}, '');
     var referer = item.site['bookUrl']?.toString() ?? '';
     try {
       final file = File(

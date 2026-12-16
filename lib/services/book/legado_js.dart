@@ -216,7 +216,7 @@ abstract final class LegadoJs {
         'sourceUrl': source.url,
         'sourceName': source.name,
         'sourceHeader': source.header,
-        if (evaluatedHeaders != null) 'sourceHeaders': evaluatedHeaders,
+        'sourceHeaders': ?evaluatedHeaders,
         'sourceLoginUrl': source.loginUrl,
         ...ctx.jsVars,
       };
