@@ -630,6 +630,11 @@ abstract final class SiteBoxKey {
   /// 全局嗅探规则（`List<Map>`：hosts/include/exclude/script，
   /// 按域名匹配不绑源，FongMi RuleConfig 对齐，2026-10-12）
   static const String sniffGlobalRules = 'sniffGlobalRules';
+
+  /// Node 兜底引擎记忆（`Map<siteKey, api 指纹>`）：QuickJS 报错后
+  /// 换 Node 跑通的 js 源记在这里，下次直接走 Node；api 变更指纹
+  /// 失配自动失效（见 qjs_plugin/node_engine_client.dart）。
+  static const String nodeEngineSites = 'nodeEngineSites';
 }
 
 abstract final class VideoBoxKey {

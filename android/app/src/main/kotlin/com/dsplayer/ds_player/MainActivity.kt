@@ -26,6 +26,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
+import com.dsplayer.ds_player.node.NodeEngineBridge
 import com.dsplayer.ds_player.qjs.QjsEngineBridge
 import com.dsplayer.ds_player.kernel_bridge.FfmpegDecoderLoader
 import com.dsplayer.ds_player.kernel_bridge.KernelBridgeHost
@@ -130,6 +131,9 @@ class MainActivity : AudioServiceActivity() {
 
     // QJS 引擎进程隔离桥（docs/plugin/QJS-PROCESS-ISOLATION-DESIGN.md §3.1）
     private val qjsEngineBridge by lazy { QjsEngineBridge(applicationContext) }
+
+    // Node 兜底引擎桥（:node 子进程 bind 拉起，协议走 TCP）
+    private val nodeEngineBridge by lazy { NodeEngineBridge(applicationContext) }
 
     companion object {
         // 媒体通知渠道 ID（ensureMusicNotificationChannel 预占坑；与 main.dart
@@ -243,6 +247,8 @@ class MainActivity : AudioServiceActivity() {
         // QJS 引擎进程隔离桥（docs/plugin/QJS-PROCESS-ISOLATION-DESIGN.md §3.1）：
         // 主进程 ↔ :qjs 子进程（bindService + AIDL + DeathRecipient）
         qjsEngineBridge.attach(flutterEngine.dartExecutor.binaryMessenger)
+        // Node 兜底引擎桥（js 源 QuickJS 报错时换 Node，:node 子进程）
+        nodeEngineBridge.attach(flutterEngine.dartExecutor.binaryMessenger)
         // Python 爬虫插件桥（docs/plugin/PY-PLUGIN-DESIGN.md §6.1）：探测/权限/绑定/AIDL 转发
         PyPluginBridge.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // Jar 爬虫桥（J1，jar-plan.md）：主进程 DexClassLoader 加载 jar →

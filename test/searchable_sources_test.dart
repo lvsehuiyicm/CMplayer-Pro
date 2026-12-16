@@ -5,6 +5,7 @@
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/pages/search/search_controller.dart';
 import 'package:ds_player/services/site/site_service.dart';
+import 'package:ds_player/utils/storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 
@@ -56,5 +57,58 @@ void main() {
       T4Site(key: 't4_ok', name: '正常源', api: 'https://x/api', sourceType: 't4'),
     ]);
     expect(searchController.searchable.map((s) => s.key), ['t4_ok']);
+  });
+
+  // 只搜默认源默认开（未设置 = true）曾无视面板全选、只搜当前源
+  // 1 个（xu 2026-12-16 录屏搜「疾风劲草」0 结果）：亲手改勾选
+  // 必须自动关掉它并持久化，底部开关本身仍可手动打开。
+  group('指定搜索源勾选自动关只搜默认源', () {
+    List<T4Site> twoSites() => [
+          T4Site(key: 's1', name: '源一', api: 'https://x/1', sourceType: 't4'),
+          T4Site(key: 's2', name: '源二', api: 'https://x/2', sourceType: 't4'),
+        ];
+
+    test('未设置时默认开；点全选后关掉并持久化、勾选为全部', () {
+      SiteController.to.sites.assignAll(twoSites());
+      expect(searchController.onlyDefault.value, isTrue);
+      expect(GStorage.getSearchOnlyDefault(), isTrue);
+
+      searchController.selectAllSites();
+
+      expect(searchController.onlyDefault.value, isFalse);
+      expect(GStorage.getSearchOnlyDefault(), isFalse);
+      expect(searchController.selectedKeys, ['s1', 's2']);
+    });
+
+    test('勾选/取消任一源、全不选都自动关；开关可手动重新打开', () {
+      final sites = twoSites();
+      SiteController.to.sites.assignAll(sites);
+
+      searchController.setOnlyDefault(true);
+      expect(GStorage.getSearchOnlyDefault(), isTrue);
+      searchController.setSiteSelected(sites[1], false);
+      expect(searchController.onlyDefault.value, isFalse);
+      expect(GStorage.getSearchOnlyDefault(), isFalse);
+
+      searchController.setOnlyDefault(true);
+      searchController.setSiteSelected(sites[1], true);
+      expect(searchController.onlyDefault.value, isFalse);
+      expect(GStorage.getSearchOnlyDefault(), isFalse);
+
+      searchController.setOnlyDefault(true);
+      searchController.deselectAllSites();
+      expect(searchController.onlyDefault.value, isFalse);
+      expect(GStorage.getSearchOnlyDefault(), isFalse);
+    });
+
+    test('仅打开面板同步勾选不关只搜默认源', () {
+      SiteController.to.sites.assignAll(twoSites());
+      searchController.setOnlyDefault(true);
+
+      searchController.syncSelectionForSheet();
+
+      expect(searchController.onlyDefault.value, isTrue);
+      expect(GStorage.getSearchOnlyDefault(), isTrue);
+    });
   });
 }

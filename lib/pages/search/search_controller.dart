@@ -106,7 +106,9 @@ class SearchController extends GetxController {
   /// 存过的空列表按从未存过处理，默认全选（见 syncSelectionForSheet）。
   final selectedKeys = RxList<String>();
 
-  /// 只搜默认源（当前站点），持久化；开启时无视勾选
+  /// 只搜默认源（当前站点），持久化；开启时无视勾选。
+  /// 面板里亲手改勾选（全选/全不选/勾选取消）会自动关掉它，
+  /// 见 _disableOnlyDefaultForExplicitSelection。
   final onlyDefault = false.obs;
 
   /// 结果布局：七档点播卡片布局族（按钮+弹窗选择，与热搜/点播同方式；
@@ -274,18 +276,32 @@ class SearchController extends GetxController {
     }
   }
 
+  /// 用户在「指定搜索源」面板里亲手改了勾选（全选 / 全不选 /
+  /// 勾选或取消任一源），说明他要按勾选范围搜——自动关掉
+  /// 「只搜默认源」并持久化。否则该开关默认开（未设置 = true）、
+  /// 又藏在面板底部，用户全选了仍只搜当前源 1 个、0 结果
+  /// （xu 2026-12-16 录屏搜「疾风劲草」实锤）。
+  /// 只在亲手改勾选时关：打开面板的 syncSelectionForSheet 不关，
+  /// 底部开关本身仍可手动重新打开（setOnlyDefault 不受影响）。
+  void _disableOnlyDefaultForExplicitSelection() {
+    if (onlyDefault.value) setOnlyDefault(false);
+  }
+
   void setSiteSelected(T4Site site, bool selected) {
+    _disableOnlyDefaultForExplicitSelection();
     selectedKeys.remove(site.key);
     if (selected) selectedKeys.add(site.key);
     _persistSelection();
   }
 
   void selectAllSites() {
+    _disableOnlyDefaultForExplicitSelection();
     selectedKeys.value = searchable.map((s) => s.key).toList();
     _persistSelection();
   }
 
   void deselectAllSites() {
+    _disableOnlyDefaultForExplicitSelection();
     selectedKeys.clear();
     _persistSelection();
   }

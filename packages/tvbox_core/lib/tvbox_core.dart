@@ -13,6 +13,8 @@ export 'src/js/js_engine.dart';
 export 'src/model/source_bean.dart';
 export 'src/player/play_params.dart';
 export 'src/platform/platform_bridge.dart';
+export 'src/spider/cat_runtime_globals.dart';
+export 'src/spider/cat_selector_globals.dart';
 export 'src/spider/collect_spider.dart';
 export 'src/spider/js_spider.dart';
 export 'src/spider/module_source.dart';

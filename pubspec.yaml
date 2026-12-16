@@ -2,7 +2,7 @@ name: ds_player
 description: "CMplayer - AI 多功能智能规则聚合壳子（规则编辑 · 运行环境管理）"
 publish_to: "none"
 
-version: 0.0.47+47
+version: 0.0.48+48
 
 environment:
   sdk: ">=3.13.0"
@@ -257,6 +257,8 @@ flutter:
     - path: assets/qjs/drpy2/
     # cat 生态库（open 版；cat 格式 js 源的公共依赖，见 QjsPluginManager.ensureBundledCatLib）
     - path: assets/qjs/catlib/
+    # Node 兜底：桥接脚本 + node24.zip（libnode/libdshengine，首次用时解压）
+    - path: assets/node/
     - path: assets/qjs/fixad_m3u8.js  # m3u8 智能去广告算法（FIXAD-M3U8-DESIGN；qjs eval 档执行，网关 /fixad 路由消费）
     - path: assets/gbk_table.bin  # GBK 双字节→Unicode 映射表（zip 包文件名解码，zip_pack_import）
     # dr3 bundle 明文（open 版；规则引擎本体，dr3 源跑不了就没法用）

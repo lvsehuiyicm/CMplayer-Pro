@@ -1,6 +1,7 @@
 package com.dsplayer.ds_player
 
 import android.app.Activity
+import com.dsplayer.ds_player.node.NodeEngineBridge
 import java.io.File
 
 /**
@@ -25,6 +26,8 @@ object PluginShutdown {
     fun shutdownAll(act: Activity) {
         // 1. bind 会话类（py）：解绑 + stopService（started 状态必须显式清）
         PyPluginBridge.shutdown(act)
+        // 1b. bind 会话类（Node 兜底 :node）：解绑即服务端自杀整进程
+        NodeEngineBridge.shutdown(act)
 
         // 2. 服务子进程全量清杀：pid 目录扫描 + cmdline 含本宿主包名校验
         try {

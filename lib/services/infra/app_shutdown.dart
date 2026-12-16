@@ -6,6 +6,8 @@ import 'package:ds_player/services/cast/cast_service.dart';
 import 'package:ds_player/services/gateway/local_gateway.dart';
 import 'package:ds_player/services/music/music_controller.dart';
 import 'package:ds_player/services/py_plugin/py_worker_client.dart';
+import 'package:ds_player/services/qjs_plugin/node_engine_client.dart'
+    show shutdownNodeEngine;
 import 'package:ds_player/utils/data_guard.dart';
 import 'package:ds_player/utils/storage.dart';
 import 'package:ds_player/utils/storage_pref.dart';
@@ -70,6 +72,8 @@ abstract final class AppShutdown {
     await guard('plugins', BinaryPluginManager.stopAll);
     // PC py worker 常驻进程（Android 上为 no-op）
     await guard('py-worker', PyWorkerClient.shutdown);
+    // Node 兜底 :node 子进程（未启动/桌面为 no-op）
+    await guard('node-engine', shutdownNodeEngine);
     // 启动守卫残留标记清零（2.1.19）：正常退出不是崩溃，首页拉取中途
     // 退出留下的标记不能带到下次启动——否则下次启动误判「上次死在该源」。
     // 必须在快照前清（清完的值才进快照与落盘）

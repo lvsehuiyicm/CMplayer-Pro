@@ -1,5 +1,10 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/services/diag/detail_trace.dart';
+import 'package:ds_player/services/qjs_plugin/node_engine_client.dart';
 import 'package:ds_player/services/qjs_plugin/qjs_engine_ipc.dart';
 import 'package:ds_player/services/qjs_plugin/qjs_runner_pool.dart';
 import 'package:ds_player/utils/extension/num_ext.dart' show toIntOrNull;
@@ -8,6 +13,12 @@ import 'package:ds_player/utils/json_utils.dart';
 /// QJS 源客户端：与 T4Client/PySpiderClient 六方法同构（对外返回同构
 /// 结构，调用点无感，docs/plugin/QJS-PLUGIN-DESIGN.md §6.3）。
 /// 实际执行在 QjsRunnerPool 的 worker isolate（Spider 协议名）。
+///
+/// Node 兜底（xu 定）：QuickJS 抛异常/超时/引擎起不来时自动换 Node
+/// 重跑（[_withNodeFallback]），空结果不算失败不触发；Node 跑通一次
+/// 的源记住（NodeEngineChoice），下次直接走 Node。Node 也失败时
+/// 上抛原 QuickJS 错误，不吞、不换错误面。桌面无 arm64 libnode，
+/// 恒走 QuickJS 原路径。
 class QjsSpiderClient {
   QjsSpiderClient(this.site);
   final T4Site site;
@@ -33,36 +44,116 @@ class QjsSpiderClient {
     }
   }
 
-  Future<String> _home(bool filter) => _dispatch(
-        () => _ipc.homeContent(site, filter),
-        () => _pool.homeContent(site, filter),
+  NodeSpiderClient get _node => NodeSpiderClient(site);
+
+  /// Node 兜底路由（单一收口，六方法 + action/proxy 共用）：
+  /// - 已记住走 Node：Node 先跑；Node 失败回 QuickJS 试一次，
+  ///   QuickJS 给出非空结果说明源已能在 QuickJS 跑（源更新等），
+  ///   清除记忆并返回；QuickJS 空结果原样返回但保留记忆（空是
+  ///   合法结果，Node 可能只是瞬时故障）；两者都抛错时上抛 Node
+  ///   错误（当前主引擎），Node 不可用时上抛 QuickJS 错误。
+  /// - 未记住：QuickJS 先跑；抛异常（超时/引擎起不来同属此类）
+  ///   换 Node 重跑，跑通即记住；Node 也失败上抛原 QuickJS 错误。
+  ///   空结果不触发（xu 定：空不算失败）。
+  Future<T> _withNodeFallback<T>(
+    Future<T> Function() viaQjs,
+    Future<T> Function() viaNode,
+    bool Function(T result) isEmpty,
+  ) async {
+    if (!Platform.isAndroid) return viaQjs();
+    if (NodeEngineChoice.isRemembered(site)) {
+      try {
+        return await viaNode();
+      } catch (nodeError) {
+        debugPrint('[node] ${site.key} 已记住走 Node 但失败，回 QuickJS: $nodeError');
+        try {
+          final result = await viaQjs();
+          if (!isEmpty(result)) NodeEngineChoice.forget(site);
+          return result;
+        } catch (qjsError) {
+          if (nodeError is NodeUnavailable) throw qjsError;
+          throw nodeError;
+        }
+      }
+    }
+    try {
+      return await viaQjs();
+    } catch (qjsError) {
+      try {
+        final result = await viaNode();
+        NodeEngineChoice.remember(site);
+        DetailTrace.line('node-fallback-ok', 'site=${site.name}');
+        debugPrint('[node] ${site.key} QuickJS 失败后 Node 跑通，已记住');
+        return result;
+      } catch (nodeError) {
+        debugPrint('[node] ${site.key} Node 兜底也失败: $nodeError');
+        throw qjsError;
+      }
+    }
+  }
+
+  static bool _isEmptyText(String r) => r.trim().isEmpty;
+
+  Future<String> _home(bool filter) => _withNodeFallback(
+        () => _dispatch(
+          () => _ipc.homeContent(site, filter),
+          () => _pool.homeContent(site, filter),
+        ),
+        () => _node.homeContent(filter),
+        _isEmptyText,
       );
-  Future<String> _homeVideo() => _dispatch(
-        () => _ipc.homeVideoContent(site),
-        () => _pool.homeVideoContent(site),
+  Future<String> _homeVideo() => _withNodeFallback(
+        () => _dispatch(
+          () => _ipc.homeVideoContent(site),
+          () => _pool.homeVideoContent(site),
+        ),
+        () => _node.homeVideoContent(),
+        _isEmptyText,
       );
   Future<String> _category(String tid, String pg, Map<String, String> ext) =>
-      _dispatch(
-        () => _ipc.categoryContent(site, tid, pg, true, ext),
-        () => _pool.categoryContent(site, tid, pg, true, ext),
+      _withNodeFallback(
+        () => _dispatch(
+          () => _ipc.categoryContent(site, tid, pg, true, ext),
+          () => _pool.categoryContent(site, tid, pg, true, ext),
+        ),
+        () => _node.categoryContent(tid, pg, true, ext),
+        _isEmptyText,
       );
-  Future<String> _detail(List<String> ids) => _dispatch(
-        () => _ipc.detailContent(site, ids),
-        () => _pool.detailContent(site, ids),
+  Future<String> _detail(List<String> ids) => _withNodeFallback(
+        () => _dispatch(
+          () => _ipc.detailContent(site, ids),
+          () => _pool.detailContent(site, ids),
+        ),
+        () => _node.detailContent(ids),
+        _isEmptyText,
       );
-  Future<String> _search(String kw, String pg) => _dispatch(
-        () => _ipc.searchContent(site, kw, false, pg),
-        () => _pool.searchContent(site, kw, false, pg),
+  Future<String> _search(String kw, String pg) => _withNodeFallback(
+        () => _dispatch(
+          () => _ipc.searchContent(site, kw, false, pg),
+          () => _pool.searchContent(site, kw, false, pg),
+        ),
+        () => _node.searchContent(kw, false, pg),
+        _isEmptyText,
       );
-  Future<String> _play(String flag, String url) => _dispatch(
-        () => _ipc.playerContent(site, flag, url),
-        () => _pool.playerContent(site, flag, url),
+  Future<String> _play(String flag, String url) => _withNodeFallback(
+        () => _dispatch(
+          () => _ipc.playerContent(site, flag, url),
+          () => _pool.playerContent(site, flag, url),
+        ),
+        () => _node.playerContent(flag, url),
+        _isEmptyText,
       );
 
   /// 预热（2.1.2）：拉起该源的 QJS worker（IPC 路拉起 :qjs 引擎进程 +
   /// 开会话；进程内路 spawn + init worker），不发任何爬虫调用。
   /// IPC 不可用时同 [_dispatch] 口径回落进程内；失败上抛由调用方静默。
   Future<void> warmup() async {
+    // 已记住走 Node 的源预热 Node 会话；未记住只预热 QuickJS，
+    // 预热失败不触发兜底（投机性预热不该为没打开的源拉 Node）
+    if (Platform.isAndroid && NodeEngineChoice.isRemembered(site)) {
+      await _node.open();
+      return;
+    }
     if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
       await _pool.init(site);
       return;
@@ -154,30 +245,39 @@ class QjsSpiderClient {
 
   /// 代理请求（网关 /proxy 转发，docs/infra/LOCAL-PROXY-MCP-DESIGN.md §4.3）。
   /// 返回 [status, contentType, body, headers?] 四元组。
-  Future<List?> proxyLocal(Map<String, String> params) async {
-    if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
-      return _pool.proxyLocal(site, params);
-    }
-    try {
-      return await _ipc.proxyLocal(site, params);
-    } on QjsIpcUnavailable catch (e) {
-      QjsBackend.markIpcUnavailable('$e');
-      return _pool.proxyLocal(site, params);
-    }
-  }
+  Future<List?> proxyLocal(Map<String, String> params) =>
+      _withNodeFallback(
+        () async {
+          if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
+            return _pool.proxyLocal(site, params);
+          }
+          try {
+            return await _ipc.proxyLocal(site, params);
+          } on QjsIpcUnavailable catch (e) {
+            QjsBackend.markIpcUnavailable('$e');
+            return _pool.proxyLocal(site, params);
+          }
+        },
+        () => _node.proxyLocal(params),
+        (r) => r == null || r.isEmpty,
+      );
 
   /// 源内动作（T4Client.action 的 qjs 分支）：走 action 档位。
-  Future<String?> action(String action) async {
-    if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
-      return _pool.action(site, action);
-    }
-    try {
-      return await _ipc.action(site, action);
-    } on QjsIpcUnavailable catch (e) {
-      QjsBackend.markIpcUnavailable('$e');
-      return _pool.action(site, action);
-    }
-  }
+  Future<String?> action(String action) => _withNodeFallback(
+        () async {
+          if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
+            return _pool.action(site, action);
+          }
+          try {
+            return await _ipc.action(site, action);
+          } on QjsIpcUnavailable catch (e) {
+            QjsBackend.markIpcUnavailable('$e');
+            return _pool.action(site, action);
+          }
+        },
+        () => _node.action(action),
+        (r) => r == null || r.trim().isEmpty,
+      );
 
   // ============ 内部 ============
 

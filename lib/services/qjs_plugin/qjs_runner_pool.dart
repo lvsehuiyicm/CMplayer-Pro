@@ -28,6 +28,35 @@ String qjsExtTextOf(Object? src) {
   return '';
 }
 
+/// 在线规则源 ext 宿主预取为内容（pool/ipc/node 三引擎共用，单一
+/// 口径）：worker/引擎进程的同步 http 桥拉 drpyS 这类 node 子进程
+/// 端点在本机 MIUI 上被内核拒绝（2026-09-21 真机实锤），且 drpy2
+/// init 对拉取失败是静默空壳 → 整源空数据无报错。宿主 dio 拉取带
+/// 重试，失败显式抛错，内容形态 drpy2 直接 eval 语义等价。
+/// file:// ext 直读磁盘（2.2.60）：zip 源包落在 app 私有目录、
+/// 网关 /file 前缀闸门 403 拒（VOX 全部 JS 源首页空白，trace_152），
+/// T4Request.get 对 file:// 走读盘短路。非 URL 形态（规则文本/
+/// JSON 文本/空串）原样返回。
+Future<String> resolveQjsExtText(T4Site site) async {
+  var ext = site.ext;
+  if (ext.startsWith('file://')) {
+    final text = qjsExtTextOf(await T4Request.get(ext));
+    if (text.isEmpty) {
+      throw QjsException('规则源拉取失败（源服务未就绪或地址失效）: $ext');
+    }
+    return text;
+  }
+  ext = LocalGatewayPort.gatewayUrlOf(ext);
+  if (ext.startsWith('http://') || ext.startsWith('https://')) {
+    final text = qjsExtTextOf(await T4Request.get(ext));
+    if (text.isEmpty) {
+      throw QjsException('规则源拉取失败（源服务未就绪或地址失效）: $ext');
+    }
+    return text;
+  }
+  return ext;
+}
+
 /// QJS 源 isolate 常驻池（docs/plugin/QJS-PLUGIN-DESIGN.md §5.3）。
 ///
 /// 每源一个 worker isolate（JS 源同步 HTTP 必须独立于 UI isolate）；
@@ -255,38 +284,7 @@ class QjsRunnerPool {
   Future<void> _spawn(T4Site site, _Entry entry) async {
     final cfg = await resolveSpawnConfig(site);
     entry.authSnapshot = '${cfg.authHost}\n${cfg.authHeader}';
-    // 在线规则源（ext=http…）由宿主预取为内容再传 init（2026-09-21 真机
-    // 实锤）：worker 的同步 http 桥连 drpyS 这类 node 子进程端点在本机
-    // MIUI 上被内核拒绝（drpys 拒/网关通/外网通三方对照），且 drpy2 init
-    // 对拉取失败是静默空壳 → 整源空数据无任何报错。宿主 dio 拉取带重试，
-    // 失败显式抛错（上层可重试重建），内容形态 drpy2 直接 eval 语义等价。
-    // file:// ext 直读磁盘（2.2.60，见下方分支）：内容形态 init 语义
-    // 等价（2026-09-21 实锤），D2 回归项覆盖。
-    // file:// ext 直读磁盘（2.2.60）：此前转网关 /file 拉取，zip 源包
-    // 落在 app 私有目录 appSupport/packs/、被 /file 前缀闸门 403 拒，
-    // VOX 全部 JS 源（腾腾/奇奇等）首页空白实锤（trace_152）。
-    // T4Request.get 对 file:// 走读盘短路，内容形态 init 语义等价。
-    var ext = site.ext;
-    if (ext.startsWith('file://')) {
-      final text = qjsExtTextOf(await T4Request.get(ext));
-      if (text.isEmpty) {
-        throw QjsException('规则源拉取失败（源服务未就绪或地址失效）: $ext');
-      }
-      ext = text;
-    } else if ((ext = LocalGatewayPort.gatewayUrlOf(ext))
-            .startsWith('http://') ||
-        ext.startsWith('https://')) {
-      final src = await T4Request.get(ext);
-      // 2.2.57：ext 是 .json 规则文件时 T4Request.get 返回已
-      // 解码的 Map/List（dio 按 JSON 解码），此前 `src is! String`
-      // 直接抛错、整源死（VOX 包「直播转点播」ext=feimaolive.json
-      // 实锤）。Map/List 编码回 JSON 文本，drpy2 init 语义等价。
-      final text = qjsExtTextOf(src);
-      if (text.isEmpty) {
-        throw QjsException('规则源拉取失败（源服务未就绪或地址失效）: $ext');
-      }
-      ext = text;
-    }
+    final ext = await resolveQjsExtText(site);
     final workerCfg = QjsWorkerConfig(
       libPath: cfg.libPath,
       cacheDir: cfg.cacheDir,

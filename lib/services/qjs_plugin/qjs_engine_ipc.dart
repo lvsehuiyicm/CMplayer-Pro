@@ -6,14 +6,13 @@ import 'package:flutter/foundation.dart' show ValueNotifier, debugPrint;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:ds_player/models/t4/t4.dart' show T4Site;
 import 'package:ds_player/http/basic_auth_url.dart' show ConfigAuthStore;
-import 'package:ds_player/http/init.dart' show T4Request;
 import 'package:ds_player/services/site/local_source_limits.dart';
 import 'package:ds_player/services/log/log_bus.dart';
 import 'package:ds_player/services/log/log_level.dart';
 import 'package:ds_player/services/qjs_plugin/engine_log_drain.dart';
 import 'package:ds_player/services/qjs_plugin/qjs_plugin_manager.dart';
 import 'package:ds_player/services/qjs_plugin/qjs_runner_pool.dart'
-    show QjsRunnerPool, QjsException, qjsExtTextOf;
+    show QjsRunnerPool, QjsException, resolveQjsExtText;
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/storage_pref.dart';
 
@@ -283,34 +282,7 @@ class QjsIpcSession {
 
   Future<void> _openInner(T4Site site, _SessionInfo info) async {
     final cfg = await QjsRunnerPool.resolveSpawnConfig(site);
-    // 在线 ext 宿主预取为内容（2026-10-15 真机实锤）：引擎进程无
-    // T4Request.dio（无 Hive/Pref 环境，init 不可用），:qjs 侧 _spawn 拉
-    // http ext 必挂 LateInitializationError: Field 'dio' → 检测期在线
-    // dr2 源整批误判失效。预取逻辑与 pool._spawn 同款（网关代理 + 宿主
-    // dio 拉取，失败显式抛错），内容形态对 drpy2 init 语义等价
-    // file:// ext 直读磁盘（2.2.60，与 pool._spawn 同口径）：zip 源包
-    // 落在 app 私有目录、网关 /file 前缀闸门 403 拒，VOX 全部 JS 源
-    // 首页空白实锤（trace_152）。T4Request.get 对 file:// 走读盘短路。
-    var ext = site.ext;
-    if (ext.startsWith('file://')) {
-      final text = qjsExtTextOf(await T4Request.get(ext));
-      if (text.isEmpty) {
-        throw QjsException('规则源拉取失败（源服务未就绪或地址失效）: $ext');
-      }
-      ext = text;
-    } else if ((ext = LocalGatewayPort.gatewayUrlOf(ext))
-            .startsWith('http://') ||
-        ext.startsWith('https://')) {
-      final src = await T4Request.get(ext);
-      // 与 pool._spawn 同口径（2.2.57 修 pool 时漏了 IPC 这条）：ext 是
-      // .json 规则文件时 T4Request.get 返回已解码 Map/List，此前
-      // `src is! String` 直接抛错、走 IPC 的 json 型 ext 源整源死。
-      final text = qjsExtTextOf(src);
-      if (text.isEmpty) {
-        throw QjsException('规则源拉取失败（源服务未就绪或地址失效）: $ext');
-      }
-      ext = text;
-    }
+    final ext = await resolveQjsExtText(site);
     final openMsg = QjsEngineIpc.channel.invokeMethod<Object?>('openSession', {
       'siteKey': site.key,
       'api': cfg.api,

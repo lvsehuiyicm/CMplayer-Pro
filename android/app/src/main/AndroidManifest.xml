@@ -296,6 +296,16 @@
             android:name=".qjs.QjsEngineService"
             android:process=":qjs"
             android:exported="false"/>
+        <!-- Node 兜底引擎（js 源 QuickJS 报错/超时自动换 Node）：
+             独立 :node 子进程常驻 Node（node::Start 进程内只能调
+             一次），主进程 Dart 经 127.0.0.1 TCP 与桥接脚本通信；
+             exported=false（同 app 绑定，无暴露面）。libnode.so 不
+             进 jniLibs，随 assets/node/node24.zip 首次使用时解压
+             到 appSupport 后 dlopen -->
+        <service
+            android:name=".node.NodeEngineService"
+            android:process=":node"
+            android:exported="false"/>
         <!-- Python 爬虫引擎（Stage 5d 起内置，原 ext/plugin_python 插件）：
              独立 :py 进程（崩溃隔离 + onDestroy killProcess 只杀本进程，
              与插件进程语义一致）；exported=false（同 app 绑定，无暴露面）；

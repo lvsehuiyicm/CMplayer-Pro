@@ -92,3 +92,10 @@
 # 裁剪后服务注册失效（trace_18 哔哩 DASH 播放失败实锤）。
 -keep class org.kxml2.** { *; }
 -keep class org.xmlpull.** { *; }
+
+# Node 兜底引擎：libdshengine.so 按 JNI 符号名
+# Java_io_github_jackwener_dsh_engine_NodeRuntime_nativeStart
+# 绑定，R8 改类名/方法名即 UnsatisfiedLinkError；:node 服务类
+# 经 Manifest 按原名实例化。整包 keep（仅 release 暴露）。
+-keep class io.github.jackwener.dsh.engine.** { *; }
+-keep class com.dsplayer.ds_player.node.** { *; }

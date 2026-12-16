@@ -21,8 +21,7 @@ import 'package:ds_player/utils/storage_pref.dart';
 import 'package:ds_player/services/gateway/mcp_server.dart';
 import 'package:ds_player/services/gateway/push_router.dart';
 import 'package:ds_player/services/qjs_plugin/qjs_plugin_manager.dart';
-import 'package:ds_player/services/qjs_plugin/qjs_engine_ipc.dart';
-import 'package:ds_player/services/qjs_plugin/qjs_runner_pool.dart';
+import 'package:ds_player/services/qjs_plugin/qjs_spider_client.dart';
 import 'package:ds_player/services/site/site_service.dart';
 import 'package:ds_player/pages/sniff/sniff_runner.dart'
     show SniffOutcome, SniffRunner;
@@ -685,23 +684,14 @@ class LocalGateway {
   String _mediaProxyUrlFor(HttpRequest req) =>
       '${_requestHost(req)}/mediaProxy';
 
-  /// QJS 源代理：转发 worker isolate 的 JsSpider.proxyLocal，返回四元组
-  /// [status, contentType, body, headers?]（js_spider 双协议分流与 toBytes
-  /// 解码在源内完成）。
+  /// QJS 源代理：经 QjsSpiderClient.proxyLocal 转发（IPC/进程内
+  /// 分派 + Node 兜底路由都在客户端内单一收口），返回四元组
+  /// [status, contentType, body, headers?]（js_spider 双协议分流与
+  /// toBytes 解码在源内完成）。超时由内层 LocalSourceLimits 档位
+  /// 表裁决（2026-10-17 本地源限速）。
   Future<List?> _callQjsProxy(HttpRequest req, T4Site site) async {
     try {
-      final params = _proxyParams(req);
-      // 超时由内层各通道的 LocalSourceLimits 档位表裁决（2026-10-17 本地源
-      // 限速：原 30s 外层会盖掉档位——proxy 档 60s 被压到 30s）
-      if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
-        return await QjsRunnerPool.instance.proxyLocal(site, params);
-      }
-      try {
-        return await QjsIpcSession.instance.proxyLocal(site, params);
-      } on QjsIpcUnavailable catch (e) {
-        QjsBackend.markIpcUnavailable('$e');
-        return await QjsRunnerPool.instance.proxyLocal(site, params);
-      }
+      return await QjsSpiderClient(site).proxyLocal(_proxyParams(req));
     } catch (e) {
       debugPrint('[gateway] qjs proxy failed: $e');
       return null;
