@@ -2,6 +2,7 @@ import 'dart:async' show TimeoutException;
 import 'dart:convert' show base64, utf8;
 
 import 'package:crypto/crypto.dart' show md5;
+import 'package:ds_player/services/book/legado_js_prelude.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
 import 'package:ds_player/services/qjs_plugin/qjs_runner_pool.dart';
@@ -10,14 +11,21 @@ import 'package:flutter/services.dart' show rootBundle;
 
 /// 书源 JS 段宿主：跑在现有 QuickJS eval 通道上（与洛雪音源同款
 /// 一次 eval 一次请求）。垫片提供 legado 的 java.* 子集：
-/// ajax/get/post（同步 _http）、base64、md5、put/get 变量、
+/// ajax/get/post/connect/head/ajaxAll（StrResponse，字符串用法兼容）、
+/// base64/hex、md5/HMac/digest、AES/DES 对称加密、put/get 变量、
 /// getString/getElements（字面量规则由 Dart 侧预求值注入）、
-/// cookie/cache 存根、result/baseUrl/key/page/book/chapter/source。
-/// 不支持的 java 方法调用抛错，由上层按源报错。
+/// t2s/s2t/toNumChapter/randomUUID/androidId/UA/cookie、cache/login 存根、
+/// JavaImporter/Packages 常用类（Cipher/SecretKeySpec/Base64/UUID/
+/// LinkedHashMap/TextUtils/Build/ZipUtil/OkHttp 最小版）、
+/// org.jsoup Jsoup.parse/connect 子集、startBrowser/webView 最小版、
+/// result/baseUrl/key/page/book/chapter/source。
+/// 0.0.36 补强救高级 JS 源（如番茄）；真登录/验证码仍做不到，
+/// startBrowser 只直连拉取不假装登录态。
 abstract final class LegadoJs {
   static const _marker = '__LEGADO_RESULT__';
   static const _softTimeout = Duration(seconds: 40);
   static String? _cryptoJs;
+  static String? _pakoJs;
 
   /// 构造可挂到 [RuleContext.jsEval] 的求值函数。
   /// [content] 为当前页原文（java.getString 预求值用）。
@@ -66,13 +74,22 @@ abstract final class LegadoJs {
     }
 
     final buf = StringBuffer();
-    if (js.contains('CryptoJS') ||
-        js.contains('md5Encode') ||
-        js.contains('aes') ||
-        js.contains('des')) {
+    // 加密组（0.0.36 补强）：CryptoJS 供 md5/HMac/digest/AES/DES/
+    // Cipher 等垫片用，命中任一相关 API 即预置
+    if (RegExp(
+      r'CryptoJS|md5|HMac|digest|Cipher|SecretKey|createSymmetric|'
+      r'aes|des|encrypt|decrypt|MessageDigest|Mac\.',
+      caseSensitive: false,
+    ).hasMatch(js)) {
       _cryptoJs ??=
           await rootBundle.loadString('assets/qjs/catlib/crypto-js.js');
       buf.writeln(_cryptoJs);
+    }
+    if (js.contains('ZipUtil') || js.contains('unGzip') ||
+        js.contains('gzip')) {
+      _pakoJs ??=
+          await rootBundle.loadString('assets/qjs/catlib/pako.min.js');
+      buf.writeln(_pakoJs);
     }
     final inject = <String, Object?>{
       'result': result,
@@ -81,6 +98,8 @@ abstract final class LegadoJs {
       'ruleCache': ruleCache,
       'sourceUrl': source.url,
       'sourceName': source.name,
+      'sourceHeader': source.header,
+      'sourceLoginUrl': source.loginUrl,
       ...ctx.jsVars,
     };
     buf
@@ -127,174 +146,5 @@ abstract final class LegadoJs {
 
   static String base64Encode(String s) => base64.encode(utf8.encode(s));
 
-  static const _prelude = r'''
-(function () {
-  var inj = globalThis.__legadoInject || {};
-  var vars = inj.vars || {};
-  var ruleCache = inj.ruleCache || {};
-  globalThis.result = inj.result;
-  globalThis.baseUrl = inj.baseUrl || '';
-  globalThis.key = inj.key || '';
-  globalThis.page = inj.page || 1;
-  globalThis.book = inj.book || {};
-  globalThis.chapter = inj.chapter || {};
-  globalThis.source = {
-    key: inj.sourceUrl || '',
-    bookSourceName: inj.sourceName || '',
-    bookSourceUrl: inj.sourceUrl || '',
-    getKey: function () { return inj.sourceUrl || ''; },
-    getTag: function () { return inj.sourceName || ''; },
-    getVariable: function () { return vars.__sourceVar || ''; },
-    setVariable: function (v) { vars.__sourceVar = String(v); },
-  };
-  globalThis.cookie = {
-    getCookie: function () { return vars.__cookie || ''; },
-    setCookie: function (u, c) { vars.__cookie = String(c); },
-    removeCookie: function () { vars.__cookie = ''; },
-  };
-  globalThis.cache = {
-    get: function (k) { return vars['cache:' + k] || null; },
-    put: function (k, v) { vars['cache:' + k] = String(v); },
-    delete: function (k) { delete vars['cache:' + k]; },
-  };
-
-  function httpSync(url, method, body, headers) {
-    var res = _http(String(url), {
-      method: String(method || 'get').toLowerCase(),
-      headers: headers || {},
-      body: body == null ? null : String(body),
-      timeout: 20000,
-    });
-    return res && res.content != null ? String(res.content) : '';
-  }
-  function parseOption(option) {
-    if (!option) return {};
-    if (typeof option === 'string') {
-      try { return JSON.parse(option); } catch (e) { return {}; }
-    }
-    return option;
-  }
-  function b64encode(s) {
-    if (typeof CryptoJS !== 'undefined') {
-      return CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(String(s)));
-    }
-    return btoa(unescape(encodeURIComponent(String(s))));
-  }
-  function b64decode(s) {
-    if (typeof CryptoJS !== 'undefined') {
-      return CryptoJS.enc.Utf8.stringify(CryptoJS.enc.Base64.parse(String(s)));
-    }
-    return decodeURIComponent(escape(atob(String(s))));
-  }
-
-  globalThis.java = {
-    ajax: function (url) {
-      var u = String(url);
-      var opt = {};
-      var idx = u.indexOf(',{');
-      if (idx >= 0) {
-        opt = parseOption(u.substring(idx + 1));
-        u = u.substring(0, idx);
-      }
-      return httpSync(u, opt.method || 'GET', opt.body, opt.headers);
-    },
-    get: function (url, headers) {
-      return httpSync(url, 'GET', null, headers);
-    },
-    post: function (url, body, headers) {
-      return httpSync(url, 'POST', body, headers);
-    },
-    connect: function (url) {
-      return { body: function () { return httpSync(url, 'GET', null, null); } };
-    },
-    base64Encode: b64encode,
-    base64Decode: b64decode,
-    base64DecodeToString: b64decode,
-    md5Encode: function (s) {
-      if (typeof CryptoJS !== 'undefined') {
-        return CryptoJS.MD5(String(s)).toString();
-      }
-      throw new Error('md5Encode 不可用');
-    },
-    md5Encode16: function (s) {
-      return globalThis.java.md5Encode(s).substring(8, 24);
-    },
-    put: function (k, v) { vars[String(k)] = String(v); return v; },
-    get: function (k) { return vars[String(k)] || ''; },
-    getString: function (rule) {
-      var v = ruleCache[String(rule)];
-      return v == null ? '' : String(v);
-    },
-    getStringList: function (rule) {
-      var v = ruleCache[String(rule)];
-      return Array.isArray(v) ? v : (v ? [String(v)] : []);
-    },
-    getElements: function (rule) {
-      var v = ruleCache[String(rule)];
-      var arr = Array.isArray(v) ? v : [];
-      arr.toArray = function () { return arr.slice(); };
-      return arr;
-    },
-    getElement: function (rule) {
-      var arr = globalThis.java.getElements(rule);
-      return arr.length ? arr[0] : '';
-    },
-    setContent: function (c) { globalThis.result = c; },
-    getSource: function () { return globalThis.source; },
-    getBook: function () { return globalThis.book; },
-    getChapter: function () { return globalThis.chapter; },
-    timeFormat: function (t) {
-      var d = new Date(Number(t) || Date.now());
-      function p(n) { return (n < 10 ? '0' : '') + n; }
-      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
-        ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
-    },
-    timeFormatUTC: function (t) { return globalThis.java.timeFormat(t); },
-    encodeURI: function (s) { return encodeURI(String(s)); },
-    getVerificationCode: function () {
-      throw new Error('该书源需要验证码，暂不支持');
-    },
-    startBrowser: function () { throw new Error('该书源需要浏览器验证，暂不支持'); },
-    startBrowserAwait: function () { throw new Error('该书源需要浏览器验证，暂不支持'); },
-    webView: function () { throw new Error('该书源需要 WebView，暂不支持'); },
-    toast: function () {},
-    log: function () {},
-    longToast: function () {},
-  };
-  // 常见全局别名
-  globalThis.Packages = {};
-  globalThis.JavaImporter = function () {
-    return { importPackage: function () {}, importClass: function () {} };
-  };
-  if (typeof globalThis.atob === 'undefined') {
-    globalThis.atob = function (s) { return b64decode(s); };
-    globalThis.btoa = function (s) { return b64encode(s); };
-  }
-  if (typeof globalThis.setTimeout === 'undefined') {
-    globalThis.setTimeout = function (fn) { if (fn) fn(); return 0; };
-    globalThis.clearTimeout = function () {};
-  }
-
-  globalThis.__legadoRun = function (js) {
-    function out(obj) {
-      obj.vars = vars;
-      try { console.log('__LEGADO_RESULT__' + JSON.stringify(obj)); } catch (e) {}
-    }
-    try {
-      var r = eval(js);
-      if (r && typeof r.then === 'function') {
-        r.then(function (v) {
-          out({ ok: true, result: v === undefined ? null : v });
-        }).catch(function (e) {
-          out({ ok: false, error: String((e && e.message) || e) });
-        });
-      } else {
-        out({ ok: true, result: r === undefined ? globalThis.result : r });
-      }
-    } catch (e) {
-      out({ ok: false, error: String((e && e.message) || e || '脚本错误') });
-    }
-  };
-})();
-''';
+  static const _prelude = LegadoJsPrelude.text;
 }

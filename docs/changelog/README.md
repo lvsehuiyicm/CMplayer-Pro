@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.36](v0.0.36.md) | 2026-12-16 | **CMplayer Pro 书源多选删除+JS 垫片补强**：长按多选删除；StrResponse/加密组/JavaImporter/jsoup 子集救高级 JS 源 | Pro 分支；产物 `cmplayer-pro-0.0.36-arm64.apk` |
 | [v0.0.35](v0.0.35.md) | 2026-12-16 | **CMplayer Pro 平台卡封面兜底链**：本平台→跨平台搜图→彩色渐变封面卡，酷我排行榜真封面，两 tab 卡片统一 | Pro 分支；产物 `cmplayer-pro-0.0.35-arm64.apk` |
 | [v0.0.34](v0.0.34.md) | 2026-12-16 | **CMplayer Pro 平台卡封面+名字补全**：关键词卡搜索填封面，bili/ytb/xm 中文名，同名汽水区分，酷狗歌单兜底，本地搜索修复+图标 v2 | Pro 分支；产物 `cmplayer-pro-0.0.34-arm64.apk` |
 | [v0.0.33](v0.0.33.md) | 2026-12-16 | **CMplayer Pro 全部平台接上+本地搜索**：下拉只列当前音源声明平台且全部可选，mg/qs/jo/joox/bl/sd/未知走音源 search+公开端点，本地页加搜索 | Pro 分支；产物 `cmplayer-pro-0.0.33-arm64.apk` |

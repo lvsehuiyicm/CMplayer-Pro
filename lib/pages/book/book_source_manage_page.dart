@@ -26,6 +26,11 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
   final _keyword = ''.obs;
   final _group = ''.obs;
 
+  /// 多选删除（xu 2026-12-16 定）：长按一个书源进入多选，
+  /// 每行前边出小方框勾选，可全选删全部
+  final _selecting = false.obs;
+  final _selected = <String>{}.obs;
+
   LegadoSourceService get _svc => LegadoSourceService.to;
 
   @override
@@ -106,6 +111,37 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     }
   }
 
+  void _enterSelecting(LegadoSource source) {
+    _selecting.value = true;
+    _selected.add(source.key);
+  }
+
+  void _exitSelecting() {
+    _selecting.value = false;
+    _selected.clear();
+  }
+
+  void _toggleSelected(LegadoSource source) {
+    if (!_selected.remove(source.key)) _selected.add(source.key);
+  }
+
+  Future<void> _removeSelected() async {
+    final targets =
+        _svc.sources.where((s) => _selected.contains(s.key)).toList();
+    if (targets.isEmpty) return;
+    final all = targets.length == _svc.sources.length;
+    final ok = await confirmAction(
+      context,
+      content: all
+          ? '删除全部 ${targets.length} 个书源？删了要重新导入才能回来。'
+          : '删除选中的 ${targets.length} 个书源？',
+    );
+    if (!ok) return;
+    final removed = await _svc.removeMany(targets);
+    _exitSelecting();
+    SmartDialog.showToast('已删除 $removed 个书源');
+  }
+
   Future<void> _remove(LegadoSource source) async {
     final ok = await confirmAction(
       context,
@@ -136,31 +172,76 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return Obx(
+      () => PopScope(
+        canPop: !_selecting.value,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _exitSelecting();
+        },
+        child: Scaffold(
       backgroundColor: BookTheme.scaffoldColor,
-      appBar: AppBar(
-        title: const Text('书源管理'),
-        actions: [
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert),
-            onSelected: (v) {
-              if (v == 'enableAll') unawaited(_svc.setAllEnabled(true));
-              if (v == 'disableAll') unawaited(_svc.setAllEnabled(false));
-              if (v == 'enableGroup' && _group.value.isNotEmpty) {
-                unawaited(_svc.setGroupEnabled(_group.value, true));
-              }
-              if (v == 'disableGroup' && _group.value.isNotEmpty) {
-                unawaited(_svc.setGroupEnabled(_group.value, false));
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'enableAll', child: Text('全部启用')),
-              PopupMenuItem(value: 'disableAll', child: Text('全部停用')),
-              PopupMenuItem(value: 'enableGroup', child: Text('启用当前分组')),
-              PopupMenuItem(value: 'disableGroup', child: Text('停用当前分组')),
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(kToolbarHeight),
+        child: Obx(() {
+          if (_selecting.value) {
+            final visible = _visible();
+            final allSelected = visible.isNotEmpty &&
+                visible.every((s) => _selected.contains(s.key));
+            return AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: '退出多选',
+                onPressed: _exitSelecting,
+              ),
+              title: Text('已选 ${_selected.length} 个'),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    if (allSelected) {
+                      _selected.removeAll(visible.map((s) => s.key));
+                    } else {
+                      _selected.addAll(visible.map((s) => s.key));
+                    }
+                  },
+                  child: Text(allSelected ? '取消全选' : '全选'),
+                ),
+                TextButton(
+                  onPressed:
+                      _selected.isEmpty ? null : _removeSelected,
+                  child: const Text('删除选中'),
+                ),
+              ],
+            );
+          }
+          return AppBar(
+            title: const Text('书源管理'),
+            actions: [
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert),
+                onSelected: (v) {
+                  if (v == 'enableAll') unawaited(_svc.setAllEnabled(true));
+                  if (v == 'disableAll') {
+                    unawaited(_svc.setAllEnabled(false));
+                  }
+                  if (v == 'enableGroup' && _group.value.isNotEmpty) {
+                    unawaited(_svc.setGroupEnabled(_group.value, true));
+                  }
+                  if (v == 'disableGroup' && _group.value.isNotEmpty) {
+                    unawaited(_svc.setGroupEnabled(_group.value, false));
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'enableAll', child: Text('全部启用')),
+                  PopupMenuItem(value: 'disableAll', child: Text('全部停用')),
+                  PopupMenuItem(
+                      value: 'enableGroup', child: Text('启用当前分组')),
+                  PopupMenuItem(
+                      value: 'disableGroup', child: Text('停用当前分组')),
+                ],
+              ),
             ],
-          ),
-        ],
+          );
+        }),
       ),
       body: Column(
         children: [
@@ -222,7 +303,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
                   child: Text(
-                    '共 $total 个书源，启用 $enabled 个',
+                    '共 $total 个书源，启用 $enabled 个 · 长按书源可多选删除',
                     style: TextStyle(fontSize: 12, color: BookTheme.text3),
                   ),
                 ),
@@ -275,11 +356,25 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                       style: TextStyle(color: BookTheme.text3)),
                 );
               }
+              final selecting = _selecting.value;
+              // 读选中集保证勾选变化时列表重建
+              final _ = _selected.length;
+              final selected = _selected.toSet();
               return ListView.builder(
                 itemCount: visible.length,
                 itemBuilder: (_, i) {
                   final s = visible[i];
+                  final checked = selected.contains(s.key);
                   return ListTile(
+                    selected: selecting && checked,
+                    onLongPress: selecting ? null : () => _enterSelecting(s),
+                    onTap: selecting ? () => _toggleSelected(s) : null,
+                    leading: selecting
+                        ? Checkbox(
+                            value: checked,
+                            onChanged: (_) => _toggleSelected(s),
+                          )
+                        : null,
                     title: Text(s.name,
                         maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text(
@@ -293,25 +388,30 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: BookTheme.text3),
                     ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Switch(
-                          value: s.enabled,
-                          onChanged: (v) => _svc.setEnabled(s, v),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline, size: 20),
-                          onPressed: () => _remove(s),
-                        ),
-                      ],
-                    ),
+                    trailing: selecting
+                        ? null
+                        : Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Switch(
+                                value: s.enabled,
+                                onChanged: (v) => _svc.setEnabled(s, v),
+                              ),
+                              IconButton(
+                                icon:
+                                    const Icon(Icons.delete_outline, size: 20),
+                                onPressed: () => _remove(s),
+                              ),
+                            ],
+                          ),
                   );
                 },
               );
             }),
           ),
         ],
+      ),
+        ),
       ),
     );
   }
