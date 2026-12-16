@@ -493,6 +493,14 @@ abstract final class LegadoRule {
     return v;
   }
 
+  /// 自身直接文本（不含子元素），text.词 / text()='词' 用：
+  /// 祖先元素因后代含词被误选会让 @href 取到空（下一页链接）。
+  static String _ownText(dom.Element el) => el.nodes
+      .whereType<dom.Text>()
+      .map((t) => t.text.trim())
+      .where((t) => t.isNotEmpty)
+      .join(' ');
+
   static String _elementText(dom.Element el) {
     final buf = StringBuffer();
     void walk(dom.Node n) {
@@ -570,7 +578,9 @@ abstract final class LegadoRule {
     }
     if (extractor != null) {
       final values = [for (final el in current) _extract(el, extractor)];
-      return wantList ? values : (values.isEmpty ? '' : values.first);
+      return wantList
+          ? values
+          : values.firstWhere((e) => e.isNotEmpty, orElse: () => '');
     }
     if (wantList) return current;
     if (current.isEmpty) return '';
@@ -831,8 +841,7 @@ abstract final class LegadoRule {
           if (!el.classes.contains(c)) return false;
         }
       }
-      if (textContains != null &&
-          !_elementText(el).contains(textContains)) {
+      if (textContains != null && !_ownText(el).contains(textContains)) {
         return false;
       }
       for (final (name, op, value) in attrFilters) {
@@ -965,7 +974,9 @@ abstract final class LegadoRule {
     if (gt != null) found = found.skip(gt! + 1).toList();
     if (extractor != null) {
       final values = [for (final el in found) _extract(el, extractor)];
-      return wantList ? values : (values.isEmpty ? '' : values.first);
+      return wantList
+          ? values
+          : values.firstWhere((e) => e.isNotEmpty, orElse: () => '');
     }
     return wantList
         ? found

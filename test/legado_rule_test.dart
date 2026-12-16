@@ -108,6 +108,40 @@ void main() {
               ctx()),
           '斗破苍穹');
     });
+
+    test('xpath position/last 与多段正文（耽美小说规则形态）', () async {
+      const page = '<html><body><table><tr><td id="text">'
+          '<p>简介：</p><p>第一段正文。</p><p>第二段正文。</p>'
+          '<p>广告尾巴</p><p>站点声明</p>'
+          '</td></tr></table></body></html>';
+      final els = await LegadoRule.getStringList(
+          page, "//td[@id='text']/p[position() < last()-1]", ctx());
+      expect(els, ['简介：', '第一段正文。', '第二段正文。']);
+      final tail = await LegadoRule.getStringList(
+          page, "//td[@id='text']/p[position() >= last()-1]", ctx());
+      expect(tail, ['广告尾巴', '站点声明']);
+      expect(
+          await LegadoRule.getString(
+              page, "//td[@id='text']/p[last()]/text()", ctx()),
+          '站点声明');
+    });
+
+    test('xpath 轴与 @html 尾提取', () async {
+      const page = '<html><body><div class="c1">甲</div>'
+          '<div class="c2"><p>正文内容</p></div>'
+          '<div class="nav"><a href="/n.html">下一页</a></div>'
+          '</body></html>';
+      expect(
+          await LegadoRule.getString(
+              page,
+              '//a[text()="下一页"]/../preceding-sibling::div[1]@html',
+              ctx()),
+          '<p>正文内容</p>');
+      expect(
+          await LegadoRule.getString(
+              page, "//div[@class='c2']/html()", ctx()),
+          '<p>正文内容</p>');
+    });
   });
 
   group('JSONPath', () {

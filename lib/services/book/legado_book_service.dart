@@ -367,6 +367,7 @@ abstract final class LegadoBookService {
     if (url.isEmpty) throw LegadoException('章节地址为空');
     final parts = <String>[];
     final vars = <String, String>{};
+    final seenUrls = <String>{url};
     for (var page = 0; page < 20; page++) {
       final (text, finalUrl) =
           await LegadoHttp.fetch(source, url, timeout: _sourceTimeout);
@@ -380,8 +381,19 @@ abstract final class LegadoBookService {
       });
       final rule = source.rule('ruleContent', 'content');
       if (rule.isEmpty) throw LegadoException('书源没有正文规则');
-      final raw = await LegadoRule.getString(text, rule, ctx);
-      var content = LegadoRule.htmlToText(raw);
+      // 正文规则常命中多段（如 //td[@id='text']/p[...] 一百多段），
+      // 全部拼接，只取第一段会只剩简介/标题（0.0.39 定罪修复）；
+      // 嵌套命中（外层容器含内层全文）只留最外层防重复
+      final rawList = await LegadoRule.getStringList(text, rule, ctx);
+      final maximal = rawList.length > 400
+          ? rawList
+          : [
+              for (final v in rawList)
+                if (!rawList.any(
+                    (o) => o.length > v.length && o.contains(v)))
+                  v,
+            ];
+      var content = LegadoRule.htmlToText(maximal.join('\n'));
       final replace = source.rule('ruleContent', 'replaceRegex');
       if (replace.isNotEmpty) {
         try {
@@ -397,7 +409,7 @@ abstract final class LegadoBookService {
       } catch (_) {
         break;
       }
-      if (next.isEmpty || next == finalUrl || next == url) break;
+      if (next.isEmpty || next == finalUrl || !seenUrls.add(next)) break;
       // 下一页若已是下一章（标题含下一章字样且地址变化大）由源规则
       // 自己区分；这里只防死循环，页数上限兜底
       url = next;

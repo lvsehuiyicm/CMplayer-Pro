@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.39](v0.0.39.md) | 2026-12-16 | **CMplayer Pro 正文 XPath 修复+发现页搜书**：position/last 谓词与多段正文拼接修耽美小说类源正文为空；发现页输入可按书名/作者搜书 | Pro 分支；产物 `cmplayer-pro-0.0.39-arm64.apk` |
 | [v0.0.38](v0.0.38.md) | 2026-12-16 | **CMplayer Pro 胶囊加宽+书源校验全链路**：书源管理两排胶囊加宽放大间距收窄；校验搜书→详情→目录≥3章→正文≥200字全通才可用 | Pro 分支；产物 `cmplayer-pro-0.0.38-arm64.apk` |
 | [v0.0.37](v0.0.37.md) | 2026-12-16 | **CMplayer Pro 书源多选行下移+反选**：多选操作行移至分组上方，加反选，顶栏恢复原样 | Pro 分支；产物 `cmplayer-pro-0.0.37-arm64.apk` |
 | [v0.0.36](v0.0.36.md) | 2026-12-16 | **CMplayer Pro 书源多选删除+JS 垫片补强**：长按多选删除；StrResponse/加密组/JavaImporter/jsoup 子集救高级 JS 源 | Pro 分支；产物 `cmplayer-pro-0.0.36-arm64.apk` |

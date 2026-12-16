@@ -8,19 +8,54 @@ extension LegadoRuleXpath on LegadoRule {
     final root = LegadoRule._asElement(content);
     if (root == null) return wantList ? const [] : '';
     var expr = seg.trim();
-    String? extractor;
-    if (expr.endsWith('/text()')) {
-      extractor = 'text';
-      expr = expr.substring(0, expr.length - 7);
+    // 并集 a|b（顶层 |，引号/括号内不算）
+    final unions = LegadoRule._splitTop(expr, '|');
+    if (unions.length > 1) {
+      final merged = <dom.Element>[];
+      final values = <String>[];
+      var hasExtractor = false;
+      for (final u in unions) {
+        final v = evalXpath(content, u.trim(), true);
+        if (v is List) {
+          for (final e in v) {
+            if (e is dom.Element) {
+              if (!merged.contains(e)) merged.add(e);
+            } else {
+              hasExtractor = true;
+              values.add(e.toString());
+            }
+          }
+        }
+      }
+      if (hasExtractor) {
+        return wantList
+            ? values
+            : values.firstWhere((e) => e.isNotEmpty, orElse: () => '');
+      }
+      return wantList
+          ? merged
+          : (merged.isEmpty ? '' : LegadoRule._elementText(merged.first));
     }
-    final attrMatch = RegExp(r'/@([\w-]+)$').firstMatch(expr);
-    if (attrMatch != null) {
-      extractor = attrMatch.group(1);
-      expr = expr.substring(0, attrMatch.start);
+    String? extractor;
+    // 尾提取器：/text() //text() /html() /@attr，legado 式 @html/@href
+    final suffix = RegExp(
+      r'(?://|/)(text\(\)|html\(\)|@([\w-]+))$',
+    ).firstMatch(expr);
+    if (suffix != null) {
+      extractor =
+          suffix.group(2) ?? (suffix.group(1) == 'html()' ? 'html' : 'text');
+      expr = expr.substring(0, suffix.start);
+    } else {
+      final at = RegExp(
+        r'@(text|html|all|href|src|content|value|title|alt|data-src)$',
+      ).firstMatch(expr);
+      if (at != null && at.start > 0 && expr[at.start - 1] != '/') {
+        extractor = at.group(1);
+        expr = expr.substring(0, at.start);
+      }
     }
     var current = <dom.Element>[root];
-    final steps = _xpathSteps(expr);
-    for (final (descendant, step) in steps) {
+    for (final (descendant, step) in _xpathSteps(expr)) {
       final next = <dom.Element>[];
       for (final el in current) {
         next.addAll(_xpathStep(el, step, descendant));
@@ -29,8 +64,12 @@ extension LegadoRuleXpath on LegadoRule {
       if (current.isEmpty) break;
     }
     if (extractor != null) {
-      final values = [for (final el in current) LegadoRule._extract(el, extractor)];
-      return wantList ? values : (values.isEmpty ? '' : values.first);
+      final values = [
+        for (final el in current) LegadoRule._extract(el, extractor),
+      ];
+      return wantList
+          ? values
+          : values.firstWhere((e) => e.isNotEmpty, orElse: () => '');
     }
     return wantList
         ? current
@@ -82,6 +121,10 @@ extension LegadoRuleXpath on LegadoRule {
     return out;
   }
 
+  /// 一步：[axis::]tag[谓词]…。谓词里的 position()/last()/[N]
+  /// 按 XPath 语义在每个父节点（或轴上下文）内计数，如
+  /// `//td[@id='text']/p[position() < last()-1]` 取除最后两段外
+  /// 的全部段落（耽美小说正文规则，0.0.39 定罪修复）。
   static List<dom.Element> _xpathStep(
     dom.Element root,
     String step,
@@ -92,58 +135,342 @@ extension LegadoRuleXpath on LegadoRule {
       return p == null ? const [] : [p];
     }
     if (step == '.') return [root];
-    final m = RegExp(r'^([\w*-]+)((?:\[[^\]]*\])*)$').firstMatch(step);
-    if (m == null) return const [];
-    final tag = m.group(1)!.toLowerCase();
-    final predicates =
-        RegExp(r'\[([^\]]*)\]').allMatches(m.group(2)!).map((e) => e.group(1)!).toList();
-
-    bool tagOk(dom.Element el) => tag == '*' || el.localName == tag;
-    var pool = descendant
-        ? root.querySelectorAll('*').where(tagOk).toList()
-        : root.children.where(tagOk).toList();
-
-    for (final pred in predicates) {
-      final p = pred.trim();
-      final pos = int.tryParse(p);
-      if (pos != null) {
-        final i = pos < 0 ? pool.length + pos : pos - 1;
-        pool = i >= 0 && i < pool.length ? [pool[i]] : const [];
-        continue;
-      }
-      pool = pool.where((el) => _xpathPredicate(el, p)).toList();
+    var rest = step;
+    String? axis;
+    final axisMatch = RegExp(r'^([\w-]+)::').firstMatch(rest);
+    if (axisMatch != null) {
+      axis = axisMatch.group(1)!.toLowerCase();
+      rest = rest.substring(axisMatch.end);
     }
-    return pool;
+    final tagMatch = RegExp(r'^([\w*-]+)').firstMatch(rest);
+    if (tagMatch == null) return const [];
+    final tag = tagMatch.group(1)!.toLowerCase();
+    final predicates = _bracketGroups(rest.substring(tagMatch.end));
+    bool tagOk(dom.Element el) => tag == '*' || el.localName == tag;
+
+    // 上下文组：每组内部独立算 position/last/[N]
+    final groups = <List<dom.Element>>[];
+    if (axis != null) {
+      final contexts =
+          descendant ? [root, ...root.querySelectorAll('*')] : [root];
+      for (final ctx in contexts) {
+        groups.add(_axisPool(ctx, axis).where(tagOk).toList());
+      }
+    } else if (descendant) {
+      // //tag = descendant-or-self::node()/child::tag，按父分组
+      final byParent = <dom.Element?, List<dom.Element>>{};
+      for (final el in root.querySelectorAll('*').where(tagOk)) {
+        byParent.putIfAbsent(el.parent, () => []).add(el);
+      }
+      groups.addAll(byParent.values);
+    } else {
+      groups.add(root.children.where(tagOk).toList());
+    }
+
+    final out = <dom.Element>[];
+    for (final group in groups) {
+      var pool = group;
+      for (final pred in predicates) {
+        pool = _applyPredicate(pool, pred.trim());
+        if (pool.isEmpty) break;
+      }
+      out.addAll(pool);
+    }
+    return LegadoRule._dedupe(out);
   }
 
-  static bool _xpathPredicate(dom.Element el, String p) {
-    var m = RegExp(r'''^@([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')$''').firstMatch(p);
-    if (m != null) {
-      return el.attributes[m.group(1)] == (m.group(2) ?? m.group(3));
+  static List<dom.Element> _axisPool(dom.Element root, String axis) {
+    switch (axis) {
+      case 'child':
+        return root.children.toList();
+      case 'descendant':
+        return root.querySelectorAll('*').toList();
+      case 'descendant-or-self':
+        return [root, ...root.querySelectorAll('*')];
+      case 'self':
+        return [root];
+      case 'parent':
+        final p = root.parent;
+        return p == null ? const [] : [p];
+      case 'ancestor':
+        final out = <dom.Element>[];
+        var p = root.parent;
+        while (p != null) {
+          out.add(p);
+          p = p.parent;
+        }
+        return out;
+      case 'ancestor-or-self':
+        return [root, ..._axisPool(root, 'ancestor')];
+      case 'following-sibling':
+        final parent = root.parent;
+        if (parent == null) return const [];
+        final sibs = parent.children;
+        final i = sibs.indexOf(root);
+        return i < 0 ? const [] : sibs.sublist(i + 1);
+      case 'preceding-sibling':
+        final parent = root.parent;
+        if (parent == null) return const [];
+        final sibs = parent.children;
+        final i = sibs.indexOf(root);
+        // 轴序：最近的在前，[1] 是紧挨着的前一个兄弟
+        return i <= 0 ? const [] : sibs.sublist(0, i).reversed.toList();
+      case 'following':
+      case 'preceding':
+        final doc = root.ownerDocument?.documentElement;
+        if (doc == null) return const [];
+        final all = doc.querySelectorAll('*').toList();
+        final i = all.indexOf(root);
+        if (i < 0) return const [];
+        if (axis == 'following') {
+          final desc = root.querySelectorAll('*').toSet();
+          return all.sublist(i + 1).where((e) => !desc.contains(e)).toList();
+        }
+        final anc = _axisPool(root, 'ancestor').toSet();
+        return all.sublist(0, i).where((e) => !anc.contains(e)).toList();
+      default:
+        return const [];
     }
-    m = RegExp(r'^@([\w-]+)$').firstMatch(p);
-    if (m != null) return el.attributes.containsKey(m.group(1));
-    m = RegExp(r'''^contains\(@([\w-]+)\s*,\s*(?:"([^"]*)"|'([^']*)')\)$''')
-        .firstMatch(p);
+  }
+
+  /// [..][..] 谓词组（嵌套括号按深度切）。
+  static List<String> _bracketGroups(String s) {
+    final out = <String>[];
+    var i = 0;
+    while (i < s.length) {
+      if (s[i] != '[') {
+        i++;
+        continue;
+      }
+      var depth = 0;
+      var quote = '';
+      final start = i;
+      while (i < s.length) {
+        final c = s[i];
+        if (quote.isNotEmpty) {
+          if (c == quote) quote = '';
+        } else if (c == '"' || c == "'") {
+          quote = c;
+        } else if (c == '[') {
+          depth++;
+        } else if (c == ']') {
+          depth--;
+          if (depth == 0) break;
+        }
+        i++;
+      }
+      if (i >= s.length) break;
+      out.add(s.substring(start + 1, i));
+      i++;
+    }
+    return out;
+  }
+
+  static List<dom.Element> _applyPredicate(
+    List<dom.Element> pool,
+    String p,
+  ) {
+    final pos = int.tryParse(p);
+    if (pos != null) {
+      final i = pos < 0 ? pool.length + pos : pos - 1;
+      return i >= 0 && i < pool.length ? [pool[i]] : const [];
+    }
+    return [
+      for (var i = 0; i < pool.length; i++)
+        if (_xpathPredicate(pool[i], p, i + 1, pool.length)) pool[i],
+    ];
+  }
+
+  static bool _xpathPredicate(
+    dom.Element el,
+    String p,
+    int position,
+    int total,
+  ) {
+    final s = p.trim();
+    for (final op in [' or ', ' and ']) {
+      final parts = _splitPredicateOp(s, op);
+      if (parts.length > 1) {
+        return op == ' or '
+            ? parts.any((e) => _xpathPredicate(el, e, position, total))
+            : parts.every((e) => _xpathPredicate(el, e, position, total));
+      }
+    }
+    if (s.startsWith('not(') && s.endsWith(')')) {
+      return !_xpathPredicate(
+        el,
+        s.substring(4, s.length - 1),
+        position,
+        total,
+      );
+    }
+    // position()/last() 算术比较：position() < last()-1 等
+    if (s.contains('position()') || s.contains('last()')) {
+      final m = RegExp(r'^(.+?)(<=|>=|!=|=|<|>)(.+)$').firstMatch(s);
+      if (m != null) {
+        final a = _arith(m.group(1)!, position, total);
+        final b = _arith(m.group(3)!, position, total);
+        if (a != null && b != null) {
+          return switch (m.group(2)) {
+            '<' => a < b,
+            '<=' => a <= b,
+            '>' => a > b,
+            '>=' => a >= b,
+            '!=' => a != b,
+            _ => a == b,
+          };
+        }
+      }
+      final v = _arith(s, position, total);
+      if (v != null) return position == v;
+      return false;
+    }
+    var m = RegExp(
+      r'''^contains\(@([\w-]+)\s*,\s*(?:"([^"]*)"|'([^']*)')\)$''',
+    ).firstMatch(s);
     if (m != null) {
       return (el.attributes[m.group(1)] ?? '')
           .contains(m.group(2) ?? m.group(3) ?? '');
     }
-    m = RegExp(r'''^text\(\)\s*=\s*(?:"([^"]*)"|'([^']*)')$''').firstMatch(p);
+    m = RegExp(
+      r'''^starts-with\(@([\w-]+)\s*,\s*(?:"([^"]*)"|'([^']*)')\)$''',
+    ).firstMatch(s);
     if (m != null) {
-      return LegadoRule._elementText(el) == (m.group(1) ?? m.group(2));
+      return (el.attributes[m.group(1)] ?? '')
+          .startsWith(m.group(2) ?? m.group(3) ?? '');
     }
-    m = RegExp(r'''^contains\(text\(\)\s*,\s*(?:"([^"]*)"|'([^']*)')\)$''')
-        .firstMatch(p);
+    m = RegExp(
+      r'''^contains\((?:text\(\)|\.|normalize-space\(\.?\))\s*,\s*(?:"([^"]*)"|'([^']*)')\)$''',
+    ).firstMatch(s);
     if (m != null) {
-      return LegadoRule._elementText(el).contains(m.group(1) ?? m.group(2) ?? '');
+      return LegadoRule._elementText(el)
+          .contains(m.group(1) ?? m.group(2) ?? '');
     }
-    m = RegExp(r'''^contains\(\.\s*,\s*(?:"([^"]*)"|'([^']*)')\)$''')
-        .firstMatch(p);
+    m = RegExp(r'''^@([\w-]+)\s*(!=|=)\s*(?:"([^"]*)"|'([^']*)')$''')
+        .firstMatch(s);
     if (m != null) {
-      return LegadoRule._elementText(el).contains(m.group(1) ?? m.group(2) ?? '');
+      final eq = el.attributes[m.group(1)] == (m.group(3) ?? m.group(4));
+      return m.group(2) == '!=' ? !eq : eq;
+    }
+    m = RegExp(r'^@([\w-]+)$').firstMatch(s);
+    if (m != null) return el.attributes.containsKey(m.group(1));
+    m = RegExp(
+      r'''^(?:text\(\)|\.|normalize-space\((?:text\(\)|\.)\))\s*(!=|=)\s*(?:"([^"]*)"|'([^']*)')$''',
+    ).firstMatch(s);
+    if (m != null) {
+      final want = (m.group(2) ?? m.group(3) ?? '').trim();
+      final eq = LegadoRule._ownText(el) == want ||
+          LegadoRule._elementText(el) == want;
+      return m.group(1) == '!=' ? !eq : eq;
+    }
+    // 子元素存在性：[img] [a[@href]] [./a]
+    final childStep = s.startsWith('./') ? s.substring(2) : s;
+    if (RegExp(r'^[\w*-]+(\[.*\])?$', dotAll: true).hasMatch(childStep)) {
+      return _xpathStep(el, childStep, false).isNotEmpty;
     }
     return false;
+  }
+
+  static List<String> _splitPredicateOp(String s, String op) {
+    final out = <String>[];
+    var depth = 0;
+    var quote = '';
+    var start = 0;
+    var i = 0;
+    while (i < s.length) {
+      final c = s[i];
+      if (quote.isNotEmpty) {
+        if (c == quote) quote = '';
+      } else if (c == '"' || c == "'") {
+        quote = c;
+      } else if (c == '(' || c == '[') {
+        depth++;
+      } else if (c == ')' || c == ']') {
+        depth--;
+      } else if (depth == 0 && s.startsWith(op, i)) {
+        out.add(s.substring(start, i));
+        i += op.length;
+        start = i;
+        continue;
+      }
+      i++;
+    }
+    if (out.isEmpty) return [s];
+    out.add(s.substring(start));
+    return out;
+  }
+
+  /// position()/last()/数字的四则小表达式求值，非法返回 null。
+  static double? _arith(String expr, int position, int total) {
+    final s = expr
+        .replaceAll('position()', '$position')
+        .replaceAll('last()', '$total')
+        .trim();
+    if (!RegExp(r'^[\d\s+\-*/().]+$').hasMatch(s)) return null;
+    var i = 0;
+    double? parseFactor() {
+      while (i < s.length && s[i] == ' ') {
+        i++;
+      }
+      if (i >= s.length) return null;
+      if (s[i] == '(') {
+        i++;
+        final v = parseExpr();
+        while (i < s.length && s[i] == ' ') {
+          i++;
+        }
+        if (i >= s.length || s[i] != ')') return null;
+        i++;
+        return v;
+      }
+      if (s[i] == '-') {
+        i++;
+        final v = parseFactor();
+        return v == null ? null : -v;
+      }
+      final m = RegExp(r'^\d+(\.\d+)?').firstMatch(s.substring(i));
+      if (m == null) return null;
+      i += m.group(0)!.length;
+      return double.parse(m.group(0)!);
+    }
+
+    double? parseTerm() {
+      var v = parseFactor();
+      if (v == null) return null;
+      while (i < s.length) {
+        while (i < s.length && s[i] == ' ') {
+          i++;
+        }
+        if (i >= s.length || (s[i] != '*' && s[i] != '/')) break;
+        final op = s[i++];
+        final r = parseFactor();
+        if (r == null) return null;
+        v = op == '*' ? v! * r : v! / r;
+      }
+      return v;
+    }
+
+    double? parseExpr() {
+      var v = parseTerm();
+      if (v == null) return null;
+      while (i < s.length) {
+        while (i < s.length && s[i] == ' ') {
+          i++;
+        }
+        if (i >= s.length || (s[i] != '+' && s[i] != '-')) break;
+        final op = s[i++];
+        final r = parseTerm();
+        if (r == null) return null;
+        v = op == '+' ? v! + r : v! - r;
+      }
+      return v;
+    }
+
+    final v = parseExpr();
+    while (i < s.length && s[i] == ' ') {
+      i++;
+    }
+    return i == s.length ? v : null;
   }
 
   // ===== JSONPath 子集 =====

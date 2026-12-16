@@ -13,8 +13,11 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 书籍搜索：启用书源并发搜，结果逐源出现，可取消。
+/// [initialKeyword] 非空时打开即按书名/作者自动搜（发现页入口）。
 class BookSearchPage extends StatefulWidget {
-  const BookSearchPage({super.key});
+  const BookSearchPage({super.key, this.initialKeyword = ''});
+
+  final String initialKeyword;
 
   @override
   State<BookSearchPage> createState() => _BookSearchPageState();
@@ -36,6 +39,13 @@ class _BookSearchPageState extends State<BookSearchPage> {
   void initState() {
     super.initState();
     unawaited(LegadoSourceService.to.ensureLoaded());
+    final kw = widget.initialKeyword.trim();
+    if (kw.isNotEmpty) {
+      _keyword.text = kw;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_search());
+      });
+    }
   }
 
   @override

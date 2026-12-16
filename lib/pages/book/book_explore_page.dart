@@ -3,6 +3,7 @@ import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/book/book_search_page.dart';
 import 'package:ds_player/pages/book/book_source_manage_page.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
@@ -11,10 +12,11 @@ import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 书籍发现（xu 2026-12-15 照阅读录屏）：顶部「筛选发现」
-/// 搜索框过滤书源列表；下方启用书源逐行（>），点一个源
-/// 原地展开它的发现分类 chips（源给的分组标题如分类/排行榜/
-/// 全本照样分段），点 chip 进书单页。
+/// 书籍发现（xu 2026-12-15 照阅读录屏）：顶部搜索框过滤书源
+/// 列表；输入后下方先出「按书名/作者搜」入口（xu 2026-12-16：
+/// 不光能搜源，还要按书名和作者也能搜），点它或按键盘搜索键
+/// 进搜书页自动搜；下方启用书源逐行（>），点一个源原地展开
+/// 它的发现分类 chips，点 chip 进书单页。
 class BookExplorePage extends StatefulWidget {
   const BookExplorePage({super.key});
 
@@ -207,8 +209,17 @@ class _BookExplorePageState extends State<BookExplorePage> {
               child: ClearableTextField(
                 controller: _searchCtrl,
                 onChanged: (v) => _query.value = v,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (v) {
+                  final kw = v.trim();
+                  if (kw.isNotEmpty) {
+                    unawaited(goInstant(
+                      () => BookSearchPage(initialKeyword: kw),
+                    ));
+                  }
+                },
                 decoration: InputDecoration(
-                  hintText: '筛选发现',
+                  hintText: '搜书源、书名或作者',
                   prefixIcon: const Icon(Icons.search, size: 20),
                   isDense: true,
                   filled: true,
@@ -220,6 +231,27 @@ class _BookExplorePageState extends State<BookExplorePage> {
                 ),
               ),
             ),
+            // 按书名/作者搜书入口：输入即出现，源过滤照常在下方
+            if (query.isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.menu_book_outlined,
+                    color: BookTheme.text2),
+                title: Text(
+                  '按书名/作者搜「${_query.value.trim()}」',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 15, color: BookTheme.text1),
+                ),
+                subtitle: const Text('在全部启用书源里搜这本书'),
+                trailing:
+                    Icon(Icons.chevron_right, color: BookTheme.text3),
+                onTap: () => unawaited(goInstant(
+                  () => BookSearchPage(
+                    initialKeyword: _query.value.trim(),
+                  ),
+                )),
+              ),
+            if (query.isNotEmpty) const Divider(height: 1, indent: 16),
             Expanded(
               child: sources.isEmpty
                   ? Center(
