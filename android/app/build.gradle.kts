@@ -140,12 +140,17 @@ configure<ApplicationExtension> {
         // compileSdk 仍随插件生态要求保持 36（见 android/build.gradle.kts subprojects 补丁）。
         // 代价：非 Play 渠道分发无 35 门槛；新系统上大屏兼容模式（letterbox）。
         targetSdk = 28
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        // 版本号唯一来源 pubspec.yaml（当前 0.0.41+41）：直接解析 pubspec，
+        // 不依赖 local.properties 里的 flutter.versionName/versionCode
+        // （缺失时 Flutter 插件回落 1.0/1，APK 版本就与 pubspec 对不上）。
+        // 解析不到才回落 flutter 变量。升版只改 pubspec，这里自动跟随，
+        // 不要改成写死字面量（下次升版会忘同步、覆盖安装变降级）。
+        val pubspecVersion = Regex("""(?m)^version:\s*([0-9][0-9.]*)\+([0-9]+)""")
+            .find(file("../../pubspec.yaml").readText())
+        versionCode = pubspecVersion?.groupValues?.get(2)?.toIntOrNull()
+            ?: flutter.versionCode
+        versionName = pubspecVersion?.groupValues?.get(1)
+            ?: flutter.versionName
         // 只留 arm64-v8a：Flutter 引擎、MPV、QJS、host jniLibs 全是 arm64；
         // IJK 的 ex_so AAR 自带 5 个 ABI，不加这行会把 armeabi-v7a/x86_64
         // 的 IJK/FFmpeg so 也打进包（白白变大，armeabi-v7a 的 FFmpeg
