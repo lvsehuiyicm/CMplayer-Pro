@@ -21,11 +21,12 @@ class _CheckResult {
   final int ms;
 }
 
-/// 书源校验（xu 2026-12-15）：把全部书源逐个真测一遍——
-/// 可搜索的真搜一次关键词，只有发现的真拉一次发现书单；
-/// 并发限流 + 单源超时，进度实时显示。测完列出不可用源，
-/// 删除与否由用户点选（删选中 / 删全部不可用 / 保留），
-/// 不自动删任何源。
+/// 书源校验（xu 2026-12-15 定、12-16 升级全链路）：把全部
+/// 书源逐个真测一遍——搜书（都市无果换修仙）/发现首分类
+/// → 第一本详情 → 目录至少 3 章 → 正文至少 200 字，全通
+/// 才算可用（能搜不能读的源也测出来）。并发限流 + 单源
+/// 总超时，进度实时显示。测完列出不可用源，删除与否由
+/// 用户点选（删选中 / 删全部不可用 / 保留），不自动删。
 class BookSourceCheckPage extends StatefulWidget {
   const BookSourceCheckPage({super.key});
 
@@ -34,9 +35,10 @@ class BookSourceCheckPage extends StatefulWidget {
 }
 
 class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
-  static const _concurrency = 8;
-  static const _timeout = Duration(seconds: 12);
-  static const _keyword = '都市';
+  static const _concurrency = 5;
+  static const _stageTimeout = Duration(seconds: 15);
+  static const _totalTimeout = Duration(seconds: 45);
+  static const _keywords = ['都市', '修仙'];
 
   bool _running = false;
   bool _cancelled = false;
@@ -101,40 +103,96 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     });
   }
 
-  /// 真测一个源：可搜索真搜、只有发现真拉书单，都没有
-  /// 规则直接判不可用。返回空结果也算不可用（搜不到书
-  /// 的源留着没用），原因写清供用户判断删不删。
+  /// 真测一个源（全链路）：搜书/发现 → 详情 → 目录 ≥3 章
+  /// → 正文 ≥200 字，全通才可用。原因按阶段写清（搜索/
+  /// 发现/详情/目录/正文哪一步断的），供用户判断删不删。
   Future<_CheckResult> _checkOne(LegadoSource source) async {
     final watch = Stopwatch()..start();
     _CheckResult done(bool ok, String reason) =>
         _CheckResult(source, ok, reason, watch.elapsedMilliseconds);
+    var stage = '搜索';
     try {
       if (source.type != 0) return done(false, '非小说源');
-      if (source.searchable) {
-        final books = await LegadoBookService.searchOne(source, _keyword)
-            .timeout(_timeout);
-        return books.isNotEmpty
-            ? done(true, '搜到 ${books.length} 本')
-            : done(false, '搜索无结果');
-      }
-      if (source.explorable) {
-        final items = await LegadoBookService.exploreItems(source)
-            .timeout(_timeout);
-        final first = items.where((e) => e.url.isNotEmpty).firstOrNull;
-        if (first == null) return done(false, '发现无分类');
-        final books = await LegadoBookService.exploreBooks(source, first)
-            .timeout(_timeout);
-        return books.isNotEmpty
-            ? done(true, '发现有 ${books.length} 本')
-            : done(false, '发现无结果');
-      }
-      return done(false, '无搜索/发现规则');
-    } on TimeoutException {
-      return done(false, '超时');
+      return await _checkChain(source, (v) => stage = v)
+          .timeout(_totalTimeout)
+          .then((reason) => done(reason == null, reason ?? '全链路通'))
+          .onError<TimeoutException>(
+              (_, _) => done(false, '$stage超时（全链路）'));
     } catch (e) {
       final msg = e.toString().replaceAll('\n', ' ');
-      return done(false, msg.length > 40 ? '${msg.substring(0, 40)}…' : msg);
+      final short = msg.length > 32 ? '${msg.substring(0, 32)}…' : msg;
+      return done(false, '$stage失败：$short');
     }
+  }
+
+  /// 全链路本体：通返回 null，断在哪步返回带阶段的原因。
+  Future<String?> _checkChain(
+    LegadoSource source,
+    void Function(String) setStage,
+  ) async {
+    // 1 搜书：都市无果换修仙；不可搜索走发现首分类
+    setStage('搜索');
+    var books = <LegadoBook>[];
+    if (source.searchable) {
+      for (final kw in _keywords) {
+        books = await LegadoBookService.searchOne(source, kw)
+            .timeout(_stageTimeout);
+        if (books.isNotEmpty) break;
+      }
+      if (books.isEmpty) return '搜索无结果';
+    } else if (source.explorable) {
+      setStage('发现');
+      final items = await LegadoBookService.exploreItems(source)
+          .timeout(_stageTimeout);
+      final first = items.where((e) => e.url.isNotEmpty).firstOrNull;
+      if (first == null) return '发现无分类';
+      books = await LegadoBookService.exploreBooks(source, first)
+          .timeout(_stageTimeout);
+      if (books.isEmpty) return '发现无结果';
+    } else {
+      return '无搜索/发现规则';
+    }
+    final book = books.firstWhere(
+      (b) => b.bookUrl.isNotEmpty,
+      orElse: () => books.first,
+    );
+    if (book.bookUrl.isEmpty) return '搜索结果无书地址';
+    // 2 详情
+    setStage('详情');
+    await LegadoBookService.fetchInfo(book).timeout(_stageTimeout);
+    // 3 目录至少 3 章（卷不算）
+    setStage('目录');
+    final chapters =
+        await LegadoBookService.fetchToc(book).timeout(_stageTimeout);
+    final readable = chapters.where((c) => !c.isVolume).toList();
+    if (readable.length < 3) {
+      return '目录只有 ${readable.length} 章';
+    }
+    // 4 正文：试多章（首章常是公告/序章），任一章 ≥200 字
+    setStage('正文');
+    final tries = <int>{
+      0,
+      1,
+      2,
+      readable.length ~/ 2,
+    }.where((i) => i < readable.length);
+    var best = 0;
+    for (final i in tries) {
+      try {
+        final text = await LegadoBookService.fetchContent(
+          source,
+          book,
+          readable[i],
+          i,
+        ).timeout(_stageTimeout);
+        final len = text.replaceAll(RegExp(r'\s'), '').length;
+        if (len > best) best = len;
+        if (len >= 200) return null;
+      } catch (_) {
+        // 这章拉不到换下一章试，全试完再判
+      }
+    }
+    return best == 0 ? '正文为空' : '正文太短（最长 $best 字）';
   }
 
   Future<void> _delete(List<LegadoSource> targets, String label) async {
@@ -185,8 +243,9 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '每个源真搜一次「$_keyword」验证，源多时要等一会；'
-                  '不可用的不会自动删，测完由你选删哪些。',
+                  '每个源全链路真测：搜书→详情→目录→正文，'
+                  '全通才算可用；源多时要等一会，不可用的不会'
+                  '自动删，测完由你选删哪些。',
                   style: TextStyle(fontSize: 12, color: BookTheme.text3),
                 ),
               ],

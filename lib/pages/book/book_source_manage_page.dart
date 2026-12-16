@@ -210,22 +210,32 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
       ),
       body: Column(
         children: [
+          // 最上边两排胶囊（xu 2026-12-16）：做宽一点、字体
+          // 大一号，上下两排间距缩小
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 2),
             child: Row(
               children: [
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: _importLocal,
-                    icon: const Icon(Icons.folder_open_outlined, size: 18),
+                    style: FilledButton.styleFrom(
+                      textStyle: const TextStyle(fontSize: 16),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                    icon: const Icon(Icons.folder_open_outlined, size: 20),
                     label: const Text('导入本地书源'),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 8),
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: _importLink,
-                    icon: const Icon(Icons.link, size: 18),
+                    style: OutlinedButton.styleFrom(
+                      textStyle: const TextStyle(fontSize: 16),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                    icon: const Icon(Icons.link, size: 20),
                     label: const Text('在线链接导入'),
                   ),
                 ),
@@ -233,13 +243,17 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
             child: SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
                 onPressed: () =>
                     goInstant(() => const BookSourceCheckPage()),
-                icon: const Icon(Icons.fact_check_outlined, size: 18),
+                style: OutlinedButton.styleFrom(
+                  textStyle: const TextStyle(fontSize: 16),
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                ),
+                icon: const Icon(Icons.fact_check_outlined, size: 20),
                 label: const Text('书源校验（测全部源，删不可用的）'),
               ),
             ),
