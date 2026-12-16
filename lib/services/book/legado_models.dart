@@ -20,6 +20,11 @@ class LegadoSource {
   String get exploreUrl => _s('exploreUrl');
   String get header => _s('header');
   String get loginUrl => _s('loginUrl');
+  String get loginUi => _s('loginUi');
+  String get loginCheckJs => _s('loginCheckJs');
+
+  /// 要登录的源（有登录地址或登录表单）
+  bool get hasLogin => loginUrl.isNotEmpty || loginUi.isNotEmpty;
   String get bookUrlPattern => _s('bookUrlPattern');
 
   /// 校验关键词（ruleSearch.checkKeyWord，336 源）：源作者给的

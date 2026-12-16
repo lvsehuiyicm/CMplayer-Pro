@@ -49,6 +49,19 @@ abstract final class LegadoJsPrelude {
   globalThis.book = inj.book || {};
   globalThis.chapter = inj.chapter || {};
   var UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+  // 登录信息表：普通属性 + Java Map 式 get/put 都能取
+  // （连城读书 loginInfo.get("账号") 这类写法）
+  function loginMap(raw) {
+    var map = {};
+    try { map = JSON.parse(raw || '{}'); } catch (e) { map = {}; }
+    if (!map || typeof map !== 'object') map = {};
+    map.get = function (k) { return map[k] == null ? null : map[k]; };
+    map.put = function (k, v) { map[k] = v; };
+    map.containsKey = function (k) {
+      return Object.prototype.hasOwnProperty.call(map, k);
+    };
+    return map;
+  }
   globalThis.source = {
     key: inj.sourceUrl || '',
     bookSourceName: inj.sourceName || '',
@@ -67,14 +80,8 @@ abstract final class LegadoJsPrelude {
       vars.__loginInfo = typeof v === 'string' ? v : JSON.stringify(v);
     },
     getLoginInfo: function () { return vars.__loginInfo || ''; },
-    getLoginInfoMap: function () {
-      try { return JSON.parse(vars.__loginInfo || '{}'); }
-      catch (e) { return {}; }
-    },
-    getLoginHeaderMap: function () {
-      try { return JSON.parse(vars.__loginHeader || '{}'); }
-      catch (e) { return {}; }
-    },
+    getLoginInfoMap: function () { return loginMap(vars.__loginInfo); },
+    getLoginHeaderMap: function () { return loginMap(vars.__loginHeader); },
     removeLoginHeader: function () { vars.__loginHeader = ''; },
     refreshExplore: function () {},
     refreshJSLib: function () {},
@@ -1714,7 +1721,7 @@ abstract final class LegadoJsPrelude {
       }
     },
     lang: function () { return 'zh'; },
-    getVerificationCode: function () { return ''; },
+    getVerificationCode: function () { return vars.__verificationCode || ''; },
     startBrowser: function (url) {
       // 最小版：直连拉取页面（登录类源拿不到真登录态，如实不假装）
       try { return requestResponse(url, 'GET', null, null); }

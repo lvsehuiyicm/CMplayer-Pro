@@ -3,8 +3,10 @@ import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_source_check_page.dart';
+import 'package:ds_player/pages/book/book_source_login_page.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
+import 'package:ds_player/services/book/legado_login_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:file_picker/file_picker.dart';
@@ -403,6 +405,10 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                     subtitle: Text(
                       [
                         if (s.group.isNotEmpty) s.group,
+                        if (s.hasLogin)
+                          LegadoLoginService.hasLoginState(s)
+                              ? '已登录'
+                              : '需登录',
                         if (s.searchable) '可搜索',
                         if (s.explorable) '可发现',
                         s.url,
@@ -416,6 +422,20 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                         : Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              if (s.hasLogin)
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.person_outline,
+                                    size: 20,
+                                  ),
+                                  tooltip: '登录这个书源',
+                                  onPressed: () async {
+                                    await goInstant(
+                                      () => BookSourceLoginPage(source: s),
+                                    );
+                                    if (mounted) setState(() {});
+                                  },
+                                ),
                               Switch(
                                 value: s.enabled,
                                 onChanged: (v) => _svc.setEnabled(s, v),
