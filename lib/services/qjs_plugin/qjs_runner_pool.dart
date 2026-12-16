@@ -531,6 +531,101 @@ class QjsRunnerPool {
     }
   }
 
+  /// eval worker 配置解析（常驻 eval 与隔离 eval 共用单一口径）
+  Future<QjsWorkerConfig> _resolveEvalCfg() async {
+    // 引擎进程走注入配置（QjsPluginManager 那边无插件注册）
+    final injected = injectSpawnConfig?.call(
+        T4Site(key: '__agent__', name: '__agent__', api: ''));
+    final String libPath;
+    final String cacheDir;
+    final String libVersion;
+    if (injected != null && injected.libPath.isNotEmpty) {
+      libPath = injected.libPath;
+      cacheDir = injected.cacheDir;
+      libVersion = injected.libVersion;
+    } else {
+      final resolved = await QjsPluginManager.instance.resolveLibPath();
+      if (resolved == null) {
+        throw QjsException('QJS 引擎不可用（内置 quickjs_bridge.so 缺失）');
+      }
+      libPath = resolved;
+      cacheDir = await QjsPluginManager.instance.cacheDirFor('__agent__');
+      libVersion = await QjsPluginManager.instance.libVersionForCache();
+    }
+    return QjsWorkerConfig(
+      libPath: libPath,
+      cacheDir: cacheDir,
+      proxyBaseUrl: '',
+      libVersion: libVersion,
+    );
+  }
+
+  /// 隔离 eval（音乐音源竞速专用，0.0.51）：每次调用独占一个
+  /// eval worker isolate，可真并行；超时/取消即中断+销毁该
+  /// worker，废弃任务不再堵后续解析。旧 [evalScript] 单 worker
+  /// 串行队列下，竞速多源全挤一条队、25s 废弃任务仍逐个跑满，
+  /// 切歌/搜歌/歌词排队数分钟（审计严重项）。per-context 回调
+  /// 表下多 worker 并存安全（见 maxIdle 注释）；并发上限由
+  /// 调用方（LxHost 信号量）控制，本方法不排队。
+  Future<Map?> evalScriptIsolated(
+    String code, {
+    Duration timeout = callTimeout,
+    Future<void>? cancelSignal,
+  }) async {
+    final cfg = await _resolveEvalCfg();
+    final runner = await SpiderRunner.spawn(qjsEvalWorkerMain);
+    var interruptHandle = 0;
+    final hp = RawReceivePort();
+    hp.handler = (Object? h) {
+      if (h is int) interruptHandle = h;
+      hp.close();
+    };
+    final completer = Completer<Map?>();
+    void finish(Map? value) {
+      if (!completer.isCompleted) completer.complete(value);
+    }
+
+    void finishError(Object e) {
+      if (!completer.isCompleted) completer.completeError(e);
+    }
+
+    unawaited(runner
+        .evalScript(code, config: {
+          ...cfg.toJson(),
+          QjsWorkerConfig.interruptPortKey: hp.sendPort,
+        })
+        .then(finish, onError: finishError));
+    var aborted = false;
+    final timer = Timer(timeout, () {
+      aborted = true;
+      finishError(QjsException('脚本执行超时（${timeout.inSeconds}s）'));
+    });
+    if (cancelSignal != null) {
+      unawaited(cancelSignal.then((_) {
+        aborted = true;
+        finishError(QjsException('脚本执行已取消'));
+      }));
+    }
+    try {
+      return await completer.future;
+    } finally {
+      timer.cancel();
+      hp.close();
+      // 超时/取消时可能卡在 JS/同步 http 里——先中断让 JS
+      // 抛 interrupted 退回消息循环，再 destroy，宽限不到
+      // 才强杀（同 _killEntry 口径，不阻塞调用方等收尾）。
+      // 正常完成不中断（引擎延迟释放见 qjsEvalWorkerMain）
+      if (aborted && interruptHandle != 0) {
+        QuickjsEngine.requestInterruptAt(interruptHandle,
+            libPath: cfg.libPath);
+      }
+      runner.destroy();
+      unawaited(runner.onExit
+          .timeout(const Duration(milliseconds: 800))
+          .catchError((Object _) => runner.killImmediate()));
+    }
+  }
+
   Future<void> _ensureEvalRunner() async {
     if (_evalRunner != null && !_evalExited) return;
     if (_evalSpawning) {
@@ -544,31 +639,7 @@ class QjsRunnerPool {
     try {
       await killAllForEval();
       await _killEvalRunner();
-      // 引擎进程走注入配置（QjsPluginManager 那边无插件注册）
-      final injected = injectSpawnConfig?.call(
-          T4Site(key: '__agent__', name: '__agent__', api: ''));
-      final String libPath;
-      final String cacheDir;
-      final String libVersion;
-      if (injected != null && injected.libPath.isNotEmpty) {
-        libPath = injected.libPath;
-        cacheDir = injected.cacheDir;
-        libVersion = injected.libVersion;
-      } else {
-        final resolved = await QjsPluginManager.instance.resolveLibPath();
-        if (resolved == null) {
-          throw QjsException('QJS 引擎不可用（内置 quickjs_bridge.so 缺失）');
-        }
-        libPath = resolved;
-        cacheDir = await QjsPluginManager.instance.cacheDirFor('__agent__');
-        libVersion = await QjsPluginManager.instance.libVersionForCache();
-      }
-      _evalCfg = QjsWorkerConfig(
-        libPath: libPath,
-        cacheDir: cacheDir,
-        proxyBaseUrl: '',
-        libVersion: libVersion,
-      );
+      _evalCfg = await _resolveEvalCfg();
       final runner = await SpiderRunner.spawn(qjsEvalWorkerMain);
       _evalRunner = runner;
       _evalExited = false;

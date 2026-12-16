@@ -309,6 +309,10 @@ class _ShellPageState extends State<ShellPage> {
   /// 双击返回退出：窗口期内第二次返回才真正退出
   DateTime? _lastBackPress;
 
+  /// 退出清算进行中防重入：清算未完再按返回会让 pop 抢先、
+  /// 复活武装与清算交错（审计竞态项）
+  bool _exiting = false;
+
   @override
   void initState() {
     super.initState();
@@ -500,6 +504,7 @@ class _ShellPageState extends State<ShellPage> {
       ProSection.goHome();
       return;
     }
+    if (_exiting) return;
     final now = DateTime.now();
     if (_lastBackPress == null ||
         now.difference(_lastBackPress!) > const Duration(seconds: 2)) {
@@ -507,6 +512,8 @@ class _ShellPageState extends State<ShellPage> {
       SmartDialog.showToast('再按一次返回键退出');
       return;
     }
+    _exiting = true;
+    _lastBackPress = null;
     // binary 插件 + 用户服务子进程全量清算后再 pop——SystemNavigator.pop
     // 实为 moveTaskToBack（进程不死、onDestroy 不触发），stopAll 若
     // unawaited 会被引擎销毁竞态打断（收养服务漏杀实锤，2026-09-17）。
@@ -515,15 +522,22 @@ class _ShellPageState extends State<ShellPage> {
     // 首页源等只写 Hive 的偏好丢了就从旧快照还原、回到旧源；
     // AppShutdown 幂等 + 12s 超时兜底，不会挂住退出
     unawaited(() async {
-      debugPrint('[DSDEBUG] back: exit-run stopAll+pop');
-      await BinaryPluginManager.stopAll();
-      await ServiceManager.stopAll();
-      // PC py worker 常驻进程清算（PC-PY-EXEC-DESIGN §5.2；窗口直关 X 等
-      // 未走清算的路径靠下次启动收养扫描兜底，Android 上是 no-op）
-      await PyWorkerClient.shutdown();
-      await AppShutdown.run();
-      await SystemNavigator.pop();
-      debugPrint('[DSDEBUG] back: exit-run pop-done');
+      try {
+        debugPrint('[DSDEBUG] back: exit-run stopAll+pop');
+        await BinaryPluginManager.stopAll();
+        await ServiceManager.stopAll();
+        // PC py worker 常驻进程清算（PC-PY-EXEC-DESIGN §5.2；窗口直关 X 等
+        // 未走清算的路径靠下次启动收养扫描兜底，Android 上是 no-op）
+        await PyWorkerClient.shutdown();
+        await AppShutdown.run();
+        await SystemNavigator.pop();
+        // pop 只是退后台、进程不死：武装回前台复活，否则重开后
+        // 网关/服务/Node 兜底在本进程永久死亡（审计严重项）
+        AppShutdown.armReviveOnResume();
+        debugPrint('[DSDEBUG] back: exit-run pop-done');
+      } finally {
+        _exiting = false;
+      }
     }());
   }
 

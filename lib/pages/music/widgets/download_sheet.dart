@@ -247,7 +247,9 @@ class _DownloadSheet extends StatelessWidget {
   String _statusText(MusicDownloadTask t) {
     switch (t.status) {
       case MusicDownloadStatus.queued:
-        return '排队中 · .${t.ext}';
+        return t.error.isNotEmpty
+            ? '排队中 · ${t.error}'
+            : '排队中 · .${t.ext}';
       case MusicDownloadStatus.downloading:
         final progress = downloadProgressOf(t);
         return progress == null
@@ -293,7 +295,7 @@ class DownloadBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final svc = MusicDownloadService.to;
     return Obx(() {
-      final task = svc.tasks[track.id];
+      final task = svc.tasks[MusicDownloadService.taskKeyOf(track)];
       final progress = task == null ? null : downloadProgressOf(task);
       if (task == null) {
         // 会话无任务：目录事实源探测——已落盘直接 ✓（任务态重启即弃，
@@ -371,24 +373,40 @@ class DownloadBadge extends StatelessWidget {
   }
 }
 
-/// 已下载判定（升级篇 §5.2 目录事实源，纯函数探测）：
-/// 「下载目录/<净化文件名>」存在即已落盘——重启后免任务态直接显示 ✓；
-/// 文件被删自动回落 ⇩。净化规则确定性（单测覆盖），同轨必同名。
+/// 已下载判定：本地登记身份一致（洛雪 dedupeKey）且文件
+/// 还在，或身份后缀名文件存在，或基础名文件与本地登记
+/// 时长双知接近——同名同歌手的基础名文件不算数（同名
+/// 异版误判已下载会封死下载入口，审计中等项）。
 bool downloadedToLocal(MusicTrack track) {
   if (!track.canFavorite) return false;
+  final lx = track.lxInfo;
+  for (final t in LocalMusicService.to.tracks) {
+    if (lx != null && t.lxInfo?.dedupeKey == lx.dedupeKey) {
+      if (File(LocalMusicService.pathOf(t)).existsSync()) return true;
+    }
+  }
   final dir = LocalMusicService.to.dir.value;
   if (dir.isEmpty) return false;
+  final ext = kMusicAudioExt.contains(track.audioExt)
+      ? track.audioExt
+      : (musicAudioExtOf(track.url) ??
+          (track.lxQuality.startsWith('flac') ? 'flac' : 'mp3'));
   final base = downloadFileName(
     title: track.title,
     artist: track.artist,
-    ext: track.audioExt,
+    ext: ext,
   );
-  if (File(p.join(dir, base)).existsSync()) return true;
-  // 同名冲突时落盘名带短哈希后缀（下载服务同口径）
-  final shortKey = track.id.length > 6 ? track.id.substring(0, 6) : track.id;
-  final suffix = track.audioExt.isEmpty
-      ? '$base [$shortKey]'
-      : '${base.substring(0, base.length - track.audioExt.length - 1)}'
-          ' [$shortKey].${track.audioExt}';
-  return File(p.join(dir, suffix)).existsSync();
+  final key = MusicDownloadService.taskKeyOf(track);
+  final shortKey = key.length > 6 ? key.substring(0, 6) : key;
+  final suffix =
+      '${base.substring(0, base.length - ext.length - 1)} [$shortKey].$ext';
+  if (File(p.join(dir, suffix)).existsSync()) return true;
+  // 基础名：本地登记在该路径且时长双知接近才认同首
+  final basePath = p.join(dir, base);
+  if (!File(basePath).existsSync()) return false;
+  return LocalMusicService.to.tracks.any((t) =>
+      LocalMusicService.pathOf(t) == basePath &&
+      t.durationMs > 0 &&
+      track.durationMs > 0 &&
+      (t.durationMs - track.durationMs).abs() <= 3000);
 }

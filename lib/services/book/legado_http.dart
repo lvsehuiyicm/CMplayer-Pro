@@ -36,7 +36,15 @@ abstract final class LegadoHttp {
   // 与 WebView 渲染同一 UA，单一来源在 LegadoWebView
   static const _ua = LegadoWebView.userAgent;
 
+  /// 响应体上限：异常大响应（误下文件/无限流）不进内存
+  static const _maxResponseBytes = 32 * 1024 * 1024;
+
   /// 抓取并解码为文本。返回 (文本, 最终地址)。
+  /// 重定向手动逐跳跟：每跳按新地址重组头（登录头/静态
+  /// Cookie/Authorization 只发源站同域，cookie 罐按域
+  /// 取），Set-Cookie 每跳都收（含 401/403，登录/验证
+  /// 常在这类响应里种 cookie，以前抛错前没收就丢了）；
+  /// 响应流式限长，超上限断连抛错不吃满内存。
   static Future<(String, String)> fetch(
     LegadoSource source,
     String urlWithOption, {
@@ -49,66 +57,94 @@ abstract final class LegadoHttp {
     await _throttle(source, cancelToken: cancelToken);
     cancelToken?.throwIfCancelled();
     final (url, option) = splitOption(urlWithOption);
-    // header 是 JS/带模板时先求值（签名头源），失败回落静态解析
+    // header 是 JS/带模板时先求值（签名头源），受取消与
+    // 总预算约束；取消必须真停，不能回落静态头继续发
     Map<String, String> sourceHeaders;
     try {
-      sourceHeaders =
-          await LegadoJs.evalHeader(source) ?? _sourceHeaders(source);
+      final remain = deadline.difference(DateTime.now());
+      sourceHeaders = await LegadoJs.evalHeader(
+            source,
+            cancelToken: cancelToken,
+            timeout: remain <= Duration.zero
+                ? const Duration(milliseconds: 1)
+                : remain < const Duration(seconds: 15)
+                    ? remain
+                    : const Duration(seconds: 15),
+          ) ??
+          _sourceHeaders(source);
     } catch (_) {
+      if (cancelToken?.isCancelled ?? false) rethrow;
       sourceHeaders = _sourceHeaders(source);
     }
-    final headers = <String, String>{
-      'User-Agent': _ua,
-      'Accept':
-          'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
-      if (referer != null && referer.isNotEmpty) 'Referer': referer,
-      ...sourceHeaders,
-      // putLoginHeader 存的登录头（登录后 token 等），
-      // 优先级高于源 header、低于地址选项显式头
-      ...LegadoStateStore.loginHeaders(source.key),
+    final optHeaders = <String, String>{
+      if (option['headers'] is Map)
+        for (final e in (option['headers'] as Map).entries)
+          e.key.toString(): e.value.toString(),
     };
-    final optHeaders = option['headers'];
-    if (optHeaders is Map) {
-      optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
-    }
-    // 静态 Cookie 头垫底、登录罐同名覆盖合并：以前静态头
-    // 在场就整份不发登录 cookie，登录了也等于没登录
-    final jarCookie = LegadoStateStore.cookieForUrl(
-      source.key,
-      url,
-      jarEnabled: source.cookieJar,
-    );
-    if (jarCookie.isNotEmpty) {
-      String? staticKey;
-      for (final k in headers.keys) {
-        if (k.toLowerCase() == 'cookie') staticKey = k;
-      }
-      final merged = LegadoStateStore.mergeCookieHeader(
-        staticKey == null ? '' : headers[staticKey]!,
-        jarCookie,
-      );
-      if (staticKey != null && staticKey != 'Cookie') {
-        headers.remove(staticKey);
-      }
-      headers['Cookie'] = merged;
-    }
-    final method = (option['method']?.toString() ?? 'GET').toUpperCase();
+    var method = (option['method']?.toString() ?? 'GET').toUpperCase();
     Object? body = option['body'];
     if (body is Map || body is List) body = JsonUtils.encode(body);
-    if (method == 'POST' &&
-        body is String &&
-        !headers.keys.any((k) => k.toLowerCase() == 'content-type')) {
-      headers['Content-Type'] = body.trimLeft().startsWith('{')
-          ? 'application/json'
-          : 'application/x-www-form-urlencoded';
-    }
     final charsetName = option['charset']?.toString().toLowerCase() ?? '';
+
+    // 按目标地址组头：源 header 垫底、登录头次之（只发
+    // 同域）、选项显式头优先；跨域时剥掉源 header 里的
+    // Cookie/Authorization（选项显式写的除外，源作者对
+    // 该地址的明确声明）；cookie 罐按域取、静态垫底合并
+    Map<String, String> headersFor(String target) {
+      final related =
+          LegadoStateStore.hostRelatedToSource(source.url, target);
+      final headers = <String, String>{
+        'User-Agent': _ua,
+        'Accept':
+            'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
+        if (referer != null && referer.isNotEmpty) 'Referer': referer,
+        for (final e in sourceHeaders.entries)
+          if (related ||
+              !const {'cookie', 'authorization'}
+                  .contains(e.key.toLowerCase()))
+            e.key: e.value,
+        ...LegadoStateStore.loginHeadersForUrl(
+          source.key,
+          source.url,
+          target,
+        ),
+        ...optHeaders,
+      };
+      final jarCookie = LegadoStateStore.cookieForUrl(
+        source.key,
+        target,
+        jarEnabled: source.cookieJar,
+      );
+      if (jarCookie.isNotEmpty) {
+        String? staticKey;
+        for (final k in headers.keys) {
+          if (k.toLowerCase() == 'cookie') staticKey = k;
+        }
+        final merged = LegadoStateStore.mergeCookieHeader(
+          staticKey == null ? '' : headers[staticKey]!,
+          jarCookie,
+        );
+        if (staticKey != null && staticKey != 'Cookie') {
+          headers.remove(staticKey);
+        }
+        headers['Cookie'] = merged;
+      }
+      if (method == 'POST' &&
+          body is String &&
+          !headers.keys.any((k) => k.toLowerCase() == 'content-type')) {
+        headers['Content-Type'] = body.trimLeft().startsWith('{')
+            ? 'application/json'
+            : 'application/x-www-form-urlencoded';
+      }
+      return headers;
+    }
 
     // webView:true 的源（样本 188 个，含弯引号/单引号写法）：
     // 页面靠 JS 渲染/过验证，直连拉到的只是空壳，改走真
     // WebView 渲染，带已组装的头与选项 js/webJs。POST 带
     // body 的没法靠加载页面复现，仍走直连。渲染失败回落
-    // 下边普通直连，不比以前差。
+    // 下边普通直连（直连逐跳重组头，渲染新收的 cookie
+    // 自动在罐里），不比以前差。
     if (isWebViewOption(option) && method == 'GET') {
       final webJs =
           (option['webJs'] ?? option['js'])?.toString().trim() ?? '';
@@ -117,7 +153,7 @@ abstract final class LegadoHttp {
           source,
           url,
           js: webJs.isEmpty ? null : webJs,
-          headers: headers,
+          headers: headersFor(url),
           timeout: Duration(
               milliseconds:
                   (deadline.difference(DateTime.now()).inMilliseconds * 0.7)
@@ -125,72 +161,100 @@ abstract final class LegadoHttp {
           cancelToken: cancelToken,
         );
       } catch (e) {
-        // 已取消不回落直连（退出后还发请求/弹页的根源）
         if (cancelToken?.isCancelled ?? false) rethrow;
-        // 渲染失败回落直连：刷新渲染新收的 cookie，
-        // 与渲染共用总预算（剩余时间）
-        final fresh = LegadoStateStore.cookieForUrl(source.key, url,
-            jarEnabled: source.cookieJar);
-        if (fresh.isNotEmpty) {
-          headers['Cookie'] = LegadoStateStore.mergeCookieHeader(
-            headers['Cookie'] ?? '',
-            fresh,
-          );
-        }
+        // 渲染失败回落直连
       }
     }
 
-    final remaining = deadline.difference(DateTime.now());
-    if (remaining <= Duration.zero) {
-      throw TimeoutException('请求超时', timeout);
-    }
-    cancelToken?.throwIfCancelled();
-    // 取消令牌真挂 dio：停止/超时/退出时底层连接立刻断，
-    // 不再靠 .timeout 放弃等待让请求在后台继续跑满
-    final dioCancel = CancelToken();
-    if (cancelToken != null) {
-      unawaited(cancelToken.onCancel.then((_) {
-        if (!dioCancel.isCancelled) dioCancel.cancel('cancelled');
-      }));
-    }
-    final resp = await _dio.request<List<int>>(
-      url,
-      data: method == 'GET' ? null : body,
-      cancelToken: dioCancel,
-      options: Options(
-        method: method,
-        headers: headers,
-        responseType: ResponseType.bytes,
-        sendTimeout: remaining,
-        receiveTimeout: remaining,
-      ),
-    );
-    cancelToken?.throwIfCancelled();
-    // 401/403 不掩盖：以前错误页 HTML 当正文喂规则，搜到
-    // 空/目录空只报规则失效，用户不知道是没登录/被拦
-    final status = resp.statusCode ?? 0;
-    if (status == 401 || status == 403) {
-      throw LegadoException(
-        'HTTP $status：站点拒绝访问，可能需要登录这个书源或过验证',
+    var current = url;
+    for (var hop = 0; hop <= 6; hop++) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('请求超时', timeout);
+      }
+      cancelToken?.throwIfCancelled();
+      final dioCancel = CancelToken();
+      if (cancelToken != null) {
+        unawaited(cancelToken.onCancel.then((_) {
+          if (!dioCancel.isCancelled) dioCancel.cancel('cancelled');
+        }));
+      }
+      final resp = await _dio.request<ResponseBody>(
+        current,
+        data: method == 'GET' || method == 'HEAD' ? null : body,
+        cancelToken: dioCancel,
+        options: Options(
+          method: method,
+          headers: headersFor(current),
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          sendTimeout: remaining,
+          receiveTimeout: remaining,
+        ),
       );
+      final status = resp.statusCode ?? 0;
+      // Set-Cookie 先收再判状态：401/403/重定向里种的
+      // 登录/验证 cookie 不能丢（审计中等项）
+      final setCookie = resp.headers['set-cookie'];
+      if (source.cookieJar &&
+          setCookie != null &&
+          setCookie.isNotEmpty) {
+        LegadoStateStore.absorbSetCookie(
+          source.key,
+          current,
+          setCookie,
+        );
+      }
+      final location = resp.headers.value('location') ?? '';
+      if (status >= 300 &&
+          status < 400 &&
+          location.isNotEmpty &&
+          hop < 6) {
+        // 丢弃重定向响应体，下一跳按新地址重组头
+        if (!dioCancel.isCancelled) dioCancel.cancel('discard');
+        current = Uri.parse(current).resolve(location).toString();
+        if (status == 303 ||
+            ((status == 301 || status == 302) && method == 'POST')) {
+          method = 'GET';
+          body = null;
+        }
+        continue;
+      }
+      if (status == 401 || status == 403) {
+        if (!dioCancel.isCancelled) dioCancel.cancel('discard');
+        throw LegadoException(
+          'HTTP $status：站点拒绝访问，可能需要登录这个书源或过验证',
+        );
+      }
+      if (status >= 400) {
+        if (!dioCancel.isCancelled) dioCancel.cancel('discard');
+        throw LegadoException('HTTP $status：站点返回错误');
+      }
+      // 流式读体限长：超上限断连抛错
+      final chunks = <int>[];
+      final stream = resp.data?.stream;
+      if (stream != null) {
+        await for (final chunk in stream) {
+          chunks.addAll(chunk);
+          if (chunks.length > _maxResponseBytes) {
+            if (!dioCancel.isCancelled) {
+              dioCancel.cancel('too large');
+            }
+            throw LegadoException('响应过大（超过 32MB），已停止');
+          }
+          if (DateTime.now().isAfter(deadline)) {
+            if (!dioCancel.isCancelled) dioCancel.cancel('timeout');
+            throw TimeoutException('请求超时', timeout);
+          }
+        }
+      }
+      cancelToken?.throwIfCancelled();
+      final bytes = Uint8List.fromList(chunks);
+      final text =
+          _decode(bytes, charsetName, resp.headers.value('content-type'));
+      return (text, current);
     }
-    if (status >= 400) {
-      throw LegadoException('HTTP $status：站点返回错误');
-    }
-
-    final setCookie = resp.headers['set-cookie'];
-    if (source.cookieJar && setCookie != null && setCookie.isNotEmpty) {
-      LegadoStateStore.absorbSetCookie(
-        source.key,
-        resp.realUri.toString(),
-        setCookie,
-      );
-    }
-
-    final bytes = Uint8List.fromList(resp.data ?? const []);
-    final text = _decode(bytes, charsetName, resp.headers.value('content-type'));
-    final finalUrl = resp.realUri.toString();
-    return (text, finalUrl.isEmpty ? url : finalUrl);
+    throw LegadoException('重定向次数过多：$url');
   }
 
   /// concurrentRate 节流（14 源）：「次数/毫秒」或单数字=间隔毫秒，

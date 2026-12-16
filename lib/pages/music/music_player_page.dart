@@ -26,6 +26,7 @@ import 'package:ds_player/services/music/music_track.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:ds_player/utils/duration_utils.dart';
 import 'package:ds_player/utils/storage_pref.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -67,12 +68,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
       'music.fav': MusicController.to.toggleFav,
       'music.lrc': _togglePage,
       'music.download': () => unawaited(showDownloadSheet(context)),
-      'music.download.current': () {
-        final cur = MusicController.to.current;
-        if (cur != null) {
-          unawaited(MusicDownloadService.to.enqueue(cur));
-        }
-      },
+      'music.download.current': () => unawaited(_downloadCurrent()),
       'music.library': () => goInstant<void>(MusicLibraryPage.new),
       'music.close': Get.back,
     });
@@ -232,7 +228,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
             itemBuilder: (context) => [
               if (track?.lxInfo != null)
                 const PopupMenuItem(value: 'playlist', child: Text('加入歌单')),
-              if (track != null && track.canFavorite)
+              if (track != null && (track.canFavorite || track.lxInfo != null))
                 const PopupMenuItem(value: 'download', child: Text('下载')),
               const PopupMenuItem(
                 value: 'quality',
@@ -259,13 +255,34 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
           unawaited(showAddToPlaylistSheet(context, track!.lxInfo!));
         }
       case 'download':
-        unawaited(showDownloadSheet(context));
+        // 下载菜单真下载当前曲（旧实现只开下载面板，
+        // 点了等于没下，审计中等项）；受理后开面板看进度
+        unawaited(_downloadCurrent().then((accepted) {
+          if (accepted && context.mounted) {
+            unawaited(showDownloadSheet(context));
+          }
+        }));
       case 'quality':
         unawaited(_showQualityMenu(context));
       case 'library':
         unawaited(goInstant<void>(() => const MusicLibraryPage()));
       case 'mode':
         unawaited(_showModeMenu(context, c));
+    }
+  }
+
+  /// 下载当前曲：洛雪轨按下载音质重新解析入队（占位轨
+  /// 也能下），其余已解析直链直接入队。返回是否受理。
+  Future<bool> _downloadCurrent() async {
+    final cur = MusicController.to.current;
+    if (cur == null) return false;
+    try {
+      final lx = cur.lxInfo;
+      if (lx != null) return await downloadLxSong(lx);
+      return await MusicDownloadService.to.enqueue(cur);
+    } catch (e) {
+      SmartDialog.showToast('$e');
+      return false;
     }
   }
 
@@ -413,7 +430,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
             final favs = MusicFavoriteService.to.favorites;
             final cur = c.current;
             final faved = cur != null && cur.url.isNotEmpty && favs.isNotEmpty
-                ? MusicFavoriteService.to.isFav(cur.url)
+                ? MusicFavoriteService.to.isFavTrack(cur)
                 : false;
             final canFav = c.canFavorite;
             return IconButton(

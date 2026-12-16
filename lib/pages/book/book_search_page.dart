@@ -28,6 +28,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   final _keyword = TextEditingController();
   final _results = RxList<LegadoBook>();
   final _searching = false.obs;
+  final _stopped = false.obs;
   final _done = 0.obs;
   final _total = 0.obs;
   bool _cancelled = false;
@@ -66,12 +67,16 @@ class _BookSearchPageState extends State<BookSearchPage> {
     if (kw.isEmpty) return;
     _kw = kw;
     _history.assignAll(Pref.addBookSearchHistory(kw));
-    await LegadoSourceService.to.ensureLoaded();
+    // 先占轮次再等加载：加载期间退出/再搜，旧轮次醒来
+    // 直接作废，不在退出后重启搜索（审计中等项）
     final run = ++_runId;
     _runToken?.cancel();
     final token = LegadoWebViewCancelToken();
     _runToken = token;
     _cancelled = false;
+    _stopped.value = false;
+    await LegadoSourceService.to.ensureLoaded();
+    if (!mounted || run != _runId || _cancelled) return;
     _seenKeys.clear();
     _results.clear();
     _done.value = 0;
@@ -206,6 +211,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
     _cancelled = true;
     _runToken?.cancel();
     _searching.value = false;
+    _stopped.value = true;
   }
 
   @override
@@ -247,6 +253,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
           ),
           Obx(() {
             final searching = _searching.value;
+            final stopped = _stopped.value;
             final done = _done.value;
             final total = _total.value;
             final count = _results.length;
@@ -260,7 +267,9 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 child: Text(
                   searching
                       ? '正在搜 $done/$total 个书源，已找到 $count 本…'
-                      : '搜完 $total 个书源，共 $count 本',
+                      : stopped
+                          ? '已停止：搜了 $done/$total 个书源，找到 $count 本'
+                          : '搜完 $total 个书源，共 $count 本',
                   style: TextStyle(fontSize: 12, color: BookTheme.text3),
                 ),
               ),

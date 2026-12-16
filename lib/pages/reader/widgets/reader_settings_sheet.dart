@@ -346,6 +346,28 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _stepRow(reader, s),
+        // 定版位置：字距在字号下、行距上（与原版阅读同序）。
+        // 旧版 txt 把两行放排版 tab，违背定版
+        _SliderRow(
+          label: '字距',
+          value: s.letterSpacing,
+          min: 0,
+          max: 2.0,
+          step: 0.1,
+          display: s.letterSpacing.toStringAsFixed(1),
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(letterSpacing: v)),
+        ),
+        _SliderRow(
+          label: '行距',
+          value: s.lineHeight,
+          min: 1.2,
+          max: 2.6,
+          step: 0.1,
+          display: s.lineHeight.toStringAsFixed(1),
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(lineHeight: v)),
+        ),
         _SwitchRow(
           label: '加粗',
           value: s.bold,
@@ -439,28 +461,6 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 字距与行距同列（排版 tab，字距在行距上）：旧版字距
-        // 在字体 tab、行距在排版 tab，调一个看不到另一个
-        _SliderRow(
-          label: '字距',
-          value: s.letterSpacing,
-          min: 0,
-          max: 2.0,
-          step: 0.1,
-          display: s.letterSpacing.toStringAsFixed(1),
-          onChanged: (v) =>
-              update2(reader, (n) => n.copyWith(letterSpacing: v)),
-        ),
-        _SliderRow(
-          label: '行距',
-          value: s.lineHeight,
-          min: 1.2,
-          max: 2.6,
-          step: 0.1,
-          display: s.lineHeight.toStringAsFixed(1),
-          onChanged: (v) =>
-              update2(reader, (n) => n.copyWith(lineHeight: v)),
-        ),
         _SliderRow(
           label: '段间距',
           value: s.paraSpacing,

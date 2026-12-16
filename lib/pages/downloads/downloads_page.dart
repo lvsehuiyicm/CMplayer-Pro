@@ -195,7 +195,7 @@ class _TaskCard extends StatelessWidget {
                       style: TextStyle(fontSize: 11, color: AppColors.text3),
                     ),
                     Text(
-                      '保存：${NovelDownloadService.bookDir(item.key).path}',
+                      '保存：${NovelDownloadService.bookDirPath(item.key)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 11, color: AppColors.text3),

@@ -46,40 +46,54 @@ class QjsSpiderClient {
 
   NodeSpiderClient get _node => NodeSpiderClient(site);
 
-  /// 记住走 Node 后连续空结果/连续失败计数（身份键）：单次空
-  /// 结果可能是合法无结果，不立刻忘；连续多次说明记忆已不成立
-  /// （源更新后 Node 拿空、QuickJS 能跑），忘掉回 QuickJS，
-  /// 不永久直走 Node 拿空（审计严重项）。失败同理迟滞，
-  /// 防 Node/QJS 每调用来回横跳双付成本（审计中等项）。
+  /// 记住走 Node 后连续空结果/连续失败计数（身份+方法键，
+  /// 审计小项计数混算：home 空 + search 空 + detail 空不能
+  /// 凑满忘记忆）：单次空结果可能是合法无结果，不立刻忘；
+  /// 同方法连续多次且 QuickJS 能跑通，说明记忆已不成立，
+  /// 忘掉回 QuickJS，不永久直走 Node 拿空（审计严重项）。
+  /// 失败同理迟滞，防 Node/QJS 每调用来回横跳双付成本。
   static final _nodeEmptyStreak = <String, int>{};
   static final _nodeFailStreak = <String, int>{};
   static const _forgetAfterStreak = 3;
 
   String get _identity => NodeEngineChoice.identityOf(site);
 
+  String _streakKey(String method) => '$_identity\n$method';
+
   void _forgetNode() {
-    _nodeEmptyStreak.remove(_identity);
-    _nodeFailStreak.remove(_identity);
+    final prefix = '$_identity\n';
+    _nodeEmptyStreak.removeWhere((k, _) => k.startsWith(prefix));
+    _nodeFailStreak.removeWhere((k, _) => k.startsWith(prefix));
     NodeEngineChoice.forget(site);
   }
 
+  static void _bumpStreak(Map<String, int> table, String key) {
+    table[key] = (table[key] ?? 0) + 1;
+    while (table.length > 512) {
+      table.remove(table.keys.first);
+    }
+  }
+
   /// Node 兜底路由（单一收口，六方法 + action/proxy 共用）：
-  /// - 记住的判据是非空结果：Node 返回空/缺方法不记记忆
-  ///   （旧版任何不抛错都记，缺方法返回空串被误记跑通，
-  ///   之后永久直走 Node 拿空）。
+  /// - 记住的判据是语义非空（[isSemanticallyEmptyResult]）：
+  ///   `{"list":[]}`、错误页文本、缺方法都不记记忆（审计严重
+  ///   项：旧版只认空串/`{}`，语义空被误记跑通、永久直走
+  ///   Node 拿空）。
   /// - 已记住：Node 先跑。非空直接返回；空结果回 QuickJS 核对，
-  ///   QuickJS 非空说明源已能在 QuickJS 跑，忘记忆返回其结果，
-  ///   两边都空保留记忆但累计空计数、连续 3 次忘记忆；
-  ///   Node 抛错回 QuickJS，QuickJS 非空且 Node 错误非瞬时
-  ///   （进程死亡/不可用）才忘记忆，连续失败 3 次也忘。
+  ///   QuickJS 非空说明源已能在 QuickJS 跑，忘记忆返回其结果；
+  ///   两边都空累计空计数（QuickJS 仍抛错时不累计——Node 是
+  ///   唯一能跑的引擎，空结果多半合法）、连续 3 次忘记忆；
+  ///   Node 抛错回 QuickJS，仅 QuickJS 非空跑通才累计失败
+  ///   计数、连续 3 次忘记忆（两边都失败是源站问题，不忘）。
   /// - 未记住：QuickJS 先跑（空结果不触发兜底，xu 定）；抛错
-  ///   换 Node，Node 非空才记记忆，Node 空结果原样返回不记，
-  ///   Node 也失败上抛原 QuickJS 错误。
+  ///   换 Node，Node 语义非空才记记忆，Node 空结果原样返回
+  ///   不记，Node 也失败上抛原 QuickJS 错误。
   /// - [sideEffect]（action/proxy）：任一引擎已派出执行后失败
   ///   不换另一引擎重跑（防重复提交/一次性 token 重复消费）；
   ///   只有派出前就不可用（NodeUnavailable 本体、QuickJS 引擎
   ///   起不来/初始化失败）才允许换引擎。
   Future<T> _withNodeFallback<T>(
+    String method,
     Future<T> Function() viaQjs,
     Future<T> Function() viaNode,
     bool Function(T result) isEmpty, {
@@ -90,8 +104,8 @@ class QjsSpiderClient {
       try {
         final result = await viaNode();
         if (!isEmpty(result)) {
-          _nodeEmptyStreak.remove(_identity);
-          _nodeFailStreak.remove(_identity);
+          _nodeEmptyStreak.remove(_streakKey(method));
+          _nodeFailStreak.remove(_streakKey(method));
           return result;
         }
         // Node 拿空：回 QuickJS 核对（sideEffect 时空结果说明
@@ -105,14 +119,16 @@ class QjsSpiderClient {
             return qjsResult;
           }
         } catch (_) {
-          // QuickJS 仍抛错：Node 空结果可能是合法无结果，保留
+          // QuickJS 仍抛错：Node 是唯一能跑的引擎，空结果多半
+          // 合法无结果，不累计空计数、不忘记忆
+          _nodeEmptyStreak.remove(_streakKey(method));
+          return result;
         }
-        final streak = (_nodeEmptyStreak[_identity] ?? 0) + 1;
+        _bumpStreak(_nodeEmptyStreak, _streakKey(method));
+        final streak = _nodeEmptyStreak[_streakKey(method)] ?? 0;
         if (streak >= _forgetAfterStreak) {
           debugPrint('[node] ${site.key} Node 连续 $streak 次空结果，忘记忆');
           _forgetNode();
-        } else {
-          _nodeEmptyStreak[_identity] = streak;
         }
         return result;
       } catch (nodeError) {
@@ -125,17 +141,19 @@ class QjsSpiderClient {
         final transient = nodeError is NodeUnavailable;
         if (sideEffect && !transient) rethrow;
         if (sideEffect && nodeError is NodeProcessDied) rethrow;
-        if (!transient) {
-          final streak = (_nodeFailStreak[_identity] ?? 0) + 1;
-          if (streak >= _forgetAfterStreak) {
-            debugPrint('[node] ${site.key} Node 连续 $streak 次失败，忘记忆');
-            _forgetNode();
-          } else {
-            _nodeFailStreak[_identity] = streak;
-          }
-        }
         try {
-          return await viaQjs();
+          final qjsResult = await viaQjs();
+          // 仅 QuickJS 非空跑通才累计 Node 失败：两边都失败/
+          // 都空是源站问题，忘记忆只会让下次再付 QuickJS 失败
+          if (!transient && !isEmpty(qjsResult)) {
+            _bumpStreak(_nodeFailStreak, _streakKey(method));
+            final streak = _nodeFailStreak[_streakKey(method)] ?? 0;
+            if (streak >= _forgetAfterStreak) {
+              debugPrint('[node] ${site.key} Node 连续 $streak 次失败，忘记忆');
+              _forgetNode();
+            }
+          }
+          return qjsResult;
         } catch (qjsError) {
           if (nodeError is NodeUnavailable &&
               nodeError is! NodeProcessDied) {
@@ -168,69 +186,127 @@ class QjsSpiderClient {
 
   /// QuickJS 错误是否发生在方法派出前（引擎起不来/源初始化
   /// 失败/规则拉取失败）：这类错误下 action/proxy 本体没执行
-  /// 过，换 Node 重跑无副作用风险。方法执行中抛错/超时不在此列。
+  /// 过，换 Node 重跑无副作用风险。方法执行中抛错/超时不在
+  /// 此列；引擎进程崩溃也不在——崩溃可能发生在 action 执行
+  /// 中途，换引擎重跑会重复提交（审计中等项 sideEffect 漏口）。
   static bool _qjsFailedBeforeDispatch(Object e) {
     final t = '$e';
     return t.contains('引擎不可用') ||
         t.contains('引擎进程启动失败') ||
         t.contains('源初始化失败') ||
-        t.contains('规则源拉取失败') ||
-        t.contains('引擎进程崩溃');
+        t.contains('规则源拉取失败');
   }
 
-  static bool _isEmptyText(String r) {
+  /// 语义空判定（审计严重项）：六方法结果按消费形态判——
+  /// `{"list":[]}`、错误码对象、错误页 HTML/纯文本都算空，
+  /// 不记 Node 记忆、不当跑通。home 认分类或推荐列表，
+  /// play 认 url/urls，其余认 list 里有带标识的条目。
+  static bool isSemanticallyEmptyResult(String method, String r) {
     final t = r.trim();
-    return t.isEmpty || t == '{}' || t == '[]' || t == 'null';
+    if (t.isEmpty || t == '{}' || t == '[]' || t == 'null') return true;
+    var parsed = JsonUtils.parse(t);
+    // 双重编码的 JSON 字符串再解一层
+    if (parsed is String) parsed = JsonUtils.parse(parsed.trim());
+    if (parsed is List) {
+      return !_listHasMeaningfulEntry(parsed);
+    }
+    if (parsed is! Map) return true;
+    final map = parsed;
+    if (method == 'play') {
+      bool hasUrl(Object? v) =>
+          (v is String && v.trim().isNotEmpty) ||
+          (v is List &&
+              v.any((e) => e is String && e.trim().isNotEmpty));
+      return !(hasUrl(map['url']) ||
+          hasUrl(map['play_url']) ||
+          hasUrl(map['urls']));
+    }
+    if (method == 'home') {
+      final classes = map['class'];
+      if (classes is List && _listHasMeaningfulEntry(classes)) return false;
+    }
+    final list = map['list'];
+    return !(list is List && _listHasMeaningfulEntry(list));
   }
+
+  static bool _listHasMeaningfulEntry(List<dynamic> list) {
+    const idKeys = [
+      'vod_id',
+      'vodId',
+      'vod_name',
+      'vod_play_url',
+      'type_id',
+      'type_name',
+      'id',
+      'name',
+    ];
+    for (final e in list) {
+      if (e is! Map) continue;
+      for (final k in idKeys) {
+        final v = e[k];
+        if (v != null && v.toString().trim().isNotEmpty) return true;
+      }
+    }
+    return false;
+  }
+
+  bool Function(String) _emptyOf(String method) =>
+      (r) => isSemanticallyEmptyResult(method, r);
 
   Future<String> _home(bool filter) => _withNodeFallback(
+        'home',
         () => _dispatch(
           () => _ipc.homeContent(site, filter),
           () => _pool.homeContent(site, filter),
         ),
         () => _node.homeContent(filter),
-        _isEmptyText,
+        _emptyOf('home'),
       );
   Future<String> _homeVideo() => _withNodeFallback(
+        'homeVod',
         () => _dispatch(
           () => _ipc.homeVideoContent(site),
           () => _pool.homeVideoContent(site),
         ),
         () => _node.homeVideoContent(),
-        _isEmptyText,
+        _emptyOf('homeVod'),
       );
   Future<String> _category(String tid, String pg, Map<String, String> ext) =>
       _withNodeFallback(
+        'category',
         () => _dispatch(
           () => _ipc.categoryContent(site, tid, pg, true, ext),
           () => _pool.categoryContent(site, tid, pg, true, ext),
         ),
         () => _node.categoryContent(tid, pg, true, ext),
-        _isEmptyText,
+        _emptyOf('category'),
       );
   Future<String> _detail(List<String> ids) => _withNodeFallback(
+        'detail',
         () => _dispatch(
           () => _ipc.detailContent(site, ids),
           () => _pool.detailContent(site, ids),
         ),
         () => _node.detailContent(ids),
-        _isEmptyText,
+        _emptyOf('detail'),
       );
   Future<String> _search(String kw, String pg) => _withNodeFallback(
+        'search',
         () => _dispatch(
           () => _ipc.searchContent(site, kw, false, pg),
           () => _pool.searchContent(site, kw, false, pg),
         ),
         () => _node.searchContent(kw, false, pg),
-        _isEmptyText,
+        _emptyOf('search'),
       );
   Future<String> _play(String flag, String url) => _withNodeFallback(
+        'play',
         () => _dispatch(
           () => _ipc.playerContent(site, flag, url),
           () => _pool.playerContent(site, flag, url),
         ),
         () => _node.playerContent(flag, url),
-        _isEmptyText,
+        _emptyOf('play'),
       );
 
   /// 预热（2.1.2）：拉起该源的 QJS worker（IPC 路拉起 :qjs 引擎进程 +
@@ -336,6 +412,7 @@ class QjsSpiderClient {
   /// 返回 [status, contentType, body, headers?] 四元组。
   Future<List?> proxyLocal(Map<String, String> params) =>
       _withNodeFallback(
+        'proxy',
         () async {
           if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
             return _pool.proxyLocal(site, params);
@@ -348,12 +425,19 @@ class QjsSpiderClient {
           }
         },
         () => _node.proxyLocal(params),
-        (r) => r == null || r.isEmpty || (r.length > 2 && r[2] == null),
+        // 错误状态的 body（错误页）不算跑通、不记记忆；已记住
+        // 时 sideEffect 直接返回该结果，不换引擎重跑
+        (r) =>
+            r == null ||
+            r.isEmpty ||
+            (r.length > 2 && r[2] == null) ||
+            (int.tryParse('${r[0]}') ?? 200) >= 400,
         sideEffect: true,
       );
 
   /// 源内动作（T4Client.action 的 qjs 分支）：走 action 档位。
   Future<String?> action(String action) => _withNodeFallback(
+        'action',
         () async {
           if (!QjsBackend.useIpc || QjsBackend.ipcUnavailable) {
             return _pool.action(site, action);

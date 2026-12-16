@@ -1,4 +1,4 @@
-import 'dart:async' show TimeoutException;
+import 'dart:async' show Completer, TimeoutException, unawaited;
 
 import 'package:ds_player/services/music/lx_models.dart';
 import 'package:ds_player/services/music/lx_prelude.dart';
@@ -29,7 +29,7 @@ class LxHostOutcome {
 
 /// LX 音源宿主：把用户导入的音源 js 跑在现有 QuickJS eval 通道上。
 ///
-/// 执行模型（与 execjs_bridge 同款）：[QjsRunnerPool.evalScript]
+/// 执行模型：[QjsRunnerPool.evalScriptIsolated] 独占 worker
 /// 每次现场建/毁引擎，eval worker 已装 JsHostApi（同步 `_http`、
 /// console、local、pako/JSON5 预置）。本宿主拼一段完整脚本：
 /// [crypto-js（源用到 utils 时）] + lx 垫片（lx_prelude.dart）
@@ -45,13 +45,49 @@ class LxHostOutcome {
 /// 随响应 log 字段回来，本类解析标记行。源顶层未捕获的 Promise
 /// 拒绝会让排空抛错、标记行可能缺失，此时以 eval error 上报。
 ///
-/// 超时：eval 通道硬超时 60s（pool callTimeout，超时杀 worker）；
-/// 本类再包 40s 软超时先行报错（worker 可能仍在跑，下次 eval
-/// 前 pool 会回收；期间新的 eval 会排队等同一 worker）。
+/// 执行隔离（0.0.51 审计严重项）：走 pool 的隔离 eval——
+/// 每次独占 worker isolate 真并行，超时/取消中断并销毁该
+/// worker。旧单 worker 串行队列下竞速多源全挤一条队，
+/// 25s 废弃任务仍逐个跑满，后续切歌/搜歌/歌词排队数分钟。
+/// 并发上限 [_maxConcurrent] 防多路竞速同时起一堆 isolate；
+/// 排队等待可被取消信号直接放弃，不占位。
 abstract final class LxHost {
   static const _marker = '__LX_RESULT__';
-  static const _softTimeout = Duration(seconds: 40);
   static String? _cryptoJs;
+
+  static const _maxConcurrent = 4;
+  static int _running = 0;
+  static final _waiters = <Completer<bool>>[];
+
+  /// 占一个执行位；[cancelSignal] 先到返回 false（放弃排队）。
+  /// 释放时把位直接转交队首等待者（_running 不变）。
+  static Future<bool> _acquire(Future<void>? cancelSignal) {
+    if (_running < _maxConcurrent) {
+      _running++;
+      return Future.value(true);
+    }
+    final waiter = Completer<bool>();
+    _waiters.add(waiter);
+    if (cancelSignal != null) {
+      unawaited(cancelSignal.then((_) {
+        if (_waiters.remove(waiter) && !waiter.isCompleted) {
+          waiter.complete(false);
+        }
+      }));
+    }
+    return waiter.future;
+  }
+
+  static void _release() {
+    while (_waiters.isNotEmpty) {
+      final next = _waiters.removeAt(0);
+      if (!next.isCompleted) {
+        next.complete(true);
+        return;
+      }
+    }
+    if (_running > 0) _running--;
+  }
 
   /// 只初始化探活：跑源脚本等 inited，返回声明的平台能力。
   /// 导入时校验 + 刷新平台列表用。
@@ -59,11 +95,18 @@ abstract final class LxHost {
     required String script,
     required Map<String, Object?> scriptInfo,
   }) =>
-      _run(script: script, scriptInfo: scriptInfo, request: null);
+      _run(
+        script: script,
+        scriptInfo: scriptInfo,
+        request: null,
+        timeout: const Duration(seconds: 20),
+      );
 
   /// 初始化 + 调用 handler 一次。
   /// [action] musicUrl/lyric/pic；[quality] 仅 musicUrl 用
   /// （info.type），lyric/pic 的 info 只有 musicInfo（LX 协议）。
+  /// [timeout] 单次执行上限（竞速侧按候选数给）；[cancelSignal]
+  /// 完成即放弃排队/中断在途 worker（竞速已出赢家时）。
   static Future<LxHostOutcome> request({
     required String script,
     required Map<String, Object?> scriptInfo,
@@ -72,10 +115,14 @@ abstract final class LxHost {
     required Map<String, Object?> musicInfo,
     String? quality,
     Map<String, Object?> extraInfo = const {},
+    Duration timeout = const Duration(seconds: 15),
+    Future<void>? cancelSignal,
   }) =>
       _run(
         script: script,
         scriptInfo: scriptInfo,
+        timeout: timeout,
+        cancelSignal: cancelSignal,
         request: {
           'source': source,
           'action': action,
@@ -91,6 +138,8 @@ abstract final class LxHost {
     required String script,
     required Map<String, Object?> scriptInfo,
     required Map<String, Object?>? request,
+    required Duration timeout,
+    Future<void>? cancelSignal,
   }) async {
     final buf = StringBuffer();
     // utils.crypto.md5/aesEncrypt 借 catlib crypto-js（execjs 桥同款
@@ -107,15 +156,22 @@ abstract final class LxHost {
       ..writeln(script)
       ..writeln(_driverJs(request));
 
+    if (!await _acquire(cancelSignal)) {
+      throw const LxException('音源执行已取消');
+    }
     final Map? res;
     try {
-      res = await QjsRunnerPool.instance
-          .evalScript(buf.toString())
-          .timeout(_softTimeout);
+      res = await QjsRunnerPool.instance.evalScriptIsolated(
+        buf.toString(),
+        timeout: timeout,
+        cancelSignal: cancelSignal,
+      );
     } on TimeoutException {
-      throw LxException('音源执行超时（${_softTimeout.inSeconds}s）');
+      throw LxException('音源执行超时（${timeout.inSeconds}s）');
     } on QjsException catch (e) {
       throw LxException(e.message);
+    } finally {
+      _release();
     }
     final log = res?['log']?.toString() ?? '';
     final payload = _extractPayload(log);

@@ -1,4 +1,4 @@
-import 'dart:async' show scheduleMicrotask;
+import 'dart:async' show scheduleMicrotask, unawaited;
 import 'dart:collection' show MapBase;
 
 import 'package:ds_player/utils/json_utils.dart';
@@ -25,6 +25,15 @@ abstract final class LegadoStateStore {
   static bool _loading = false;
   static bool _dirty = false;
   static bool _writeScheduled = false;
+
+  /// 写代次：flushAsync 等 Hive 落盘期间又有新写时，
+  /// 不能把新写的 dirty 一并清掉（假同步/丢写）
+  static int _writeGen = 0;
+
+  /// 盘上状态 JSON 损坏时的原文：首次落盘前先另存一份
+  /// 备份键再写新表，绝不直接覆盖掉可找回的原状态
+  static String? _corruptRaw;
+  static bool _corruptStashed = false;
 
   /// 测试注入的假后端（key -> JSON 文本），null 走 Hive。
   static Map<String, String>? _testBackend;
@@ -58,7 +67,10 @@ abstract final class LegadoStateStore {
     }
     _loaded = true;
     final parsed = JsonUtils.parseMap(raw ?? '');
-    if (parsed == null) return;
+    if (parsed == null) {
+      if ((raw ?? '').trim().isNotEmpty) _corruptRaw = raw;
+      return;
+    }
     _loading = true;
     parsed.forEach((sourceKey, v) {
       if (v is! Map) return;
@@ -104,6 +116,7 @@ abstract final class LegadoStateStore {
   static void _schedulePersist() {
     if (_loading) return;
     _dirty = true;
+    _writeGen++;
     if (_writeScheduled) return;
     _writeScheduled = true;
     scheduleMicrotask(() {
@@ -112,11 +125,18 @@ abstract final class LegadoStateStore {
     });
   }
 
-  /// 立即落盘（微任务合并的兜底入口，测试/退出前可显式调）。
-  static void flush() {
-    if (!_dirty) return;
+  /// 立即落盘（微任务合并的兜底入口）。Hive put 是异步
+  /// 的，这里只是发起；要确证落盘（退出登录/删源/退出
+  /// 应用前）必须 await [flushAsync]，别把发起当完成。
+  static void flush() => unawaited(flushAsync());
+
+  /// 真落盘：等 Hive put 完成才清 dirty；等待期间的新写
+  /// 靠代次区分不清掉，写失败保留 dirty 下次再试。
+  static Future<void> flushAsync() async {
+    if (!_dirty && _corruptRaw == null) return;
     _ensureLoaded();
     if (!_loaded) return; // Hive 未就绪，dirty 留着下次再写
+    final gen = _writeGen;
     final out = <String, Object?>{};
     _states.forEach((sourceKey, state) {
       final vars = <String, String>{
@@ -142,10 +162,23 @@ abstract final class LegadoStateStore {
       if (_testBackend != null) {
         _testBackend![SettingBoxKey.legadoSourceState] = text;
       } else {
-        // Hive put 是异步落盘，进程内以内存表为准
-        GStorage.setting.put(SettingBoxKey.legadoSourceState, text);
+        // 盘上原状态损坏：先把原文另存备份键保住可找回
+        // 的登录态/变量，再写新表，不直接覆盖
+        final corrupt = _corruptRaw;
+        if (corrupt != null && !_corruptStashed) {
+          await GStorage.setting.put(
+            '${SettingBoxKey.legadoSourceState}CorruptBackup',
+            corrupt,
+          );
+          _corruptStashed = true;
+          _corruptRaw = null;
+        }
+        await GStorage.setting.put(
+          SettingBoxKey.legadoSourceState,
+          text,
+        );
       }
-      _dirty = false;
+      if (_writeGen == gen) _dirty = false;
     } catch (_) {
       // 写失败保留 dirty，下次变更再试
     }
@@ -243,6 +276,34 @@ abstract final class LegadoStateStore {
   /// 该源罐里全部 host（退出登录清 WebView cookie 用）。
   static List<String> cookieHosts(String sourceKey) =>
       _state(sourceKey).cookies.keys.where((k) => k.isNotEmpty).toList();
+
+  /// 该源罐里 host -> {name: value}（含旧版 __cookie 在
+  /// 源站 host 下）：退出/删源清全局 WebView cookie 时
+  /// 只删值与本源一致的，不连坐同 host 其它源。
+  static Map<String, Map<String, String>> cookiePairsByHost(
+    String sourceKey,
+  ) {
+    final state = _state(sourceKey);
+    final out = <String, Map<String, String>>{};
+    void absorb(String host, String cookie) {
+      if (host.isEmpty || cookie.isEmpty) return;
+      final map = out.putIfAbsent(host, () => {});
+      for (final pair in cookie.split(';')) {
+        final i = pair.indexOf('=');
+        if (i > 0) {
+          map[pair.substring(0, i).trim()] =
+              pair.substring(i + 1).trim();
+        }
+      }
+    }
+
+    absorb(
+      Uri.tryParse(sourceKey)?.host.toLowerCase() ?? '',
+      state.vars['__cookie'] ?? '',
+    );
+    state.cookies.forEach(absorb);
+    return out;
+  }
 
   /// JS cookie.setCookie/setWebCookie：显式写入（合并同名覆盖）。
   /// [explicit]=false 时只进罐不标显式（WebView 自动回收走这条，
@@ -532,6 +593,28 @@ abstract final class LegadoStateStore {
     return out;
   }
 
+  /// host 是否与源站同域/子域/父域关系（登录头发送范围）。
+  static bool hostRelatedToSource(String sourceUrl, String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    final sourceHost =
+        Uri.tryParse(sourceUrl)?.host.toLowerCase() ?? '';
+    if (host.isEmpty || sourceHost.isEmpty) return false;
+    return host == sourceHost ||
+        host.endsWith('.$sourceHost') ||
+        sourceHost.endsWith('.$host');
+  }
+
+  /// 登录头只发给源站同域地址：重定向/规则拼出的陌生
+  /// 域名不带 token（审计中等项：登录头跨 host 泄漏）。
+  static Map<String, String> loginHeadersForUrl(
+    String sourceKey,
+    String sourceUrl,
+    String url,
+  ) =>
+      hostRelatedToSource(sourceUrl, url)
+          ? loginHeaders(sourceKey)
+          : const {};
+
   /// 删源时清状态（书源管理删除路径可调；不调也只是留一份小状态）。
   static void clearSource(String sourceKey) {
     if (_states.remove(sourceKey) != null) _schedulePersist();
@@ -542,6 +625,9 @@ abstract final class LegadoStateStore {
     _states.clear();
     _loaded = false;
     _dirty = false;
+    _writeGen = 0;
+    _corruptRaw = null;
+    _corruptStashed = false;
     _writeScheduled = false;
     _testBackend = backend;
   }

@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Worker } from 'node:worker_threads';
+import { Worker, MessageChannel } from 'node:worker_threads';
 import { register } from 'node:module';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -34,7 +34,53 @@ import { pathToFileURL } from 'node:url';
 const PORT = parseInt(process.argv[2] || '0', 10);
 const TOKEN = process.argv[3] || '';
 const SCRIPT_DIR = path.dirname(new URL(import.meta.url).pathname);
-const HOOKS_CONFIG = path.join(SCRIPT_DIR, 'hooks-config.json');
+
+// hooks 配置通道（审计中等项）：旧版每次 open 把含明文验证头的
+// 全局配置写 hooks-config.json 落盘，且全局一份跨源串扰（懒
+// import 用到最后 open 的源的配置）。新版经 MessagePort 把
+// 按会话身份分键的配置只放内存传给 hooks 线程，主模块 URL
+// 带 cmcfg 参数标识归属、hooks 沿 import 链传播。旧残留文件
+// 启动即删。
+try {
+  fs.rmSync(path.join(SCRIPT_DIR, 'hooks-config.json'), { force: true });
+} catch (_) {}
+const hooksChannel = new MessageChannel();
+const hooksAckWaiters = new Map(); // sessionKey -> resolve
+hooksChannel.port1.on('message', (msg) => {
+  if (msg && msg.ack) {
+    const resolve = hooksAckWaiters.get(msg.ack);
+    if (resolve) {
+      hooksAckWaiters.delete(msg.ack);
+      resolve();
+    }
+  }
+});
+
+// 把某会话的 hooks 配置送进 hooks 线程并等确认（消息与随后的
+// import 解析无序，不等 ack 可能先解析后收到配置）。超时不
+// 阻断 open：hooks 侧有最后配置兜底。
+async function pushHooksConfig(sessionKey, c) {
+  const acked = new Promise((resolve) => {
+    hooksAckWaiters.set(sessionKey, resolve);
+    setTimeout(() => {
+      if (hooksAckWaiters.get(sessionKey) === resolve) {
+        hooksAckWaiters.delete(sessionKey);
+      }
+      resolve();
+    }, 3000).unref();
+  });
+  hooksChannel.port1.postMessage({
+    sessionKey,
+    config: {
+      assetLibDirs: c.assetLibDirs || [],
+      moduleCacheDir: c.moduleCacheDir || '',
+      headers: c.headers || {},
+      authHost: c.authHost || '',
+      authHeader: c.authHeader || '',
+    },
+  });
+  await acked;
+}
 
 function out(line) {
   process.stdout.write('[node-bridge] ' + line + '\n');
@@ -70,6 +116,7 @@ function collect(resp, cb) {
   stream.on('data', (c) => {
     total += c.length;
     if (total > MAX_BODY) {
+      chunks.length = 0;
       resp.destroy(new Error('response too large'));
       finish(new Error('response too large'));
       return;
@@ -132,6 +179,12 @@ function requestOnce(req, redirectsLeft, done) {
         next.bodyB64 = '';
       }
       requestOnce(next, redirectsLeft - 1, done);
+      return;
+    }
+    const declared = Number(resp.headers['content-length'] || 0);
+    if (declared > MAX_BODY && !resp.headers['content-encoding']) {
+      resp.destroy(new Error('response too large'));
+      finish(new Error('response too large'));
       return;
     }
     collect(resp, (err, buf) => {
@@ -400,6 +453,10 @@ function hostHttp(...args) {
       }
     }
   }
+  // 请求体上限：无界大 body 经 base64 多份拷贝可撑爆内存
+  if (bodyBuf && bodyBuf.length > 32 * 1024 * 1024) {
+    return finish({ code: 0, headers: {}, content: emptyContent(bufferMode) });
+  }
   const timeoutMs = Math.min(Math.max(Number(options.timeout) || 10000, 100), 60000);
   const started = Date.now();
   const res = syncHttp({
@@ -437,6 +494,9 @@ function readLocalFile(url, bufferMode) {
     }
     if (!fs.existsSync(p)) {
       return { code: 404, headers: {}, content: emptyContent(bufferMode) };
+    }
+    if (fs.statSync(p).size > 64 * 1024 * 1024) {
+      return { code: 413, headers: {}, content: emptyContent(bufferMode) };
     }
     const bytes = fs.readFileSync(p);
     return {
@@ -517,22 +577,23 @@ function installHostGlobals() {
   // QJS so 的 zlib 全局命名（pako 预置映射同口径，见 qjs_worker）。
   g.zlib = {
     gzip: (d) => zlib.gzipSync(d),
-    gunzip: (d) => zlib.gunzipSync(d),
+    // 解压封顶 64MB：zip bomb 不能把 :node 进程撑 OOM
+    gunzip: (d) => zlib.gunzipSync(d, { maxOutputLength: 64 * 1024 * 1024 }),
     zlib: (d) => zlib.deflateSync(d),
-    unzip: (d) => zlib.unzipSync(d),
+    unzip: (d) => zlib.unzipSync(d, { maxOutputLength: 64 * 1024 * 1024 }),
     deflate: (d) => zlib.deflateRawSync(d),
-    inflate: (d) => zlib.inflateRawSync(d),
+    inflate: (d) => zlib.inflateRawSync(d, { maxOutputLength: 64 * 1024 * 1024 }),
     crc32: (d, p) => zlib.crc32(d, p),
     adler32: (d, p) => adler32(Buffer.from(d), p),
   };
   g.pako = {
     gzip: (d) => zlib.gzipSync(d),
-    ungzip: (d) => zlib.gunzipSync(d),
+    ungzip: (d) => zlib.gunzipSync(d, { maxOutputLength: 64 * 1024 * 1024 }),
     deflate: (d) => zlib.deflateSync(d),
-    inflate: (d) => zlib.unzipSync(d),
+    inflate: (d) => zlib.unzipSync(d, { maxOutputLength: 64 * 1024 * 1024 }),
     deflateRaw: (d) => zlib.deflateRawSync(d),
-    inflateRaw: (d) => zlib.inflateRawSync(d),
-    unzip: (d) => zlib.unzipSync(d),
+    inflateRaw: (d) => zlib.inflateRawSync(d, { maxOutputLength: 64 * 1024 * 1024 }),
+    unzip: (d) => zlib.unzipSync(d, { maxOutputLength: 64 * 1024 * 1024 }),
     crc32: (d, p) => zlib.crc32(d, p),
     adler32: (d, p) => adler32(Buffer.from(d), p),
   };
@@ -554,18 +615,78 @@ function installHostGlobals() {
 }
 
 // local 存储：与 QJS worker 同文件同键形（cacheDir/local_store.json，
-// 键 id|cache_rule_key），两引擎共享同一份源本地数据。
+// 键 id|cache_rule_key），两引擎共享同一份源本地数据。跨进程
+// 互斥走同名 .lock 目录（mkdir 原子占锁，QJS 侧同协议，
+// 审计中等项：旧版两引擎整表读-改-写互覆陈旧镜像、非原子
+// 写还可能撕裂文件被当空表全清）。写走临时文件+rename 原子
+// 落位；读到损坏文件先备份 .corrupt 再从空表起，不静默全清。
+const LOCAL_MAX_BYTES = 8 * 1024 * 1024;
+const localWait = new Int32Array(new SharedArrayBuffer(4));
+
 function localFile() {
   const dir = cfg().cacheDir || SCRIPT_DIR;
   return path.join(dir, 'local_store.json');
 }
 
-function localReadAll() {
+function withLocalLock(fn) {
+  const lockDir = localFile() + '.lock';
   try {
-    const f = localFile();
-    if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8'));
+    fs.mkdirSync(path.dirname(lockDir), { recursive: true });
   } catch (_) {}
-  return {};
+  const deadline = Date.now() + 2000;
+  let locked = false;
+  while (Date.now() < deadline) {
+    try {
+      fs.mkdirSync(lockDir);
+      locked = true;
+      break;
+    } catch (_) {
+      // 锁持有者被杀留下的陈旧锁：超过 5s 抢占
+      try {
+        if (Date.now() - fs.statSync(lockDir).mtimeMs > 5000) {
+          fs.rmdirSync(lockDir);
+          continue;
+        }
+      } catch (_) {}
+      Atomics.wait(localWait, 0, 0, 10);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (locked) {
+      try {
+        fs.rmdirSync(lockDir);
+      } catch (_) {}
+    }
+  }
+}
+
+function localReadAll() {
+  const f = localFile();
+  try {
+    if (!fs.existsSync(f)) return {};
+    if (fs.statSync(f).size > LOCAL_MAX_BYTES) return {};
+    const text = fs.readFileSync(f, 'utf8');
+    if (!text.trim()) return {};
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    try {
+      fs.renameSync(f, f + '.corrupt-' + Date.now());
+    } catch (_) {}
+    return {};
+  }
+}
+
+function localWriteAll(all) {
+  const text = JSON.stringify(all);
+  if (text.length > LOCAL_MAX_BYTES) return;
+  const f = localFile();
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = f + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, f);
 }
 
 function localKey(rule, key) {
@@ -585,20 +706,25 @@ function localGet(rule, key) {
 }
 
 function localSet(rule, key, value) {
-  const all = localReadAll();
-  all[localKey(rule, key)] = String(value ?? '');
+  const text = String(value ?? '');
+  if (text.length > 1024 * 1024) return null;
   try {
-    fs.mkdirSync(path.dirname(localFile()), { recursive: true });
-    fs.writeFileSync(localFile(), JSON.stringify(all));
+    withLocalLock(() => {
+      const all = localReadAll();
+      all[localKey(rule, key)] = text;
+      localWriteAll(all);
+    });
   } catch (_) {}
   return null;
 }
 
 function localDelete(rule, key) {
-  const all = localReadAll();
-  delete all[localKey(rule, key)];
   try {
-    fs.writeFileSync(localFile(), JSON.stringify(all));
+    withLocalLock(() => {
+      const all = localReadAll();
+      delete all[localKey(rule, key)];
+      localWriteAll(all);
+    });
   } catch (_) {}
   return null;
 }
@@ -606,9 +732,8 @@ function localDelete(rule, key) {
 // ------------------------------------------------------------------
 // 源加载与调用（与 JsSpider 同协议）
 // ------------------------------------------------------------------
-const sessions = new Map(); // siteKey -> {spider, cfg, fingerprint, queue}
+const sessions = new Map(); // sessionKey(源身份) -> {spider, cfg, fingerprint, queue}
 let openChain = Promise.resolve();
-let importCounter = 0;
 let catGlobalsReady = false;
 let json5Ready = false;
 
@@ -624,7 +749,11 @@ function decodeCatExt(ext, api) {
   let e = ext || '';
   if (e.startsWith('H4sI')) {
     try {
-      e = zlib.gunzipSync(Buffer.from(e, 'base64')).toString('utf8');
+      e = zlib
+        .gunzipSync(Buffer.from(e, 'base64'), {
+          maxOutputLength: 16 * 1024 * 1024,
+        })
+        .toString('utf8');
     } catch (_) {}
   }
   if (e.startsWith('../json') && api.startsWith('http')) {
@@ -669,6 +798,32 @@ async function fetchNoAuthLeak(url, headers) {
   throw new Error('重定向次数过多: ' + url);
 }
 
+// 流式读响应体并封顶：旧版 arrayBuffer() 全量进内存后才查
+// 大小，无界下载可 OOM（审计中等项）。
+async function readBodyCapped(resp, maxBytes) {
+  const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+  if (!reader) {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error('response too large');
+    return buf;
+  }
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch (_) {}
+      throw new Error('response too large');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
 async function fetchMainText(api, c) {
   if (/^https?:\/\//.test(api)) {
     const headers = { ...(c.headers || {}) };
@@ -680,13 +835,15 @@ async function fetchMainText(api, c) {
     } catch (_) {}
     const resp = await fetchNoAuthLeak(api, headers);
     if (!resp.ok) throw new Error('源主模块下载失败 status=' + resp.status + ' ' + api);
-    const buf = await resp.arrayBuffer();
-    if (buf.byteLength > 32 * 1024 * 1024) {
-      throw new Error('源主模块过大: ' + api);
-    }
+    const buf = await readBodyCapped(resp, 32 * 1024 * 1024).catch((e) => {
+      throw new Error('源主模块过大: ' + api + ' (' + e.message + ')');
+    });
     return new TextDecoder().decode(buf);
   }
   if (!fs.existsSync(api)) throw new Error('源文件不存在: ' + api);
+  if (fs.statSync(api).size > 32 * 1024 * 1024) {
+    throw new Error('源主模块过大: ' + api);
+  }
   return fs.readFileSync(api, 'utf8');
 }
 
@@ -734,33 +891,32 @@ function ensureCatGlobals(c) {
 
 async function openSession(msg) {
   const siteKey = msg.siteKey;
+  // 会话身份 = siteKey+api/ext 指纹（Dart 侧 NodeEngineChoice）：
+  // 同名源跨接口各开各的会话，不再串源（审计中等项）。siteKey
+  // 本身仍用于 proxy/local 命名（与 QJS 同口径）。
+  const sessionKey = msg.sessionKey || siteKey;
   const api = msg.api;
   const ext = msg.ext || '';
   const c = {
     ...(msg.config || {}),
     siteKey,
+    sessionKey,
     logs: [],
   };
   const fingerprint = [api, ext, c.proxyBaseUrl || '', c.authHost || '', c.cacheDir || ''].join('\n');
-  const existing = sessions.get(siteKey);
+  const existing = sessions.get(sessionKey);
   if (existing && existing.fingerprint === fingerprint) {
+    // LRU 触摸：热会话不被逐出
+    sessions.delete(sessionKey);
+    sessions.set(sessionKey, existing);
+    delete c.catSelectorScript;
+    delete c.catRuntimeScript;
     existing.cfg = c;
     lastCfg = c;
+    await pushHooksConfig(sessionKey, c);
     return { reused: true, logs: [] };
   }
-  // hooks 配置先落盘（open 串行，配置与本次源一致）
-  try {
-    fs.writeFileSync(
-      HOOKS_CONFIG,
-      JSON.stringify({
-        assetLibDirs: c.assetLibDirs || [],
-        moduleCacheDir: c.moduleCacheDir || '',
-        headers: c.headers || {},
-        authHost: c.authHost || '',
-        authHeader: c.authHeader || '',
-      }),
-    );
-  } catch (_) {}
+  await pushHooksConfig(sessionKey, c);
   const mainText = await fetchMainText(api, c);
   const trimmed = mainText.trimStart();
   if (
@@ -777,14 +933,31 @@ async function openSession(msg) {
   const cat = isCatSource(mainText);
   ensurePresetGlobals(c);
   if (cat) ensureCatGlobals(c);
-  const cmv = ++importCounter;
+  // cat 全局脚本用完即从 cfg 剥掉：每会话 cfg 各存一份大脚本
+  // 是纯内存残留（审计小项）
+  delete c.catSelectorScript;
+  delete c.catRuntimeScript;
+  // cmv = 主模块内容指纹：内容不变时 import 命中模块缓存，
+  // 不再每次重开都生成一份新模块常驻内存（审计小项桥接残留）；
+  // 内容变了指纹变、重新求值。cmcfg 标识 hooks 配置归属。
+  const cmv = crypto
+    .createHash('sha1')
+    .update(mainText)
+    .digest('hex')
+    .slice(0, 16);
   let spec;
   if (/^https?:\/\//.test(api)) {
     const u = new URL(api);
-    u.searchParams.set('cmv', String(cmv));
+    u.searchParams.set('cmv', cmv);
+    u.searchParams.set('cmcfg', sessionKey);
     spec = u.href;
   } else {
-    spec = pathToFileURL(api).href + '?cmv=' + cmv;
+    spec =
+      pathToFileURL(api).href +
+      '?cmv=' +
+      cmv +
+      '&cmcfg=' +
+      encodeURIComponent(sessionKey);
   }
   const spider = await als.run(c, async () => {
     delete globalThis.__JS_SPIDER__;
@@ -826,18 +999,24 @@ async function openSession(msg) {
     }
     return obj;
   });
-  sessions.set(siteKey, {
+  sessions.delete(sessionKey);
+  sessions.set(sessionKey, {
     spider,
     cfg: c,
     fingerprint,
     queue: Promise.resolve(),
   });
   // 会话封顶：Dart 侧从不发 close，源越开越多会无限占内存；
-  // 逐出最旧会话，Dart 拿「会话未打开」后自动重开。
+  // 逐出最久未用会话，Dart 拿「会话未打开」后自动重开自愈。
   while (sessions.size > 24) {
     const oldest = sessions.keys().next().value;
-    if (oldest === siteKey) break;
+    if (oldest === sessionKey) break;
+    const evicted = sessions.get(oldest);
     sessions.delete(oldest);
+    if (evicted && lastCfg === evicted.cfg) {
+      const rest = [...sessions.values()];
+      lastCfg = rest.length ? rest[rest.length - 1].cfg : null;
+    }
   }
   lastCfg = c;
   return { reused: false, cat, logs: drainLogs(c) };
@@ -851,9 +1030,13 @@ function drainLogs(c) {
 
 function resultToString(v) {
   if (v === null || v === undefined) return '';
-  if (typeof v === 'string') return v;
-  const s = JSON.stringify(v);
-  return s === undefined ? '' : s;
+  const s = typeof v === 'string' ? v : JSON.stringify(v);
+  if (s === undefined) return '';
+  // 结果上限：无界大结果经 JSON-lines 进主进程可 OOM
+  if (s.length > 32 * 1024 * 1024) {
+    throw new Error('源返回结果过大（超过 32MB）');
+  }
+  return s;
 }
 
 async function callSpider(session, method, args) {
@@ -909,11 +1092,29 @@ async function callSpider(session, method, args) {
 // proxy 双协议归一（与 JsSpider.proxyLocal 同语义）：
 // from=catvod 走 proxy2/localProxy(urlParts, {header}) 回
 // {code,buffer,content,headers}；其余走 proxy(params) 回五元组/对象。
+// 返回 {missing, result}：missing 只表示源没实现 proxy（确定
+// 未执行，可换引擎）；执行后回空是 result=null、missing=false，
+// 不得混为一谈让上层换引擎重跑副作用（审计中等项）。
+function proxyResult(status, contentType, buf, headers) {
+  if (buf.length > 64 * 1024 * 1024) {
+    throw new Error('proxy 返回过大（超过 64MB）');
+  }
+  return {
+    missing: false,
+    result: {
+      status,
+      contentType,
+      bodyBase64: buf.toString('base64'),
+      headers,
+    },
+  };
+}
+
 async function callProxy(session, params) {
   const sp = session.spider;
   if (params.from === 'catvod') {
     const fn = sp.proxy2 || sp.localProxy || sp.proxy;
-    if (typeof fn !== 'function') return null;
+    if (typeof fn !== 'function') return { missing: true, result: null };
     const urlParts = String(params.url || '').split('/');
     let header = {};
     try {
@@ -924,10 +1125,10 @@ async function callProxy(session, params) {
       try {
         r = JSON.parse(r);
       } catch (_) {
-        return null;
+        return { missing: false, result: null };
       }
     }
-    if (!r || typeof r !== 'object') return null;
+    if (!r || typeof r !== 'object') return { missing: false, result: null };
     const headers = r.headers || null;
     let contentType = 'application/octet-stream';
     if (headers && typeof headers === 'object') {
@@ -941,21 +1142,16 @@ async function callProxy(session, params) {
         : Buffer.isBuffer(content)
           ? content
           : Buffer.from(String(content), 'utf8');
-    return {
-      status: Number(r.code) || 200,
-      contentType,
-      bodyBase64: body.toString('base64'),
-      headers,
-    };
+    return proxyResult(Number(r.code) || 200, contentType, body, headers);
   }
   const fn = sp.proxy || sp.localProxy;
-  if (typeof fn !== 'function') return null;
+  if (typeof fn !== 'function') return { missing: true, result: null };
   let r = await fn.call(sp, params);
   if (typeof r === 'string' && r) {
     try {
       r = JSON.parse(r);
     } catch (_) {
-      return null;
+      return { missing: false, result: null };
     }
   }
   if (Array.isArray(r)) {
@@ -974,12 +1170,12 @@ async function callProxy(session, params) {
     } else {
       buf = Buffer.from(String(body ?? ''), 'utf8');
     }
-    return {
-      status: Number(r[0]) || 200,
-      contentType: String(r[1] || 'application/octet-stream'),
-      bodyBase64: buf.toString('base64'),
-      headers: r[3] || null,
-    };
+    return proxyResult(
+      Number(r[0]) || 200,
+      String(r[1] || 'application/octet-stream'),
+      buf,
+      r[3] || null,
+    );
   }
   if (r && typeof r === 'object') {
     const body = r[2] ?? r.content ?? '';
@@ -988,14 +1184,14 @@ async function callProxy(session, params) {
       : Array.isArray(body) || body instanceof Uint8Array
         ? Buffer.from(body)
         : Buffer.from(String(body), 'utf8');
-    return {
-      status: Number(r[0] ?? r.code) || 200,
-      contentType: String(r[1] ?? r.type ?? 'application/octet-stream'),
-      bodyBase64: buf.toString('base64'),
-      headers: r[3] ?? r.headers ?? null,
-    };
+    return proxyResult(
+      Number(r[0] ?? r.code) || 200,
+      String(r[1] ?? r.type ?? 'application/octet-stream'),
+      buf,
+      r[3] ?? r.headers ?? null,
+    );
   }
-  return null;
+  return { missing: false, result: null };
 }
 
 function enqueue(session, task) {
@@ -1032,8 +1228,11 @@ async function handleMessage(msg) {
       return await run;
     }
     case 'call': {
-      const session = sessions.get(msg.siteKey);
+      const sessionKey = msg.sessionKey || msg.siteKey;
+      const session = sessions.get(sessionKey);
       if (!session) throw new Error('源会话未打开: ' + msg.siteKey);
+      sessions.delete(sessionKey);
+      sessions.set(sessionKey, session);
       return await enqueue(session, () =>
         als.run(session.cfg, async () => {
           const r = await callSpider(session, msg.method, msg.args || []);
@@ -1042,17 +1241,20 @@ async function handleMessage(msg) {
       );
     }
     case 'proxy': {
-      const session = sessions.get(msg.siteKey);
+      const sessionKey = msg.sessionKey || msg.siteKey;
+      const session = sessions.get(sessionKey);
       if (!session) throw new Error('源会话未打开: ' + msg.siteKey);
+      sessions.delete(sessionKey);
+      sessions.set(sessionKey, session);
       return await enqueue(session, () =>
         als.run(session.cfg, async () => {
-          const result = await callProxy(session, msg.params || {});
-          return { result, missing: result == null, logs: drainLogs(session.cfg) };
+          const r = await callProxy(session, msg.params || {});
+          return { result: r.result, missing: r.missing, logs: drainLogs(session.cfg) };
         }),
       );
     }
     case 'close':
-      sessions.delete(msg.siteKey);
+      sessions.delete(msg.sessionKey || msg.siteKey);
       return { closed: true };
     case 'shutdown':
       setTimeout(() => process.exit(0), 50);
@@ -1064,8 +1266,10 @@ async function handleMessage(msg) {
 
 function startServer() {
   installHostGlobals();
-  register('./spider_hooks.mjs', import.meta.url, {
-    data: { configPath: HOOKS_CONFIG },
+  register('./spider_hooks.mjs', {
+    parentURL: import.meta.url,
+    data: { port: hooksChannel.port2 },
+    transferList: [hooksChannel.port2],
   });
   const server = net.createServer((socket) => {
     clientCount++;

@@ -17,6 +17,7 @@ import 'package:ds_player/pages/reader/widgets/reader_top_bar.dart';
 import 'package:ds_player/plugin/player_kernel/utils/fullscreen.dart'
     show recoverSystemBarsToShellDefault;
 import 'package:ds_player/utils/local_path.dart';
+import 'package:ds_player/services/book/reader_tts_service.dart';
 import 'package:ds_player/services/media/image_cache.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
 import 'package:ds_player/utils/app_colors.dart';
@@ -126,6 +127,9 @@ class _ComicReaderViewState extends State<ComicReaderView>
   @override
   void initState() {
     super.initState();
+    // 漫画无听书入口/控制条：进漫画停掉小说听书残留，
+    // 免得看图时后台还读上一本书且无处关
+    unawaited(ReaderTtsService.instance.stop());
     // 重挂（切集 resolving 原位替换）时清掉上一实例的让位信号：新实例
     // chrome 恒收起，残留 true 会让详情页 BACK 白让一次位
     _reader.previewChromeVisible = false;

@@ -12,6 +12,7 @@ import 'package:ds_player/services/book/legado_rule.dart';
 import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/services/book/legado_state_store.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
+import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:path/path.dart' as path;
@@ -1094,25 +1095,48 @@ abstract final class LegadoBookService {
     LegadoSource source,
     String url, {
     String referer = '',
+    bool withCookie = true,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     Map<String, String> sourceHeaders;
     try {
-      sourceHeaders =
-          await LegadoJs.evalHeader(source) ?? _staticHeaders(source);
+      sourceHeaders = await LegadoJs.evalHeader(
+            source,
+            cancelToken: cancelToken,
+          ) ??
+          _staticHeaders(source);
     } catch (_) {
+      if (cancelToken?.isCancelled ?? false) rethrow;
       sourceHeaders = _staticHeaders(source);
     }
+    // 登录头只发同域、源 header 里的 Cookie/Authorization
+    // 跨域剥掉（下载地址常跳 CDN，token 不跟过去）
+    final related =
+        LegadoStateStore.hostRelatedToSource(source.url, url);
     final headers = <String, String>{
       if (referer.isNotEmpty) 'Referer': referer,
-      ...sourceHeaders,
-      ...LegadoStateStore.loginHeaders(source.key),
+      for (final e in sourceHeaders.entries)
+        if (related ||
+            !const {'cookie', 'authorization'}
+                .contains(e.key.toLowerCase()))
+          e.key: e.value,
+      ...LegadoStateStore.loginHeadersForUrl(
+        source.key,
+        source.url,
+        url,
+      ),
     };
-    // 静态 Cookie 垫底、登录罐同名覆盖（静态挡登录修复）
-    final cookie = LegadoStateStore.cookieForUrl(
-      source.key,
-      url,
-      jarEnabled: source.cookieJar,
-    );
+    // 静态 Cookie 垫底、登录罐同名覆盖（静态挡登录修复）。
+    // withCookie=false 只给静态/登录头基底，调用方逐 URL
+    // 自己合并对应 host 的罐（漫画多 CDN 图共用一份基底时，
+    // 首图 host 的登录 cookie 不能串发给其它 host）
+    final cookie = withCookie
+        ? LegadoStateStore.cookieForUrl(
+            source.key,
+            url,
+            jarEnabled: source.cookieJar,
+          )
+        : '';
     if (cookie.isNotEmpty) {
       String? staticKey;
       for (final k in headers.keys) {
@@ -1157,7 +1181,10 @@ abstract final class LegadoBookService {
           .toString();
 
   static File _chaptersFile(String key) => File(
-        path.join(NovelDownloadService.bookDir(key).path, 'legado_chapters.json'),
+        path.join(
+          NovelDownloadService.bookDirPath(key),
+          'legado_chapters.json',
+        ),
       );
 
   /// 加入书架（已存在则更新目录）。返回书架条目。
@@ -1171,12 +1198,37 @@ abstract final class LegadoBookService {
     final service = NovelDownloadService.to;
     final existing = service.items[key];
     final names = [for (final c in chapters) c.title];
-    final statuses = [
-      for (var i = 0; i < chapters.length; i++)
-        NovelDownloadService.hasChapter(key, i)
-            ? ChapterStatus.done
-            : ChapterStatus.pending,
-    ];
+    // 章地址指纹：目录更新后同序号章地址变了，旧缓存
+    // 正文是另一章的，不能标已下串章（审计中等项）；
+    // 地址没变的缓存保留，变了的删文件改待下
+    var oldUrls = const <String>[];
+    try {
+      final metaFile = _chaptersFile(key);
+      if (metaFile.existsSync()) {
+        final meta = JsonUtils.parseMap(await metaFile.readAsString());
+        oldUrls = (meta?['urls'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [];
+      }
+    } catch (_) {}
+    final statuses = <int>[];
+    for (var i = 0; i < chapters.length; i++) {
+      final cached = NovelDownloadService.hasChapter(key, i);
+      final sameChapter =
+          oldUrls.isEmpty || (i < oldUrls.length && oldUrls[i] == chapters[i].url);
+      if (cached && sameChapter) {
+        statuses.add(ChapterStatus.done);
+      } else {
+        if (cached && !sameChapter) {
+          try {
+            await NovelDownloadService.chapterFile(key, i).delete();
+          } catch (_) {}
+        }
+        statuses.add(ChapterStatus.pending);
+      }
+    }
+    NovelDownloadService.bookDir(key);
     await NovelDownloadService.writeChapterMeta(key, names, statuses);
     await _chaptersFile(key).writeAsString(
       JsonUtils.encode({
@@ -1217,7 +1269,7 @@ abstract final class LegadoBookService {
         if (existing?.site['coverManual'] == true) 'coverManual': true,
       },
       vodId: book.bookUrl,
-      vodName: book.name,
+      vodName: book.name.isNotEmpty ? book.name : (existing?.vodName ?? ''),
       // 手动封面/已落本地的封面不被源封面冲掉（审计项）；
       // 无本地封面时才用源封面，源封面为空保留已有
       vodPic: (existing != null &&
@@ -1228,9 +1280,10 @@ abstract final class LegadoBookService {
           : (book.coverUrl.isNotEmpty
               ? book.coverUrl
               : (existing?.vodPic ?? '')),
-      author: book.author,
+      author: book.author.isNotEmpty ? book.author : (existing?.author ?? ''),
       kind: ShelfKind.legado,
       sourceKind: book.source.sourceKindKey,
+      favMark: existing?.favMark ?? false,
       chapterTotal: chapters.length,
       lineIndex: 0,
       chapterStatus: statuses,
@@ -1238,6 +1291,7 @@ abstract final class LegadoBookService {
       lastReadChapter:
           existing?.lastReadChapter ?? lastReadChapter,
       lastReadRatio: existing?.lastReadRatio ?? lastReadRatio,
+      lastReadAt: existing?.lastReadAt ?? 0,
       shelfTime: existing?.shelfTime ??
           DateTime.now().millisecondsSinceEpoch,
     );
@@ -1251,6 +1305,11 @@ abstract final class LegadoBookService {
     int index, {
     LegadoWebViewCancelToken? cancelToken,
   }) async {
+    final service = NovelDownloadService.to;
+    final gen = service.generationOf(item.key);
+    bool stale() =>
+        gen != service.generationOf(item.key) ||
+        !service.items.containsKey(item.key);
     final metaRaw = await _chaptersFile(item.key).readAsString();
     final meta = JsonUtils.parseMap(metaRaw);
     if (meta == null) throw LegadoException('章节信息丢失，请重新加入书架');
@@ -1305,9 +1364,16 @@ abstract final class LegadoBookService {
     if (content.trim().isEmpty) {
       throw LegadoException('正文为空，书源规则可能已失效');
     }
-    await NovelDownloadService.chapterFile(item.key, index)
-        .writeAsString(content, flush: true);
-    NovelDownloadService.to.markChapterCached(item.key, index);
+    // 抓取期间被删/换代：正文照常返回给阅读器，但不
+    // 写回已删文件夹、不串给同 key 重新入架的新书
+    if (!stale()) {
+      NovelDownloadService.bookDir(item.key);
+      await NovelDownloadService.chapterFile(item.key, index)
+          .writeAsString(content, flush: true);
+      if (!stale()) {
+        NovelDownloadService.to.markChapterCached(item.key, index);
+      }
+    }
     // 预取下一章（失败静默）：后台预取是批量动作，抑制
     // 可见浏览器，读着读着不能突然弹一页出来
     if (index + 1 < urls.length &&
@@ -1321,10 +1387,14 @@ abstract final class LegadoBookService {
             index + 1,
             interactive: false,
           );
-          if (next.trim().isEmpty) return;
+          if (next.trim().isEmpty || stale()) return;
+          NovelDownloadService.bookDir(item.key);
           await NovelDownloadService.chapterFile(item.key, index + 1)
               .writeAsString(next, flush: true);
-          NovelDownloadService.to.markChapterCached(item.key, index + 1);
+          if (!stale()) {
+            NovelDownloadService.to
+                .markChapterCached(item.key, index + 1);
+          }
         } catch (_) {}
       }());
     }
@@ -1382,6 +1452,71 @@ abstract final class LegadoBookService {
     return found;
   }
 
+  /// 换源迁移：书签/划线并集合并、每书字体、收藏标记、
+  /// 手动封面文件、阅读记录时间都带到新条目，不随旧
+  /// 条目删除一起丢（审计中等项）
+  static Future<void> _migrateExtras(
+    NovelShelfItem old,
+    NovelShelfItem item,
+  ) async {
+    try {
+      final oldMarks = NovelDownloadService.loadBookmarks(old.key);
+      if (oldMarks.isNotEmpty) {
+        final merged = NovelDownloadService.loadBookmarks(item.key);
+        final seen = {
+          for (final m in merged) '${m['chapter']}_${m['time']}',
+        };
+        await NovelDownloadService.saveBookmarks(item.key, [
+          ...merged,
+          for (final m in oldMarks)
+            if (!seen.contains('${m['chapter']}_${m['time']}')) m,
+        ]);
+      }
+      final oldNotes = ReaderExtras.loadAnnotations(old.key);
+      if (oldNotes.isNotEmpty) {
+        final merged = ReaderExtras.loadAnnotations(item.key);
+        final seen = {for (final a in merged) a.id};
+        await ReaderExtras.saveAnnotations(item.key, [
+          ...merged,
+          for (final a in oldNotes)
+            if (!seen.contains(a.id)) a,
+        ]);
+      }
+      final oldFont = NovelDownloadService.bookFontFamily(old.key);
+      if (oldFont.isNotEmpty &&
+          NovelDownloadService.bookFontFamily(item.key).isEmpty) {
+        await NovelDownloadService.setBookFontFamily(item.key, oldFont);
+      }
+      var changed = false;
+      if (old.favMark && !item.favMark) {
+        item.favMark = true;
+        changed = true;
+      }
+      if (old.lastReadAt > item.lastReadAt) {
+        item.lastReadAt = old.lastReadAt;
+        changed = true;
+      }
+      // 手动封面：文件拷到新书文件夹并带标记
+      if (old.site['coverManual'] == true &&
+          old.vodPic.startsWith('file://')) {
+        final src = File(old.vodPic.substring(7));
+        if (src.existsSync()) {
+          final dir = NovelDownloadService.bookDir(item.key);
+          final dest = File(
+            path.join(dir.path, path.basename(src.path)),
+          );
+          await src.copy(dest.path);
+          item.vodPic = 'file://${dest.path}';
+          item.site['coverManual'] = true;
+          changed = true;
+        }
+      }
+      if (changed) NovelDownloadService.to.upsertShelfItem(item);
+    } catch (_) {
+      // 迁移失败不挡换源本身，旧条目删除前已尽力
+    }
+  }
+
   /// 执行换源：新源入书架承接进度，旧条目移除。
   static Future<NovelShelfItem> switchSource(
     NovelShelfItem old,
@@ -1396,16 +1531,29 @@ abstract final class LegadoBookService {
     } catch (_) {
       if (!(book.isFile && book.downloadUrls.isNotEmpty)) rethrow;
     }
+    // 候选已在书架（重复入架）时进度取更远的一边，
+    // 不被旧条目进度倒退覆盖
+    final candidateExisting =
+        NovelDownloadService.to.items[shelfKeyOf(book)];
+    final progressChapter = candidateExisting != null &&
+            candidateExisting.lastReadChapter > old.lastReadChapter
+        ? candidateExisting.lastReadChapter
+        : old.lastReadChapter;
+    final progressRatio = candidateExisting != null &&
+            candidateExisting.lastReadChapter > old.lastReadChapter
+        ? candidateExisting.lastReadRatio
+        : old.lastReadRatio;
     final chapter = chapters.isEmpty
         ? 0
-        : old.lastReadChapter.clamp(0, chapters.length - 1);
+        : progressChapter.clamp(0, chapters.length - 1);
     final item = await addToShelf(
       book,
       chapters,
       lastReadChapter: chapter,
-      lastReadRatio: old.lastReadRatio,
+      lastReadRatio: progressRatio,
     );
     if (item.key != old.key) {
+      await _migrateExtras(old, item);
       await NovelDownloadService.to.remove(old.key);
     }
     return item;

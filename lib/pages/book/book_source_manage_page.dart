@@ -35,6 +35,13 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
 
   LegadoSourceService get _svc => LegadoSourceService.to;
 
+  /// 启停落盘失败如实提示（内存已回滚，开关会弹回）
+  void _guard(Future<void> future) {
+    unawaited(future.catchError((Object e) {
+      SmartDialog.showToast('保存失败：$e');
+    }));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -196,15 +203,15 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert),
             onSelected: (v) {
-              if (v == 'enableAll') unawaited(_svc.setAllEnabled(true));
+              if (v == 'enableAll') _guard(_svc.setAllEnabled(true));
               if (v == 'disableAll') {
-                unawaited(_svc.setAllEnabled(false));
+                _guard(_svc.setAllEnabled(false));
               }
               if (v == 'enableGroup' && _group.value.isNotEmpty) {
-                unawaited(_svc.setGroupEnabled(_group.value, true));
+                _guard(_svc.setGroupEnabled(_group.value, true));
               }
               if (v == 'disableGroup' && _group.value.isNotEmpty) {
-                unawaited(_svc.setGroupEnabled(_group.value, false));
+                _guard(_svc.setGroupEnabled(_group.value, false));
               }
             },
             itemBuilder: (_) => const [
@@ -456,7 +463,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                                 ),
                               Switch(
                                 value: s.enabled,
-                                onChanged: (v) => _svc.setEnabled(s, v),
+                                onChanged: (v) => _guard(_svc.setEnabled(s, v)),
                               ),
                               IconButton(
                                 icon:

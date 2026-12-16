@@ -85,11 +85,31 @@ class LocalMusicService extends GetxService {
   /// 改下载/本地主目录（音乐设置「下载目录」）：落 Pref + 生效目录
   /// 立即切换 + 扫描新目录补录；旧目录已下载的歌登记保留（盒权威，
   /// 文件还在就还能播），新下载落新目录
-  Future<void> setMainDir(String path) async {
-    if (path.isEmpty || path == dir.value) return;
+  /// 返回是否切换成功。先验可写再切换：旧实现先落盘切换
+  /// 再扫描，选了不可写目录后下载全落不进去且目录口径
+  /// 已变（审计小项：目录口径）。
+  Future<bool> setMainDir(String path) async {
+    if (path.isEmpty) return false;
+    if (path == dir.value) return true;
+    final err = await StoragePermission.ensureCompatible();
+    if (err != null) {
+      SmartDialog.showToast(err);
+      return false;
+    }
+    try {
+      final d = Directory(path);
+      if (!d.existsSync()) d.createSync(recursive: true);
+      final probe = File(p.join(path, '.cmplayer_write_probe'));
+      probe.writeAsStringSync('ok');
+      probe.deleteSync();
+    } catch (_) {
+      SmartDialog.showToast('这个目录写不进去，换一个试试');
+      return false;
+    }
     Pref.musicLocalDir = path;
     dir.value = path;
     await scan();
+    return true;
   }
 
   /// 写入单轨（导入/下载落盘登记共用），已存在覆盖更新
@@ -100,10 +120,10 @@ class LocalMusicService extends GetxService {
 
   /// 批量导入（雷达勾选导入用），返回实际写入条数
   Future<int> putAll(List<MusicTrack> list) async {
-    for (final t in list) {
-      await GStorage.musicLocal.put(t.id, t.toJson());
-    }
-    if (list.isNotEmpty) _load();
+    if (list.isEmpty) return 0;
+    await GStorage.musicLocal
+        .putAll({for (final t in list) t.id: t.toJson()});
+    _load();
     return list.length;
   }
 
@@ -119,16 +139,26 @@ class LocalMusicService extends GetxService {
   /// 文件真被删才可删登记（审计：扫描权限/SD 未挂载删登记）：
   /// 父目录不存在/列不出（SD 未挂载、权限被收）时 existsSync
   /// 同样为假，但文件可能还在——一律保留登记，等挂载回来。
-  static bool _confirmedGone(String path) {
+  /// [parentListable] 父目录可列缓存（同目录多条失效时
+  /// 逐条 listSync 是 O(n²)，审计小项：本地扫描）
+  static bool _confirmedGone(String path,
+      [Map<String, bool>? parentListable]) {
     if (File(path).existsSync()) return false;
-    final parent = Directory(p.dirname(path));
-    if (!parent.existsSync()) return false;
-    try {
-      parent.listSync();
-    } catch (_) {
-      return false;
+    final parentPath = p.dirname(path);
+    final cached = parentListable?[parentPath];
+    if (cached != null) return cached;
+    final parent = Directory(parentPath);
+    var listable = false;
+    if (parent.existsSync()) {
+      try {
+        parent.listSync();
+        listable = true;
+      } catch (_) {
+        listable = false;
+      }
     }
-    return true;
+    parentListable?[parentPath] = listable;
+    return listable;
   }
 
   /// v2 对账扫描（升级篇 §9.6）：①盒权威——存量逐条 existsSync 剔除失效
@@ -144,14 +174,16 @@ class LocalMusicService extends GetxService {
         SmartDialog.showToast(err);
         return (0, 0);
       }
-      var removed = 0;
-      for (final t in List<MusicTrack>.of(tracks)) {
-        if (_confirmedGone(pathOf(t))) {
-          await GStorage.musicLocal.delete(t.id);
-          removed++;
-        }
+      final parentListable = <String, bool>{};
+      final doomed = [
+        for (final t in tracks)
+          if (_confirmedGone(pathOf(t), parentListable)) t.id,
+      ];
+      final removed = doomed.length;
+      if (doomed.isNotEmpty) {
+        await GStorage.musicLocal.deleteAll(doomed);
+        _load();
       }
-      if (removed > 0) _load();
 
       final dirPath = dir.value;
       var added = 0;
@@ -164,9 +196,11 @@ class LocalMusicService extends GetxService {
           if (scanPath != dirPath) continue;
           d.createSync(recursive: true);
         }
-        // 强杀残留的 .part 半截孤儿清理（升级篇 §5.5「半截文件删除」：
-        // .part 本就不入白名单，这里兜底删除不堆积）
-        for (final e in d.listSync()) {
+        // 目录只列一次（旧实现 .part 清理与补录各 listSync
+        // 一遍）；新文件收集后 putAll 一次落盘、_load 一次，
+        // 不逐首 await put（大目录 O(n) 次写盘往返）
+        final entries = d.listSync();
+        for (final e in entries) {
           if (e is File && e.path.endsWith('.part')) {
             // 只清陈年残留：在途下载的 .part 是新文件，
             // 扫描误清会把并发下载写坏（下载完成触发扫描）
@@ -176,29 +210,33 @@ class LocalMusicService extends GetxService {
             } catch (_) {}
           }
         }
-        for (final e in d.listSync()) {
+        final fresh = <String, Map<String, dynamic>>{};
+        for (final e in entries) {
           if (e is! File) continue;
           final ext = p.extension(e.path).replaceFirst('.', '').toLowerCase();
           if (!kMusicAudioExt.contains(ext)) continue;
           final url = Uri.file(e.path).toString();
           final id = musicTrackId(url);
-          if (GStorage.musicLocal.containsKey(id)) continue;
+          if (GStorage.musicLocal.containsKey(id) ||
+              fresh.containsKey(id)) {
+            continue;
+          }
           final (title, artist) = parseLocalMusicName(p.basename(e.path));
-          await GStorage.musicLocal.put(
-            id,
-            MusicTrack(
-              id: id,
-              url: url,
-              title: title,
-              artist: artist,
-              audioExt: ext,
-              siteName: '本地',
-              lrc: _readSiblingLrc(e.path),
-            ).toJson(),
-          );
-          added++;
+          fresh[id] = MusicTrack(
+            id: id,
+            url: url,
+            title: title,
+            artist: artist,
+            audioExt: ext,
+            siteName: '本地',
+            lrc: _readSiblingLrc(e.path),
+          ).toJson();
         }
-        if (added > 0) _load();
+        if (fresh.isNotEmpty) {
+          await GStorage.musicLocal.putAll(fresh);
+          added += fresh.length;
+          _load();
+        }
       }
       lastScanAt = DateTime.now();
       debugPrint('[DSDEBUG] local_music scan: -$removed +$added '
@@ -279,7 +317,7 @@ class LocalMusicService extends GetxService {
       }
       final folderName = p.basename(folderPath);
       var found = 0;
-      var added = 0;
+      final fresh = <String, Map<String, dynamic>>{};
       for (final e in listFilesDeep(d, maxDepth: 8)) {
         final ext =
             p.extension(e.path).replaceFirst('.', '').toLowerCase();
@@ -287,34 +325,40 @@ class LocalMusicService extends GetxService {
         found++;
         final url = Uri.file(p.normalize(e.path)).toString();
         final id = musicTrackId(url);
-        if (GStorage.musicLocal.containsKey(id)) continue;
+        if (GStorage.musicLocal.containsKey(id) ||
+            fresh.containsKey(id)) {
+          continue;
+        }
         final (title, artist) = parseLocalMusicName(p.basename(e.path));
-        await GStorage.musicLocal.put(
-          id,
-          MusicTrack(
-            id: id,
-            url: url,
-            title: title,
-            artist: artist,
-            audioExt: ext,
-            siteName: folderName.isEmpty ? '本地' : folderName,
-            lrc: _readSiblingLrc(e.path),
-          ).toJson(),
-        );
-        added++;
+        fresh[id] = MusicTrack(
+          id: id,
+          url: url,
+          title: title,
+          artist: artist,
+          audioExt: ext,
+          siteName: folderName.isEmpty ? '本地' : folderName,
+          lrc: _readSiblingLrc(e.path),
+        ).toJson();
       }
+      if (fresh.isNotEmpty) {
+        await GStorage.musicLocal.putAll(fresh);
+      }
+      final added = fresh.length;
       // 重新扫描时剔除该文件夹下文件已删的登记（新选不剔旧文件夹的，
       // 换文件夹不删歌，只登记不搬运）
       var removed = 0;
       if (!isNewPick) {
-        for (final t in List<MusicTrack>.of(tracks)) {
-          final path = pathOf(t);
-          if (t.isLocal &&
-              p.isWithin(folderPath, path) &&
-              _confirmedGone(path)) {
-            await GStorage.musicLocal.delete(t.id);
-            removed++;
-          }
+        final parentListable = <String, bool>{};
+        final doomed = [
+          for (final t in tracks)
+            if (t.isLocal &&
+                p.isWithin(folderPath, pathOf(t)) &&
+                _confirmedGone(pathOf(t), parentListable))
+              t.id,
+        ];
+        removed = doomed.length;
+        if (doomed.isNotEmpty) {
+          await GStorage.musicLocal.deleteAll(doomed);
         }
       }
       // 扫通了才落盘选择（空文件夹也落盘，UI 显示 0 首可重新扫描）

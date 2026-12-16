@@ -1,4 +1,4 @@
-import 'dart:io' show File;
+import 'dart:io' show Directory, File;
 
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/services/book/book_backup_service.dart';
@@ -46,6 +46,18 @@ class _BookBackupPageState extends State<BookBackupPage> {
   /// 导出并分享（发微信/存网盘等）
   Future<void> _exportShare() => _run(() async {
         final tmpDir = path.join(appSupportDirPath, 'book_backup_tmp');
+        // 分享临时目录只留本次：旧备份 zip 清掉不累积
+        try {
+          final d = Directory(tmpDir);
+          if (d.existsSync()) {
+            for (final e in d.listSync()) {
+              if (e is File &&
+                  path.basename(e.path).startsWith('cmplayer-pro-books-')) {
+                await e.delete();
+              }
+            }
+          }
+        } catch (_) {}
         final file = await BookBackupService.exportToDir(tmpDir);
         await SharePlus.instance.share(
           ShareParams(

@@ -336,75 +336,169 @@ class _BookInfoPageState extends State<BookInfoPage> {
       SmartDialog.showToast('正在下载中');
       return;
     }
+    File? partFile;
     try {
       final dir = Directory(NovelDownloadService.downloadRootPath);
       if (!dir.existsSync()) dir.createSync(recursive: true);
       final savePath = p.join(dir.path, _downloadFileName(url, title));
-      final headers = await LegadoBookService.downloadHeaders(
+      var headers = await LegadoBookService.downloadHeaders(
         book.source,
         url,
         referer: referer.isNotEmpty ? referer : book.bookUrl,
+        cancelToken: _token,
       );
       final optHeaders = option['headers'];
       if (optHeaders is Map) {
         optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
       }
       SmartDialog.showToast('开始下载「$title」');
-      var lastBucket = -1;
-      final resp = await Dio().download(
-        url,
-        savePath,
-        options: Options(headers: headers),
-        onReceiveProgress: (received, total) {
-          if (total <= 0) return;
-          final bucket = received * 10 ~/ total;
-          if (bucket != lastBucket && bucket < 10) {
-            lastBucket = bucket;
-            SmartDialog.showToast('下载中 ${bucket * 10}%');
-          }
-        },
+      // 流式下载到 .part 临时文件：可取消（退出详情即停）、
+      // 连接/接收超时、手动跟重定向（跨 host 剥登录头）、
+      // 验完内容才改名落正式文件，半成品不冒充完成
+      partFile = File(
+        '$savePath.part-${DateTime.now().microsecondsSinceEpoch}',
       );
-      // 验内容：HTML 错误页也返回 200 落盘，以前直接报
-      // 下载完成假完成（审计项）。网页内容删残留报失败，
-      // 除非目标扩展名本身就是 html/txt 文本
-      final file = File(savePath);
+      final sink = partFile.openWrite();
+      var received = 0;
+      var lastBucket = -1;
+      String disposition = '';
+      String contentType = '';
+      var current = url;
+      try {
+        for (var hop = 0; hop <= 6; hop++) {
+          if (_token.isCancelled) throw '已取消';
+          final dioCancel = CancelToken();
+          unawaited(_token.onCancel.then((_) {
+            if (!dioCancel.isCancelled) dioCancel.cancel('cancelled');
+          }));
+          final resp = await Dio().get<ResponseBody>(
+            current,
+            cancelToken: dioCancel,
+            options: Options(
+              headers: headers,
+              responseType: ResponseType.stream,
+              followRedirects: false,
+              connectTimeout: const Duration(seconds: 15),
+              receiveTimeout: const Duration(seconds: 30),
+              validateStatus: (st) => st != null && st < 500,
+            ),
+          );
+          final status = resp.statusCode ?? 0;
+          final location = resp.headers.value('location') ?? '';
+          if (status >= 300 && status < 400 && location.isNotEmpty) {
+            if (!dioCancel.isCancelled) dioCancel.cancel('redirect');
+            final next =
+                Uri.parse(current).resolve(location).toString();
+            if (Uri.tryParse(next)?.host !=
+                Uri.tryParse(current)?.host) {
+              headers = {
+                for (final e in headers.entries)
+                  if (!const {'cookie', 'authorization'}
+                      .contains(e.key.toLowerCase()))
+                    e.key: e.value,
+              };
+            }
+            current = next;
+            continue;
+          }
+          if (status >= 400) throw 'HTTP $status';
+          disposition =
+              (resp.headers.value('content-disposition') ?? '')
+                  .toLowerCase();
+          contentType =
+              (resp.headers.value('content-type') ?? '').toLowerCase();
+          final total =
+              int.tryParse(resp.headers.value('content-length') ?? '') ??
+                  -1;
+          await for (final chunk in resp.data!.stream) {
+            sink.add(chunk);
+            received += chunk.length;
+            if (total > 0) {
+              final bucket = received * 10 ~/ total;
+              if (bucket != lastBucket && bucket < 10) {
+                lastBucket = bucket;
+                SmartDialog.showToast('下载中 ${bucket * 10}%');
+              }
+            }
+          }
+          break;
+        }
+      } finally {
+        await sink.close();
+      }
+      if (_token.isCancelled) throw '已取消';
+      // 验内容：HTML 错误页/JSON 错误响应也返回 200，
+      // 以前直接报下载完成（审计中等项）
       final ext = p.extension(savePath).toLowerCase();
-      final disposition =
-          (resp.headers.value('content-disposition') ?? '').toLowerCase();
-      final contentType =
-          (resp.headers.value('content-type') ?? '').toLowerCase();
-      var isHtmlPage = contentType.contains('text/html') &&
+      var badContent = contentType.contains('text/html') &&
           !disposition.contains('attachment');
-      if (!isHtmlPage && file.existsSync() && file.lengthSync() > 0) {
-        final raf = await file.open();
+      String? badReason;
+      if (partFile.existsSync() && received > 0) {
+        final raf = await partFile.open();
         try {
           final head = await raf.read(512);
           final text = String.fromCharCodes(
             head.where((b) => b < 128),
           ).trimLeft().toLowerCase();
-          isHtmlPage = text.startsWith('<!doctype') ||
+          if (text.startsWith('<!doctype') ||
               text.startsWith('<html') ||
               text.startsWith('<head') ||
-              text.startsWith('<body');
+              text.startsWith('<body')) {
+            badContent = true;
+            badReason = '返回的是网页不是文件，可能需要登录这个书源';
+          } else if (text.startsWith('{') &&
+              (text.contains('"code"') ||
+                  text.contains('"error"') ||
+                  text.contains('"msg"') ||
+                  text.contains('"message"')) &&
+              ext != '.json') {
+            badContent = true;
+            badReason = '返回的是错误信息不是文件，可能需要登录这个书源';
+          } else if ((ext == '.epub' || ext == '.zip' || ext == '.cbz') &&
+              !(head.length > 2 && head[0] == 0x50 && head[1] == 0x4B)) {
+            badContent = true;
+            badReason = '文件内容与扩展名不符，下载到的不是真文件';
+          } else if (ext == '.pdf' && !text.startsWith('%pdf')) {
+            badContent = true;
+            badReason = '文件内容与扩展名不符，下载到的不是真文件';
+          }
         } finally {
           await raf.close();
         }
       }
-      if (isHtmlPage && ext != '.html' && ext != '.htm') {
-        try {
-          await file.delete();
-        } catch (_) {}
-        SmartDialog.showToast('下载失败：返回的是网页不是文件，可能需要登录这个书源');
+      if (badContent && ext != '.html' && ext != '.htm') {
+        SmartDialog.showToast('下载失败：${badReason ?? '返回的不是文件'}');
         return;
       }
-      if (!file.existsSync() || file.lengthSync() == 0) {
+      if (!partFile.existsSync() || received == 0) {
         SmartDialog.showToast('下载失败：文件为空');
         return;
       }
-      SmartDialog.showToast('下载完成：$savePath');
+      // 改名落正式文件：期间同名文件被占就换序号名
+      var finalPath = savePath;
+      var n = 1;
+      while (File(finalPath).existsSync()) {
+        finalPath = p.join(
+          dir.path,
+          '${p.basenameWithoutExtension(savePath)} ($n)'
+          '${p.extension(savePath)}',
+        );
+        n++;
+      }
+      await partFile.rename(finalPath);
+      partFile = null;
+      SmartDialog.showToast('下载完成：$finalPath');
     } catch (e) {
-      SmartDialog.showToast('下载失败：$e');
+      if (!_token.isCancelled) {
+        SmartDialog.showToast('下载失败：$e');
+      }
     } finally {
+      // 失败/取消清 .part 残留，不留孤儿半成品
+      try {
+        if (partFile != null && partFile.existsSync()) {
+          await partFile.delete();
+        }
+      } catch (_) {}
       _downloading.remove(url);
     }
   }
@@ -513,7 +607,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
             onPressed: () => goInstant(() => BookCoverPage(
                   name: book.name,
                   author: book.author,
-                  onPick: (c) async {
+                  onPick: (c, token) async {
                     // 手动换封面：带源头下载、打手动标记，
                     // 自动补/入架不再冲掉；异常如实返回失败
                     try {
@@ -523,6 +617,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                           item,
                           c,
                           manual: true,
+                          cancelToken: token,
                         );
                         if (applied.isEmpty) return false;
                         book.coverUrl = applied;
@@ -530,6 +625,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                         final got = await BookCoverService.download(
                           c.coverUrl,
                           source: c.source,
+                          cancelToken: token,
                         );
                         if (got == null) return false;
                         book.coverUrl = c.coverUrl;

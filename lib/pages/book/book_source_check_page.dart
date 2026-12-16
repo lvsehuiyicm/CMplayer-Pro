@@ -89,7 +89,8 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
 
   Future<void> _start() async {
     await _svc.ensureLoaded();
-    if (!mounted) return;
+    // 加载期间已退出：不启动校验（退出后搜索重启同类）
+    if (!mounted || _cancelled) return;
     final sources = List<LegadoSource>.of(_svc.sources);
     _runToken = LegadoWebViewCancelToken();
     setState(() {
@@ -108,10 +109,17 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
         if (i >= sources.length) return;
         final result = await _checkOne(sources[i]);
         if (!mounted) return;
+        // 已停止：未测完的源不计入结果（以前停止后在途
+        // 源被计可用/不可用并默认勾删，审计严重项）
+        if (_cancelled || result == null) return;
         setState(() {
           _done++;
           _results.add(result);
-          if (!result.ok) _selected.add(result.source.key);
+          // 超时/连接类不确定失败不默认勾删，防误删好源；
+          // 规则明确断的才默认勾上
+          if (!result.ok && !_isUncertain(result.reason)) {
+            _selected.add(result.source.key);
+          }
         });
       }
     }
@@ -127,7 +135,13 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
   /// 真测一个源（全链路）：搜书/发现 → 详情 → 目录 →
   /// 正文按类型判定，全通才可用。原因按阶段写清（搜索/
   /// 发现/详情/目录/正文哪一步断的），供用户判断删不删。
-  Future<_CheckResult> _checkOne(LegadoSource source) async {
+  static bool _isUncertain(String reason) =>
+      reason.contains('超时') ||
+      reason.contains('连接失败') ||
+      reason.contains('已取消');
+
+  /// 返回 null = 本轮已停止、结果作废不计数
+  Future<_CheckResult?> _checkOne(LegadoSource source) async {
     final watch = Stopwatch()..start();
     _CheckResult done(bool ok, String reason) =>
         _CheckResult(source, ok, reason, watch.elapsedMilliseconds);
@@ -149,20 +163,28 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
           timer.cancel();
         }
       });
-      if (token.isCancelled && !_cancelled) {
+      if (_cancelled) return null;
+      if (token.isCancelled) {
         return done(false, '$stage超时（全链路）');
       }
       return done(reason == null, reason ?? '全链路通');
     } on TimeoutException {
+      if (_cancelled) return null;
       return done(false, '$stage超时');
     } catch (e) {
-      if (token.isCancelled && !_cancelled) {
+      if (_cancelled) return null;
+      if (token.isCancelled) {
         return done(false, '$stage超时（全链路）');
       }
       final msg = e.toString().replaceAll('\n', ' ');
       final short = msg.length > 32 ? '${msg.substring(0, 32)}…' : msg;
       return done(false, '$stage失败：$short');
     }
+  }
+
+  static String _shortError(Object e) {
+    final msg = e.toString().replaceAll('\n', ' ');
+    return msg.length > 24 ? '${msg.substring(0, 24)}…' : msg;
   }
 
   /// 阶段时限：到点取消阶段子令牌真断底层，等它退场
@@ -204,21 +226,38 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
           source.checkKeyWord.trim(),
         ..._keywords,
       };
+      Object? lastSearchError;
       for (final kw in keywords) {
-        // 批量校验抑制可见浏览器，几百源逐个弹页没法测
-        books = await _stage(
-          token,
-          (t) => LegadoBookService.searchOne(
-            source,
-            kw,
-            interactive: false,
-            isCancelled: () => _cancelled,
-            cancelToken: t,
-          ),
-        );
+        if (token.isCancelled) break;
+        try {
+          // 批量校验抑制可见浏览器，几百源逐个弹页没法测
+          books = await _stage(
+            token,
+            (t) => LegadoBookService.searchOne(
+              source,
+              kw,
+              interactive: false,
+              isCancelled: () => _cancelled,
+              cancelToken: t,
+            ),
+          );
+        } catch (e) {
+          // 首关键词抛错（精确书名被站方拦/超时）换下一个
+          // 关键词再试，不直接判不可用默认勾删（审计严重项）
+          lastSearchError = e;
+          books = const [];
+          continue;
+        }
         if (books.isNotEmpty) break;
       }
-      if (books.isEmpty) return '搜索无结果';
+      if (books.isEmpty) {
+        if (token.isCancelled && !_cancelled) {
+          return '搜索超时（全链路）';
+        }
+        return lastSearchError == null
+            ? '搜索无结果'
+            : '搜索失败：${_shortError(lastSearchError)}';
+      }
     } else if (source.explorable) {
       setStage('发现');
       final items = await _stage(
@@ -368,9 +407,11 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
             return null;
           }
         } else {
-          final len = LegadoContentImage.strip(text)
-              .replaceAll(RegExp(r'\s'), '')
-              .length;
+          final plain = LegadoContentImage.strip(text);
+          // 错误页/登录墙/VIP 提示凑够 200 字也不算正文
+          // （审计中等项：校验判据被错误页骗过）
+          if (_looksLikeErrorPage(plain)) continue;
+          final len = plain.replaceAll(RegExp(r'\s'), '').length;
           if (len > best) best = len;
           if (len >= 200) return null;
         }
@@ -387,6 +428,23 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     }
     if (!source.isNovel) return sawContent ? '正文无媒体地址' : '正文为空';
     return best == 0 ? '正文为空' : '正文太短（最长 $best 字）';
+  }
+
+  static bool _looksLikeErrorPage(String text) {
+    final s = text.toLowerCase();
+    const markers = [
+      '页面不存在', '章节不存在', '内容不存在', '请登录后',
+      '登录后阅读', '登录后查看', '未登录', '无权访问',
+      '没有权限', 'vip章节', '付费章节', '购买后阅读',
+      '订阅后阅读', 'just a moment', 'access denied',
+      '404 not found', 'page not found',
+    ];
+    if (markers.any(s.contains)) return true;
+    // 短文本带错误字样（长正文里偶然出现不误杀）
+    return s.length < 600 &&
+        (s.contains('出错了') ||
+            s.contains('系统错误') ||
+            s.contains('请求失败'));
   }
 
   /// 正文规则里脚本自己打开播放页（startBrowser/
@@ -462,8 +520,15 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
       if (disposition.contains('attachment')) return true;
       final type = (h.value('content-type') ?? '').toLowerCase();
       if (type.isEmpty) return false;
-      return !type.contains('text/html') &&
-          !type.contains('application/xhtml');
+      // JSON/纯文本可能是错误响应（{code:404,msg:...}
+      // 也返回 200），不算强证据，落到首字节复验
+      if (type.contains('application/json') ||
+          type.contains('text/plain') ||
+          type.contains('text/html') ||
+          type.contains('application/xhtml')) {
+        return false;
+      }
+      return true;
     }
 
     try {
@@ -512,6 +577,14 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
             headText.startsWith('<head') ||
             headText.startsWith('<body')) {
           return '返回的是网页不是文件';
+        }
+        // JSON 错误响应冒充文件下载
+        if (headText.startsWith('{') &&
+            (headText.contains('"code"') ||
+                headText.contains('"error"') ||
+                headText.contains('"msg"') ||
+                headText.contains('"message"'))) {
+          return '返回的是错误信息不是文件';
         }
         return chunks.isEmpty ? '空响应' : null;
       } catch (_) {

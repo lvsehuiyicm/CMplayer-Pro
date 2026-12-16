@@ -267,4 +267,37 @@ void main() {
       expect(book.downloadUrls, ['https://a.com/1.zip']);
     });
   });
+
+  group('校验防骗（0.0.51 审计）', () {
+    test('JSON 错误响应里的地址不算媒体直链', () {
+      expect(
+        extractMediaUrl(
+          '{"code":403,"msg":"请登录","url":"https://a.com/play?id=1"}',
+          type: 1,
+        ),
+        isNull,
+      );
+      expect(
+        extractMediaUrl(
+          '{"success":false,"error":"未登录","playUrl":"https://a.com/1.mp3"}',
+          type: 1,
+        ),
+        isNull,
+      );
+    });
+
+    test('漫画图片提取过滤图标/logo/占位图', () {
+      final urls = extractImageUrls(
+        'https://a.com/favicon.ico\n'
+        'https://a.com/logo.png\n'
+        'https://a.com/loading.gif\n'
+        'https://cdn.a.com/comic/1.jpg\n'
+        'https://cdn.a.com/comic/2.jpg',
+      );
+      expect(urls, [
+        'https://cdn.a.com/comic/1.jpg',
+        'https://cdn.a.com/comic/2.jpg',
+      ]);
+    });
+  });
 }

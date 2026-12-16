@@ -49,6 +49,11 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
   /// 基线推进到现状，重复回收不重复存。
   final _cookieBaselines = <String, Map<String, String>>{};
 
+  /// 回收串行链：onLoadStop 自动回收与点完成回收并发时
+  /// 基线推进会互相踩（旧快照后完成把基线倒退、重复
+  /// 存/漏存），排队逐个收
+  Future<void> _harvestChain = Future<void>.value();
+
   LegadoSource get _source => widget.source;
 
   String get _title {
@@ -79,7 +84,13 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
   /// 回收标显式，enabledCookieJar 关着的源后续请求也带。
   /// 没有基线的 host（登录跳转到的陌生域）先把现状立为
   /// 基线不存，之后的变化才收，免得全局库存量整份串入。
-  Future<void> _harvest(String url) async {
+  Future<void> _harvest(String url) {
+    final run = _harvestChain.then((_) => _harvestOnce(url));
+    _harvestChain = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  Future<void> _harvestOnce(String url) async {
     final urls = <String>[];
     final seenHosts = <String>{};
     for (final u in [url, _source.url]) {
@@ -202,7 +213,7 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
         }
       }(),
     ]);
-    LegadoStateStore.flush();
+    await LegadoStateStore.flushAsync();
     if (mounted) Navigator.of(context).pop(html);
   }
 
@@ -214,7 +225,7 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
     _finishing = true;
     if (mounted) setState(() => _loading = true);
     await _harvest(_currentUrl);
-    LegadoStateStore.flush();
+    await LegadoStateStore.flushAsync();
     if (mounted) Navigator.of(context).pop();
   }
 

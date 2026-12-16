@@ -202,5 +202,68 @@ void main() {
       expect(searchController.states, isEmpty);
       expect(searchController.keyword.value, isEmpty);
     });
+
+    // 审计中等项：被禁用源的勾选曾被一次编辑永久抹掉，
+    // 重新启用后不再勾选。休眠保留后应恢复。
+    test('禁用源勾选休眠保留，编辑落盘不抹掉、启用后恢复', () {
+      useProfile('p1');
+      final sites = twoSites();
+      SiteController.to.sites.assignAll(sites);
+      searchController.selectAllSites();
+      expect(searchController.selectedKeys, ['s1', 's2']);
+
+      SiteController.to.disabledKeys.add('s2');
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, ['s1']);
+      // 禁用期间亲手编辑另一源并落盘
+      searchController.setSiteSelected(sites[0], false);
+      searchController.setSiteSelected(sites[0], true);
+
+      SiteController.to.disabledKeys.remove('s2');
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, ['s1', 's2']);
+    });
+
+    test('消失源勾选休眠保留，回来恢复；全不选清休眠', () {
+      useProfile('p1');
+      final sites = twoSites();
+      SiteController.to.sites.assignAll(sites);
+      searchController.selectAllSites();
+
+      SiteController.to.sites.assignAll([sites[0]]);
+      searchController.syncSelectionForSheet();
+      searchController.setSiteSelected(sites[0], true);
+
+      SiteController.to.sites.assignAll(sites);
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, ['s1', 's2']);
+
+      SiteController.to.sites.assignAll([sites[0]]);
+      searchController.syncSelectionForSheet();
+      searchController.deselectAllSites();
+      SiteController.to.sites.assignAll(sites);
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, isEmpty);
+    });
+
+    // 审计小项：legacy 勾选迁移不得在源集为空/无交集时被吞
+    test('legacy 勾选：源集为空或无交集时不消费，有交集才迁入', () async {
+      useProfile('p1');
+      await GStorage.historyWord.put('searchSiteKeys', ['s2']);
+      SiteController.to.sites.assignAll(const []);
+      searchController.syncSelectionForSheet();
+      expect(GStorage.getLegacySearchSiteKeys(), ['s2']);
+
+      SiteController.to.sites.assignAll([
+        T4Site(key: 'other', name: '别源', api: 'https://x/o', sourceType: 't4'),
+      ]);
+      searchController.syncSelectionForSheet();
+      expect(GStorage.getLegacySearchSiteKeys(), ['s2']);
+
+      SiteController.to.sites.assignAll(twoSites());
+      searchController.syncSelectionForSheet();
+      expect(GStorage.getLegacySearchSiteKeys(), isNull);
+      expect(searchController.selectedKeys, ['s2']);
+    });
   });
 }

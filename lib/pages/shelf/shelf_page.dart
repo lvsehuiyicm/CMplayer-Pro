@@ -856,6 +856,23 @@ class _ShelfPageState extends State<ShelfPage> {
         return true;
       }).toList();
 
+      // 可见集与已选修剪必须在空结果分支之前：旧版筛选/搜索
+      // 无结果时直接 return，_visibleBooks 停在上一批、已选
+      // 不修剪，点删除仍删看不见的书（审计严重项）
+      _visibleBooks = books;
+      if (_selected.isNotEmpty) {
+        final visibleKeys = {for (final b in books) b.key};
+        final before = _selected.length;
+        _selected.removeWhere((k) => !visibleKeys.contains(k));
+        if (_selected.length != before) {
+          // 多选操作行在本 Obx 之外且先于本 builder 构建，
+          // 修剪后补一帧刷新「已选 N」与删除钮可用态（计数滞后）
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _selecting) setState(() {});
+          });
+        }
+      }
+
       if (books.isEmpty && all.isEmpty) {
         return const EmptyState(
           '书架还是空的——在小说源详情页点「下载」，或点文件夹行导入图标/「文件夹导入」收书进来（txt/epub/mobi/azw3/pdf）',
@@ -875,14 +892,6 @@ class _ShelfPageState extends State<ShelfPage> {
         for (var i = 0; i < books.length; i++)
           'shelf.menu.$i': () => _bookMenu(books[i]),
       });
-
-      _visibleBooks = books;
-      // 多选只留可见（审计项：切筛选/关键词后不可见已选
-      // 还在，删除会删看不见的书）
-      if (_selected.isNotEmpty) {
-        final visibleKeys = {for (final b in books) b.key};
-        _selected.removeWhere((k) => !visibleKeys.contains(k));
-      }
       // 无封面联网补封面（后台排队，补到自动刷新，找不到留书脊）；
       // post-frame 调，build 里不查盘（审计小项）
       final coverBooks = books;
@@ -1326,10 +1335,12 @@ class _ShelfPageState extends State<ShelfPage> {
         goInstant(() => BookCoverPage(
               name: item.vodName,
               author: item.author,
-              onPick: (c) async => (await BookCoverService.applyToShelf(
+              onPick: (c, token) async =>
+                  (await BookCoverService.applyToShelf(
                     item,
                     c,
                     manual: true,
+                    cancelToken: token,
                   ))
                   .isNotEmpty,
             ));

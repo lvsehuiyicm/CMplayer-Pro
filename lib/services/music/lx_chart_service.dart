@@ -740,7 +740,8 @@ abstract final class LxChartService {
         found.add('128k');
       }
     }
-    if (found.isEmpty) found.add('128k');
+    // 格式未探明返回空（未知≠只有128k）：空表时按用户
+    // 所选音质直传音源，不锁死 128k（审计小项）
     return _sortQualitys(found);
   }
 

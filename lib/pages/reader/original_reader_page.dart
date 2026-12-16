@@ -63,6 +63,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
   Timer? _autoTimer;
   int? _dragChapter;
   bool _chapterLoading = true; // 首章加载中
+  int _chapterLoadSeq = 0;
+  Timer? _chapterLoadTimer;
   final FlutterTts _tts = FlutterTts();
   bool _ttsPlaying = false;
   int _ttsGeneration = 0;
@@ -74,6 +76,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
   @override
   void initState() {
     super.initState();
+    // 原版听书是本页自己的引擎：停掉 txt 听书残留防双声
+    unawaited(ReaderTtsService.instance.stop());
     WidgetsBinding.instance.addObserver(this);
     _settings = NovelReaderSettings.fromJson(
         GStorage.setting.get(SettingBoxKey.readerNovelSettings));
@@ -101,6 +105,12 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
       return;
     }
     setState(() => _ready = true);
+    // 首章 onLoadStop 不来时的兜底（同 _loadChapter）
+    final seq = _chapterLoadSeq;
+    _chapterLoadTimer?.cancel();
+    _chapterLoadTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted && seq == _chapterLoadSeq) _chapterLoading = false;
+    });
     _syncAutoPage();
     unawaited(_checkMissingFont());
   }
@@ -120,6 +130,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     WidgetsBinding.instance.removeObserver(this);
     _saveTimer?.cancel();
     _autoTimer?.cancel();
+    _chapterLoadTimer?.cancel();
     _clockTimer?.cancel();
     _ttsGeneration++;
     VolumeKeyService.unregister(_onVolumeKey);
@@ -295,7 +306,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
             '#cm-track{display:flex;height:100%;will-change:transform;'
             'transform:translate3d(0,0,0);backface-visibility:hidden;}'
             '.cm-page{flex:0 0 auto;width:100vw;height:100%;'
-            'box-sizing:border-box;overflow:hidden;'
+            'position:relative;box-sizing:border-box;overflow:hidden;'
             'contain:layout paint style;backface-visibility:hidden;'
             'padding:14px ${margin}px 42px;'
             'background:${_cssColor(palette.background)};$_paperTexture}'
@@ -373,8 +384,10 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     if (web == null) return;
     final cfg = jsonEncode({
       'mode': _paged ? 'paged' : 'scroll',
-      'simul': _settings.pageMode == ReaderPageMode.simul ||
-          _settings.pageMode == ReaderPageMode.cover,
+      // 覆盖 chip 旧版传 simul=true，实际跑的是仿真时长；
+      // 两模式分开传，覆盖走离场页钉住的真覆盖
+      'simul': _settings.pageMode == ReaderPageMode.simul,
+      'cover': _settings.pageMode == ReaderPageMode.cover,
       'dual': _settings.dualPage,
       'margin': _settings.pageMargin,
       'ratio': _ratio,
@@ -418,7 +431,21 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
 
   void _loadChapter(int index, {String anchor = '', double ratio = 0}) {
     if (index < 0 || index >= _total) return;
+    final file = NovelDownloadService.originalChapterFile(item.key, index);
+    if (!file.existsSync()) {
+      // 跳转目标章文件不见了：留在当前章，不切过去看空白
+      SmartDialog.showToast('这一章文件不见了');
+      return;
+    }
+    final seq = ++_chapterLoadSeq;
     _chapterLoading = true;
+    // 兜底：onLoadStop 不来（加载失败/WebView 异常）时旧版
+    // _chapterLoading 永真，自动翻页从此死掉。超时只清本
+    // 次加载的标记，不误清更新一次翻章
+    _chapterLoadTimer?.cancel();
+    _chapterLoadTimer = Timer(const Duration(seconds: 8), () {
+      if (mounted && seq == _chapterLoadSeq) _chapterLoading = false;
+    });
     setState(() {
       _chapter = index;
       _ratio = ratio;
@@ -427,7 +454,6 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
       _pageTotal = 1;
     });
     _pendingAnchor = anchor;
-    final file = NovelDownloadService.originalChapterFile(item.key, index);
     unawaited(_web?.loadUrl(
       urlRequest: iaw.URLRequest(
         url: iaw.WebUri('file://${file.path}'
@@ -881,9 +907,9 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                                   trailing: IconButton(
                                     icon: const Icon(Icons.delete_outline),
                                     onPressed: () async {
-                                      marks.removeAt(i);
+                                      final removed = marks.removeAt(i);
                                       await NovelDownloadService
-                                          .saveBookmarks(item.key, marks);
+                                          .removeBookmark(item.key, removed);
                                       setSheetState(() {});
                                     },
                                   ),
@@ -911,15 +937,13 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     final label = _chapter < titles.length
         ? titles[_chapter]
         : '第 ${_chapter + 1} 章';
-    final marks = NovelDownloadService.loadBookmarks(item.key)
-      ..add({
-        'chapter': _chapter,
-        'ratio': _ratio,
-        'label': label,
-        'time': DateTime.now().millisecondsSinceEpoch,
-      });
-    await NovelDownloadService.saveBookmarks(item.key, marks);
-    SmartDialog.showToast('书签已添加');
+    final added = await NovelDownloadService.addBookmark(item.key, {
+      'chapter': _chapter,
+      'ratio': _ratio,
+      'label': label,
+      'time': DateTime.now().millisecondsSinceEpoch,
+    });
+    SmartDialog.showToast(added ? '书签已添加' : '这里已有书签');
   }
 
   // ===== 查词 / 听书 =====
@@ -968,10 +992,14 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
       bookTitle: item.vodName,
       chapterTitles: _titles,
       onJump: (chapter, quote) => unawaited(() async {
-        final text =
+        final raw =
             await NovelDownloadService.readChapter(item.key, chapter);
         var ratio = 0.0;
-        if (text != null && text.isNotEmpty && quote.trim().isNotEmpty) {
+        if (raw != null && raw.isNotEmpty && quote.trim().isNotEmpty) {
+          // quote 是变换后（净化/繁转简）显示文本里选的，
+          // 定位前同样变换原文，否则繁体原文找不到简体 quote
+          final text = ReaderExtras.transform(raw,
+              simplified: _settings.toSimplified);
           final at = text.indexOf(quote.trim());
           if (at >= 0) ratio = (at / text.length).clamp(0.0, 1.0);
         }
@@ -1524,6 +1552,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                         ..addJavaScriptHandler(
                           handlerName: 'cmEdge',
                           callback: (args) {
+                            // 章加载/setup 中边缘事件是旧章状态，不翻
+                            if (_chapterLoading) return;
                             final dir = args.isEmpty
                                 ? 1
                                 : int.tryParse(args.first.toString()) ??
@@ -1557,9 +1587,15 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                         );
                       },
                       onLoadStop: (controller, url) async {
-                        _chapterLoading = false;
+                        // 加载标记等 CSS/划线/分页 setup 全做完才清：
+                        // 旧版一进 onLoadStop 就清，自动翻页/边缘
+                        // 翻章在 setup 期拿旧章分页状态误判跳章。
+                        // seq 防旧章回调误清新章的标记
+                        final seq = _chapterLoadSeq;
                         await _applyCss(setup: false);
+                        if (seq != _chapterLoadSeq) return;
                         await _applyExtrasJs();
+                        if (seq != _chapterLoadSeq) return;
                         await controller.evaluateJavascript(source: '''
                           (function(){
                             if(window.__cmHooked) return;
@@ -1609,6 +1645,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                           })();
                         ''');
                         await _setupPager();
+                        if (seq != _chapterLoadSeq) return;
                         if (!_paged && _pendingAnchor.isNotEmpty) {
                           await controller.evaluateJavascript(
                             source: 'window.__cmGotoAnchor && '
@@ -1624,6 +1661,10 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                                   (h.scrollHeight-h.clientHeight)*$_ratio;
                             })();
                           ''');
+                        }
+                        if (seq == _chapterLoadSeq) {
+                          _chapterLoading = false;
+                          _chapterLoadTimer?.cancel();
                         }
                       },
                       shouldOverrideUrlLoading: (controller, action) async {

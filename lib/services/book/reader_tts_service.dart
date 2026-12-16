@@ -98,7 +98,9 @@ class ReaderTtsService {
         if (gen != _generation) return;
         if (reader.chapterIndex != startChapter) continue;
         await reader.nextChapter();
-        if (!await _waitChapter(gen, reader, startChapter)) return;
+        // 失败/超时走 break 落到循环后清理：旧版 return 绕过
+        // active/playing 复位，控制条卡在「听书中」假状态
+        if (!await _waitChapter(gen, reader, startChapter)) break;
         continue;
       }
       emptyStreak = 0;
@@ -107,12 +109,12 @@ class ReaderTtsService {
       // 朗读中用户手动翻了章：跟随新章从头读，不再按旧章
       // 位置 nextChapter 把新章跳过去（脱节跳章）
       if (reader.chapterIndex != startChapter) continue;
-      if (!finishedChapter) return;
+      if (!finishedChapter) break;
       // 章末：还有下一章自动翻章续读，翻章失败（已是最后一章）即停
       if (reader.chapterIndex >= reader.chapterTotal - 1) break;
       await reader.nextChapter();
       if (reader.chapterIndex == startChapter) break;
-      if (!await _waitChapter(gen, reader, startChapter)) return;
+      if (!await _waitChapter(gen, reader, startChapter)) break;
     }
     if (gen == _generation) {
       active.value = false;
@@ -209,9 +211,11 @@ class ReaderTtsService {
 
   /// 正文切块：标题一块，正文按段落→句子切，每块不超过约 160 字
   /// （系统 TTS 单次朗读长度上限各机型不一，短块最稳）。
+  /// 正文为空（只有标题/图片占位/标点）返回空表：旧版标题
+  /// 块让 chunks 永不为空，调用方空章连跳守卫是死代码，
+  /// 空章会逐章只读标题一路翻完整本书。
   static List<String> chunkText(String title, String content) {
-    final chunks = <String>[];
-    if (title.trim().isNotEmpty) chunks.add(title.trim());
+    final body = <String>[];
     final sentenceRe = RegExp(r'[^。！？；…\n]+[。！？；…]*');
     // 正文插图占位不朗读
     for (final para
@@ -221,22 +225,27 @@ class ReaderTtsService {
         final sentence = m.group(0)!.trim();
         if (sentence.isEmpty) continue;
         if (buffer.length + sentence.length > 160 && buffer.isNotEmpty) {
-          chunks.add(buffer.toString());
+          body.add(buffer.toString());
           buffer.clear();
         }
         // 单句超长（无标点长段）硬切
         var rest = sentence;
         while (rest.length > 160) {
-          chunks.add(rest.substring(0, 160));
+          body.add(rest.substring(0, 160));
           rest = rest.substring(160);
         }
         buffer.write(rest);
       }
       final tail = buffer.toString().trim();
-      if (tail.isNotEmpty) chunks.add(tail);
+      if (tail.isNotEmpty) body.add(tail);
     }
-    return chunks
+    final readable = body
         .where((c) => c.replaceAll(RegExp(r'[\s\p{P}]', unicode: true), '').isNotEmpty)
         .toList();
+    if (readable.isEmpty) return const [];
+    return [
+      if (title.trim().isNotEmpty) title.trim(),
+      ...readable,
+    ];
   }
 }

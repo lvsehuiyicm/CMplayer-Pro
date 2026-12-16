@@ -211,14 +211,22 @@ class MusicPlaylistPage extends StatelessWidget {
     c0.applyCardMode(favorites: false);
     final index =
         c0.historyCardMode.value == 3 ? Random().nextInt(history.length) : 0;
+    final intent = c0.beginPlayIntent();
     try {
       final tapped = history[index];
       MusicTrack? resolvedTrack;
       final lx = tapped.lx;
       if (lx != null) {
         final resolved = await LxSourceService.to
-            .resolveMusicUrl(lx, lxDegradedQuality(lx));
+            .resolveMusicUrl(lx, lxDegradedQuality(lx),
+                cancelSignal:
+                    MusicController.to.playIntentCancelSignal);
         resolvedTrack = lxTrackOf(lx, resolved: resolved);
+      }
+      if (!c0.playIntentCurrent(intent)) {
+        // 预解析期间暂停/切影视/点别的歌：放弃起播并恢复方式
+        c0.selectPlayMode(prevMode, shuffle: prevShuffle, remind: false);
+        return;
       }
       final tracks = [
         for (var i = 0; i < history.length; i++)
@@ -227,14 +235,17 @@ class MusicPlaylistPage extends StatelessWidget {
           else if (history[i].lx != null)
             lxTrackOf(history[i].lx!)
           else
-            history[i].track!,
+            history[i].track!.asPendingIfResolvable(),
       ];
       await c0.openFromTracks(tracks, startIndex: index);
       SmartDialog.showToast('正在播放：${tapped.title}');
     } catch (e) {
-      // 解析失败恢复原全局方式，不让失败改方式
+      // 解析失败恢复原全局方式，不让失败改方式；
+      // 意图被取消（暂停/切影视）不弹错误
       c0.selectPlayMode(prevMode, shuffle: prevShuffle, remind: false);
-      SmartDialog.showToast('$e');
+      if (c0.playIntentCurrent(intent)) {
+        SmartDialog.showToast('$e');
+      }
     }
   }
 

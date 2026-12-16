@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show Directory, File, FileMode;
+import 'dart:io' show Directory, File, FileMode, sleep;
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -242,6 +242,11 @@ void debugLog(String m) {
 void qjsEvalWorkerMain(SendPort sendPort) {
   final commands = ReceivePort();
   sendPort.send(commands.sendPort);
+  // 上一轮 eval 引擎延迟释放（0.0.51 隔离 eval 中断句柄安全）：
+  // 宿主超时/取消时按句柄置中断旗，引擎若已在 eval 返回后
+  // 立即 dispose，句柄即悬垂指针。保留到下一轮 eval 开始或
+  // destroy 时才释放，句柄在宿主发 destroy 前恒有效。
+  QuickjsEngine? lastEngine;
 
   commands.listen((raw) {
     if (raw is! Map) return;
@@ -258,6 +263,10 @@ void qjsEvalWorkerMain(SendPort sendPort) {
         }
         final cfg = QjsWorkerConfig.fromJson(cfgRaw.cast<String, Object?>());
         _cfg = cfg;
+        try {
+          lastEngine?.dispose();
+        } catch (_) {}
+        lastEngine = null;
         final eng = QuickjsEngine.createWith(
           JsEngineConfig(
             memoryLimit: cfg.memoryLimitMb * 1024 * 1024,
@@ -265,6 +274,13 @@ void qjsEvalWorkerMain(SendPort sendPort) {
           ),
           libPath: cfg.libPath,
         );
+        lastEngine = eng;
+        // 中断句柄回报（隔离 eval 超时/取消用；常驻 eval 不传
+        // 此端口，行为不变）
+        final interruptPort = cfgRaw[QjsWorkerConfig.interruptPortKey];
+        if (interruptPort is SendPort) {
+          interruptPort.send(eng.interruptHandle);
+        }
         try {
           // 装宿主 API（同步 req/local 存取）——Agent 脚本具备抓网页/调
           // 本机网关接口的能力，纯裸引擎只能做无 IO 计算
@@ -304,14 +320,16 @@ void qjsEvalWorkerMain(SendPort sendPort) {
           }
         } catch (e, s) {
           reply?.send(<String, Object?>{'error': '$e', 'stack': '$s'});
-        } finally {
-          try {
-            eng.dispose();
-          } catch (_) {}
         }
+        // 引擎不立即释放：见 lastEngine 注释（中断句柄安全），
+        // 下一轮 eval / destroy 时释放
         break;
 
       case 'destroy':
+        try {
+          lastEngine?.dispose();
+        } catch (_) {}
+        lastEngine = null;
         commands.close();
         break;
 
@@ -457,51 +475,129 @@ class _CacheModuleSource implements ModuleSource {
   }
 }
 
-/// JS `local` 存储：内存 + json 落盘（量小写频低，docs/plugin/QJS-PLUGIN-DESIGN.md §5.5）。
+/// JS `local` 存储：json 落盘（量小写频低，docs/plugin/QJS-PLUGIN-DESIGN.md §5.5）。
+/// 与 Node 桥接同文件共享（审计中等项）：旧版内存镜像只加载
+/// 一次、整表写回，Node 侧新写的值会被陈旧镜像覆盖全丢，
+/// 非原子写还可能撕裂文件被当空表。现行协议两边一致：
+/// 跨进程 .lock 目录互斥（mkdir 原子占锁、陈旧锁 5s 抢占）、
+/// 写前锁内重读磁盘合并本次增量、临时文件+rename 原子落位、
+/// 读时按 mtime/大小感知外部变更重载、损坏文件先备份。
 class _FileKeyValueStore implements KeyValueStore {
   _FileKeyValueStore(this._dir);
 
   final String _dir;
-  final Map<String, String> _mem = {};
-  bool _loaded = false;
+  Map<String, String> _mem = {};
+  String _stamp = '';
+
+  static const _maxBytes = 8 * 1024 * 1024;
 
   File get _file => File('$_dir/local_store.json');
+  Directory get _lockDir => Directory('$_dir/local_store.json.lock');
 
-  void _ensureLoad() {
-    if (_loaded) return;
-    _loaded = true;
+  String _currentStamp() {
     try {
-      if (_file.existsSync()) {
-        final raw = jsonDecode(_file.readAsStringSync()) as Map;
-        _mem.addAll(raw.cast<String, String>());
-      }
-    } catch (_) {}
+      if (!_file.existsSync()) return '';
+      final st = _file.statSync();
+      return '${st.modified.millisecondsSinceEpoch}:${st.size}';
+    } catch (_) {
+      return '';
+    }
   }
 
-  void _persist() {
+  Map<String, String> _readDisk() {
+    try {
+      if (!_file.existsSync() || _file.lengthSync() > _maxBytes) return {};
+      final text = _file.readAsStringSync();
+      if (text.trim().isEmpty) return {};
+      final raw = jsonDecode(text);
+      if (raw is! Map) return {};
+      return {
+        for (final e in raw.entries) e.key.toString(): e.value.toString(),
+      };
+    } catch (_) {
+      try {
+        _file.renameSync(
+            '${_file.path}.corrupt-${DateTime.now().millisecondsSinceEpoch}');
+      } catch (_) {}
+      return {};
+    }
+  }
+
+  void _reloadIfChanged() {
+    final stamp = _currentStamp();
+    if (stamp == _stamp) return;
+    _mem = _readDisk();
+    _stamp = _currentStamp();
+  }
+
+  void _withLock(void Function() fn) {
+    var locked = false;
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (DateTime.now().isBefore(deadline)) {
+      try {
+        // 非 recursive：已存在必须抛错才是原子占锁
+        _lockDir.createSync();
+        locked = true;
+        break;
+      } catch (_) {
+        try {
+          final age = DateTime.now().difference(_lockDir.statSync().modified);
+          if (age > const Duration(seconds: 5)) {
+            _lockDir.deleteSync();
+            continue;
+          }
+        } catch (_) {}
+        sleep(const Duration(milliseconds: 10));
+      }
+    }
+    try {
+      fn();
+    } finally {
+      if (locked) {
+        try {
+          _lockDir.deleteSync();
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _applyAndPersist(String fullKey, String? value) {
     try {
       Directory(_dir).createSync(recursive: true);
-      _file.writeAsStringSync(jsonEncode(_mem), flush: true);
+      _withLock(() {
+        // 锁内重读磁盘再合并本次增量：另一引擎刚写的值不丢
+        final merged = _readDisk();
+        if (value == null) {
+          merged.remove(fullKey);
+        } else {
+          merged[fullKey] = value;
+        }
+        final text = jsonEncode(merged);
+        if (text.length <= _maxBytes) {
+          final tmp = File('${_file.path}.tmp-qjs');
+          tmp.writeAsStringSync(text, flush: true);
+          tmp.renameSync(_file.path);
+        }
+        _mem = merged;
+        _stamp = _currentStamp();
+      });
     } catch (_) {}
   }
 
   @override
   String get(String id, String key, {String defaultValue = ''}) {
-    _ensureLoad();
+    _reloadIfChanged();
     return _mem['$id|$key'] ?? defaultValue;
   }
 
   @override
   void set(String id, String key, String value) {
-    _ensureLoad();
-    _mem['$id|$key'] = value;
-    _persist();
+    if (value.length > 1024 * 1024) return;
+    _applyAndPersist('$id|$key', value);
   }
 
   @override
   void delete(String id, String key) {
-    _ensureLoad();
-    _mem.remove('$id|$key');
-    _persist();
+    _applyAndPersist('$id|$key', null);
   }
 }

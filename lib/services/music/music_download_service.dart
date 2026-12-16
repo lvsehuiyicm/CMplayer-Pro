@@ -47,6 +47,16 @@ class MusicDownloadTask {
   /// 实际落盘文件名（同名冲突时带短哈希后缀，完成后回填）
   final String saveName;
 
+  /// 歌曲时长（同名异版判定/本地登记用，0=未知）
+  final int durationMs;
+
+  /// 封面（本地登记保留）
+  final String? cover;
+
+  /// ext 是按音质猜的（直链无后缀）：落盘前按文件魔数校正，
+  /// 免把 flac/m4a 存成 .mp3 或无后缀扫不到（审计中等项）
+  final bool extGuessed;
+
   const MusicDownloadTask({
     required this.key,
     required this.title,
@@ -63,6 +73,9 @@ class MusicDownloadTask {
     this.lxInfo,
     this.lxQuality = '320k',
     this.saveName = '',
+    this.durationMs = 0,
+    this.cover,
+    this.extGuessed = false,
   });
 
   MusicDownloadTask copyWith({
@@ -74,6 +87,7 @@ class MusicDownloadTask {
     String? url,
     Map<String, String>? headers,
     String? saveName,
+    String? ext,
   }) =>
       MusicDownloadTask(
         key: key,
@@ -81,7 +95,7 @@ class MusicDownloadTask {
         artist: artist,
         url: url ?? this.url,
         headers: headers ?? this.headers,
-        ext: ext,
+        ext: ext ?? this.ext,
         lrc: lrc,
         status: status ?? this.status,
         received: received ?? this.received,
@@ -91,6 +105,9 @@ class MusicDownloadTask {
         lxInfo: lxInfo,
         lxQuality: lxQuality,
         saveName: saveName ?? this.saveName,
+        durationMs: durationMs,
+        cover: cover,
+        extGuessed: extGuessed,
       );
 }
 
@@ -158,46 +175,78 @@ class MusicDownloadService extends GetxService {
 
   MusicDownloadTask? taskOf(String trackId) => tasks[trackId];
 
-  /// 入队（已存在任务任意态幂等静默跳过——批量下载链防 toast 刷屏）；
-  /// 权限缺失 toast + 终止
-  Future<void> enqueue(MusicTrack track) async {
-    final existing = tasks[track.id];
+  /// 任务身份键：洛雪轨按平台+songmid（直链每次解析都变，
+  /// 按 url 键同一首能重复入队两份），其余按轨道 id
+  static String taskKeyOf(MusicTrack track) {
+    final lx = track.lxInfo;
+    return lx != null ? musicTrackId('lx:${lx.dedupeKey}') : track.id;
+  }
+
+  /// 设置变更（关仅 WiFi/改并发）后补泵排队任务
+  void pumpQueue() => unawaited(_pump());
+
+  /// 入队，返回是否已受理（排队/下载中）。拒绝/已下载
+  /// 如实 toast 并返回 false——旧实现 void 返回，调用方
+  /// 无条件报「已加入下载」假成功（审计小项）。
+  /// 仅 WiFi 时不拒绝：排队等 WiFi 恢复自动开下（设置
+  /// 文案「移动数据下不开始下载」即此口径，旧实现直接
+  /// 拒收与文案不符）。
+  Future<bool> enqueue(MusicTrack track) async {
+    final key = taskKeyOf(track);
+    final existing = tasks[key];
     if (existing != null &&
-        existing.status != MusicDownloadStatus.failed &&
-        existing.status != MusicDownloadStatus.done) {
-      return;
+        existing.status != MusicDownloadStatus.failed) {
+      SmartDialog.showToast(existing.status == MusicDownloadStatus.done
+          ? '这首已经下载好了'
+          : '这首已在下载队列里');
+      return existing.status != MusicDownloadStatus.done;
     }
     if (!track.canFavorite) {
       SmartDialog.showToast('仅已解析音频直链可下载');
-      return;
+      return false;
+    }
+    // 无后缀直链落盘扩展名：先按音质猜，下载后魔数校正；
+    // 旧实现 ext='' 存成「歌名.」本地扫描白名单扫不到
+    var ext = track.audioExt;
+    var guessed = false;
+    if (!kMusicAudioExt.contains(ext)) {
+      ext = musicAudioExtOf(track.url) ??
+          (track.lxQuality.startsWith('flac') ? 'flac' : 'mp3');
+      guessed = musicAudioExtOf(track.url) == null;
     }
     // 先同步占位再 await 校验：并发两次入队同一首时第二次
     // 看到占位直接返回（旧实现校验全在占位前，并发互踩）
-    tasks[track.id] = MusicDownloadTask(
-      key: track.id,
+    tasks[key] = MusicDownloadTask(
+      key: key,
       title: track.title,
       artist: track.artist,
       url: track.url,
       headers: track.headers,
-      ext: track.audioExt,
+      ext: ext,
+      extGuessed: guessed,
       lrc: track.lrc,
       lxInfo: track.lxInfo,
       lxQuality: track.lxQuality,
+      durationMs: track.durationMs,
+      cover: track.cover,
     );
-    if (!await _wifiOk()) {
-      tasks.remove(track.id);
-      SmartDialog.showToast('已开启仅 WiFi 下载，当前不是 WiFi，未加入下载');
-      return;
-    }
     final err = await StoragePermission.ensureCompatible();
     if (err != null) {
-      tasks.remove(track.id);
+      tasks.remove(key);
       SmartDialog.showToast(err);
-      return;
+      return false;
     }
-    if (!tasks.containsKey(track.id)) return; // 校验期间被取消
-    _queue.add(track.id);
+    if (!tasks.containsKey(key)) return false; // 校验期间被取消
+    if (!await _wifiOk()) {
+      final cur = tasks[key];
+      if (cur != null) {
+        _mutate(key, cur.copyWith(error: '等待 WiFi'));
+      }
+      SmartDialog.showToast('已排队，连上 WiFi 后自动下载');
+    }
+    _queue.add(key);
     unawaited(_pump());
+    return true;
   }
 
   /// 取消（下载中）/移除（任意态）；下载中先 cancelToken 中断
@@ -237,7 +286,7 @@ class MusicDownloadService extends GetxService {
       }
     }
     tasks.remove(key);
-    await enqueue(MusicTrack(
+    final accepted = await enqueue(MusicTrack(
       id: task.key,
       url: url,
       headers: headers,
@@ -247,7 +296,14 @@ class MusicDownloadService extends GetxService {
       lrc: task.lrc,
       lxInfo: task.lxInfo,
       lxQuality: task.lxQuality,
+      durationMs: task.durationMs,
+      cover: task.cover,
     ));
+    if (!accepted && !tasks.containsKey(key)) {
+      // 入队被拒（权限等）：恢复失败态可再重试，不蒸发任务
+      tasks[key] = task.copyWith(
+          status: MusicDownloadStatus.failed, error: '重试未受理');
+    }
   }
 
   void clearFinished() {
@@ -264,7 +320,15 @@ class MusicDownloadService extends GetxService {
     if (_queue.isEmpty) return;
     // 仅 WiFi 且当前非 WiFi：整队等网络恢复（监听补泵），
     // 不逐个开跑再回队忙循环
-    if (!await _wifiOk()) return;
+    if (!await _wifiOk()) {
+      for (final key in _queue) {
+        final t = tasks[key];
+        if (t != null && t.error != '等待 WiFi') {
+          _mutate(key, t.copyWith(error: '等待 WiFi'));
+        }
+      }
+      return;
+    }
     while (_queue.isNotEmpty &&
         _running < Pref.musicDownloadConcurrency) {
       final key = _queue.removeAt(0);
@@ -279,12 +343,14 @@ class MusicDownloadService extends GetxService {
   }
 
   Future<void> _run(MusicDownloadTask task) async {
+    if (!tasks.containsKey(task.key)) return; // 已被取消
     // 仅 WiFi 全程查（审计：只在入队查，排队期间切移动
     // 数据照样开下）：开下前复查，不是 WiFi 回队首等恢复
     if (!await _wifiOk()) {
+      if (!tasks.containsKey(task.key)) return;
       _queue.insert(0, task.key);
       _mutate(task.key,
-          task.copyWith(status: MusicDownloadStatus.queued, error: ''));
+          task.copyWith(status: MusicDownloadStatus.queued, error: '等待 WiFi'));
       return;
     }
     final dirPath = LocalMusicService.to.dir.value;
@@ -314,10 +380,21 @@ class MusicDownloadService extends GetxService {
         : '${baseName.substring(0, baseName.length - task.ext.length - 1)}'
             ' [$shortKey].${task.ext}';
     String pathOf(String name) => p.join(dirPath, name);
-    bool sameSongAt(String path) => LocalMusicService.to.tracks.any((t) =>
-        LocalMusicService.pathOf(t) == path &&
-        t.title == task.title &&
-        t.artist == task.artist);
+    // 同名同歌手不证明同版（Live/翻唱同名）：须本地登记
+    // 身份一致（洛雪 dedupeKey）或时长双知且接近才算同首；
+    // 否则走后缀名，入口不被误判「已下载」封死（审计中等项）
+    bool sameSongAt(String path) =>
+        LocalMusicService.to.tracks.any((t) {
+          if (LocalMusicService.pathOf(t) != path) return false;
+          final a = t.lxInfo?.dedupeKey;
+          final b = task.lxInfo?.dedupeKey;
+          if (a != null && b != null) return a == b;
+          return t.durationMs > 0 &&
+              task.durationMs > 0 &&
+              (t.durationMs - task.durationMs).abs() <= 3000 &&
+              t.title == task.title &&
+              t.artist == task.artist;
+        });
     var saveName = baseName;
     final basePath = pathOf(baseName);
     if (_reservedPaths.contains(basePath) ||
@@ -327,17 +404,30 @@ class MusicDownloadService extends GetxService {
     final savePath = pathOf(saveName);
     final existing = File(savePath);
     if (existing.existsSync() && existing.lengthSync() > 0) {
-      _mutate(
-          task.key,
-          task.copyWith(
-            status: MusicDownloadStatus.done,
-            received: existing.lengthSync(),
-            total: existing.lengthSync(),
-            saveName: saveName,
-          ));
-      return;
+      // 已有文件也要验真：坏文件/错误页冒充已下载是假成功
+      if (_validateDownload(savePath, 0, 0) == null) {
+        _mutate(
+            task.key,
+            task.copyWith(
+              status: MusicDownloadStatus.done,
+              received: existing.lengthSync(),
+              total: existing.lengthSync(),
+              saveName: saveName,
+              error: '',
+            ));
+        unawaited(_registerLocal(task, savePath, task.ext));
+        return;
+      }
+      // 校验不过的同名文件：后缀名是本首身份文件可删重下；
+      // 基础名可能是别人的文件，不删、改落后缀名
+      if (saveName == suffixName) {
+        _deletePartial(savePath);
+      } else {
+        saveName = suffixName;
+      }
     }
-    if (!_reservedPaths.add(savePath)) {
+    final finalSavePath = pathOf(saveName);
+    if (!_reservedPaths.add(finalSavePath)) {
       // 同路径已被并发任务预留：回队尾稍后重试，不互踩
       _queue.add(task.key);
       return;
@@ -345,7 +435,11 @@ class MusicDownloadService extends GetxService {
     // 半截文件防护：.part 中转且文件名带任务键+时间戳唯一化
     // （旧实现同名任务共用一个 .part，并发互踩写坏）
     final tmpPath =
-        '$savePath.$shortKey.${DateTime.now().millisecondsSinceEpoch}.part';
+        '$finalSavePath.$shortKey.${DateTime.now().millisecondsSinceEpoch}.part';
+    if (!tasks.containsKey(task.key)) {
+      _reservedPaths.remove(finalSavePath);
+      return;
+    }
     final token = CancelToken();
     _mutate(
         task.key,
@@ -353,6 +447,7 @@ class MusicDownloadService extends GetxService {
           status: MusicDownloadStatus.downloading,
           cancelToken: token,
           saveName: saveName,
+          error: '',
         ));
     try {
       var received = 0;
@@ -380,21 +475,49 @@ class MusicDownloadService extends GetxService {
             task.copyWith(status: MusicDownloadStatus.failed, error: problem));
         return;
       }
+      // 无后缀直链 ext 是猜的：按文件魔数校正扩展名再落盘，
+      // 本地扫描白名单才扫得到、播放器才认容器
+      var finalExt = task.ext;
+      if (task.extGuessed) {
+        final sniffed = _sniffExt(tmpPath);
+        if (sniffed != null) finalExt = sniffed;
+      }
+      String nameFor(String ext, bool suffix) {
+        final base =
+            downloadFileName(title: task.title, artist: task.artist, ext: ext);
+        if (!suffix) return base;
+        return '${base.substring(0, base.length - ext.length - 1)}'
+            ' [$shortKey].$ext';
+      }
+
+      var finalName = nameFor(finalExt, saveName == suffixName);
+      var finalPath = pathOf(finalName);
       // rename 前复查目标：期间被别的任务/用户放了同名文件
-      // 就改落后缀名，绝不覆盖已有文件
-      var finalPath = savePath;
-      var finalName = saveName;
+      // 就改落后缀名，绝不覆盖已有文件；后缀名已有且验真
+      // 通过才算本首已落盘，验不过删掉用新下载顶上
+      if (File(finalPath).existsSync() && !sameSongAt(finalPath)) {
+        finalName = nameFor(finalExt, true);
+        finalPath = pathOf(finalName);
+      }
       if (File(finalPath).existsSync()) {
-        finalName = suffixName;
-        finalPath = pathOf(suffixName);
-        if (File(finalPath).existsSync()) {
+        if (_validateDownload(finalPath, 0, 0) == null &&
+            (finalName == nameFor(finalExt, true) ||
+                sameSongAt(finalPath))) {
           _deletePartial(tmpPath);
+          final size = File(finalPath).lengthSync();
           _mutate(
               task.key,
               task.copyWith(
-                  status: MusicDownloadStatus.done, saveName: finalName));
+                  status: MusicDownloadStatus.done,
+                  received: size,
+                  total: size,
+                  saveName: finalName,
+                  ext: finalExt,
+                  error: ''));
+          unawaited(_registerLocal(task, finalPath, finalExt));
           return;
         }
+        _deletePartial(finalPath);
       }
       File(tmpPath).renameSync(finalPath);
       // 歌词同写（落盘后按最终名写，utf8）
@@ -413,8 +536,12 @@ class MusicDownloadService extends GetxService {
             received: size,
             total: size,
             saveName: finalName,
+            ext: finalExt,
+            error: '',
           ));
-      // 闭环：落盘即入库 + 自动触发一次扫描（§5.1 完成语义）
+      // 闭环：落盘即登记本地库（带歌曲身份，同名异版判定
+      // 与已下载判定靠它）+ 扫描补录
+      await _registerLocal(task, finalPath, finalExt);
       unawaited(LocalMusicService.to.scan());
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
@@ -432,8 +559,61 @@ class MusicDownloadService extends GetxService {
       _mutate(task.key,
           task.copyWith(status: MusicDownloadStatus.failed, error: '$e'));
     } finally {
-      _reservedPaths.remove(savePath);
+      _reservedPaths.remove(finalSavePath);
     }
+  }
+
+  /// 落盘登记进本地库：保留洛雪身份/时长/封面，扫描补录
+  /// 时盒里已有同路径条目不会覆盖（scan 按 id 跳过），
+  /// 身份信息不丢。登记失败不连累下载完成态（扫描兜底）。
+  Future<void> _registerLocal(
+      MusicDownloadTask task, String path, String ext) async {
+    try {
+      final url = Uri.file(path).toString();
+      await LocalMusicService.to.put(MusicTrack(
+        id: musicTrackId(url),
+        url: url,
+        title: task.title,
+        artist: task.artist,
+        cover: task.cover,
+        durationMs: task.durationMs,
+        audioExt: ext,
+        siteName: '本地',
+        lrc: task.lrc,
+        lxInfo: task.lxInfo,
+        lxQuality: task.lxQuality,
+      ));
+    } catch (_) {}
+  }
+
+  /// 文件魔数认容器（无后缀直链校正扩展名）：认不出返回
+  /// null 保留猜测值。只认常见音频容器，不猜。
+  String? _sniffExt(String path) {
+    try {
+      final raf = File(path).openSync();
+      final head = raf.readSync(16);
+      raf.closeSync();
+      bool starts(List<int> magic, [int offset = 0]) {
+        if (head.length < offset + magic.length) return false;
+        for (var i = 0; i < magic.length; i++) {
+          if (head[offset + i] != magic[i]) return false;
+        }
+        return true;
+      }
+
+      if (starts('fLaC'.codeUnits)) return 'flac';
+      if (starts('OggS'.codeUnits)) return 'ogg';
+      if (starts('RIFF'.codeUnits) && starts('WAVE'.codeUnits, 8)) {
+        return 'wav';
+      }
+      if (starts('ftyp'.codeUnits, 4)) return 'm4a';
+      if (starts('ID3'.codeUnits)) return 'mp3';
+      // MP3 帧同步 / ADTS AAC 帧同步
+      if (head.length >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0) {
+        return (head[1] & 0x06) == 0 ? 'aac' : 'mp3';
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// 下载产物校验：返回问题说明，null=通过。

@@ -2,7 +2,7 @@ import 'dart:async' show TimeoutException, unawaited;
 import 'dart:convert' show base64, utf8;
 
 import 'package:crypto/crypto.dart' show md5;
-import 'package:dio/dio.dart' show Dio, Options, ResponseType;
+import 'package:dio/dio.dart' show CancelToken, Dio, Options, ResponseType;
 import 'package:ds_player/services/book/legado_js_prelude.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
@@ -77,6 +77,7 @@ abstract final class LegadoJs {
     LegadoWebViewCancelToken? cancelToken,
     void Function(List<Map<String, Object?>> opens)? onOpenRequests,
     bool headerEval = false,
+    Duration timeout = const Duration(seconds: 60),
   }) {
     return (js, result, ctx) => _eval(
           source: source,
@@ -89,6 +90,7 @@ abstract final class LegadoJs {
           cancelToken: cancelToken,
           onOpenRequests: onOpenRequests,
           headerEval: headerEval,
+          timeout: timeout,
         );
   }
 
@@ -104,6 +106,7 @@ abstract final class LegadoJs {
     required void Function(List<Map<String, Object?>> opens)?
         onOpenRequests,
     required bool headerEval,
+    required Duration timeout,
   }) async {
     bool cancelled() =>
         (cancelToken?.isCancelled ?? false) ||
@@ -172,7 +175,7 @@ abstract final class LegadoJs {
     }
     // 源自带脚本库 jsLib（31 源）：每次求值前注入，规则 JS 里
     // 调的库函数才有定义；远程地址形态拉一次缓存（样本全是内嵌）
-    final lib = await _jsLibCode(source);
+    final lib = await _jsLibCode(source, cancelToken: cancelToken);
     // vars 规范表 = 按源落盘表：调用方传了临时表先并入（临时值优先），
     // 之后 ctx.vars 换成规范表，@put/java.put 写同一份跨阶段共享
     final storeVars = LegadoStateStore.varsFor(source.key);
@@ -191,7 +194,11 @@ abstract final class LegadoJs {
           r'importScript|Jsoup|OkHttp|\.get\(|\.post\(|\.head\(',
         ).hasMatch('$js\n$lib')) {
       try {
-        evaluatedHeaders = await evalHeader(source);
+        evaluatedHeaders = await evalHeader(
+          source,
+          cancelToken: cancelToken,
+          isCancelled: isCancelled,
+        );
       } catch (_) {
         evaluatedHeaders = null;
       }
@@ -237,15 +244,27 @@ abstract final class LegadoJs {
 
       final Map? res;
       try {
-        // 不套 .timeout 放弃等待：底层 eval 还在跑时调用方
-        // 先走会让并发超设计、取消后副作用继续。池内
-        // evalScript 自带 60s 强杀超时，等它真结束。
-        res = await QjsRunnerPool.instance.evalScript(buf.toString());
+        if (cancelToken != null) {
+          // 可取消路径走隔离 worker：取消/超时真中断+
+          // 销毁该 worker，不再占共享单 worker 队列跑满
+          // 60s 堵住后续源（审计严重项：JS 取消不真取消）
+          res = await QjsRunnerPool.instance.evalScriptIsolated(
+            buf.toString(),
+            timeout: timeout,
+            cancelSignal: cancelToken.onCancel,
+          );
+        } else {
+          res = await QjsRunnerPool.instance.evalScript(buf.toString());
+        }
       } on TimeoutException {
         throw LegadoException('书源脚本执行超时');
       } on QjsException catch (e) {
+        if (cancelled()) throw LegadoException('已取消');
         throw LegadoException('书源脚本失败：${e.message}');
       }
+      // 求值期间被取消：结果与副作用（vars/cookie 回写、
+      // 打开浏览器）全部丢弃，不回写已退出调用方的状态
+      if (cancelled()) throw LegadoException('已取消');
       final log = res?['log']?.toString() ?? '';
       Map<String, dynamic>? payload;
       for (final line in log.split('\n')) {
@@ -402,17 +421,31 @@ abstract final class LegadoJs {
   static Future<Map<String, String>> _requestHeaders(
     LegadoSource source,
     String url,
-    Map<String, String> extra,
-  ) async {
+    Map<String, String> extra, {
+    LegadoWebViewCancelToken? cancelToken,
+  }) async {
     Map<String, String> sourceHeaders;
     try {
-      sourceHeaders = await evalHeader(source) ?? _staticHeaders(source);
+      sourceHeaders =
+          await evalHeader(source, cancelToken: cancelToken) ??
+              _staticHeaders(source);
     } catch (_) {
+      if (cancelToken?.isCancelled ?? false) rethrow;
       sourceHeaders = _staticHeaders(source);
     }
+    final related =
+        LegadoStateStore.hostRelatedToSource(source.url, url);
     final headers = <String, String>{
-      ...sourceHeaders,
-      ...LegadoStateStore.loginHeaders(source.key),
+      for (final e in sourceHeaders.entries)
+        if (related ||
+            !const {'cookie', 'authorization'}
+                .contains(e.key.toLowerCase()))
+          e.key: e.value,
+      ...LegadoStateStore.loginHeadersForUrl(
+        source.key,
+        source.url,
+        url,
+      ),
       ...extra,
     };
     final cookie = LegadoStateStore.cookieForUrl(
@@ -545,7 +578,8 @@ abstract final class LegadoJs {
           source,
           url,
           js: script == null || script.isEmpty ? null : script,
-          headers: await _requestHeaders(source, url, extraHeaders),
+          headers: await _requestHeaders(source, url, extraHeaders,
+              cancelToken: cancelToken),
           cancelToken: cancelToken,
         );
         return {'body': text, 'url': finalUrl};
@@ -597,7 +631,8 @@ abstract final class LegadoJs {
         url,
         html: html == null || html.isEmpty ? null : html,
         js: script == null || script.isEmpty ? null : script,
-        headers: await _requestHeaders(source, url, extraHeaders),
+        headers: await _requestHeaders(source, url, extraHeaders,
+              cancelToken: cancelToken),
         cancelToken: cancelToken,
       );
       return {'body': text, 'url': finalUrl};
@@ -633,7 +668,10 @@ abstract final class LegadoJs {
     }
   }
 
-  static Future<String> _jsLibCode(LegadoSource source) async {
+  static Future<String> _jsLibCode(
+    LegadoSource source, {
+    LegadoWebViewCancelToken? cancelToken,
+  }) async {
     final raw = source.jsLib.trim();
     if (raw.isEmpty) return '';
     if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
@@ -642,14 +680,23 @@ abstract final class LegadoJs {
     final cached = _remoteJsLib[raw];
     if (cached != null) return cached;
     try {
+      final dioCancel = CancelToken();
+      if (cancelToken != null) {
+        unawaited(cancelToken.onCancel.then((_) {
+          if (!dioCancel.isCancelled) dioCancel.cancel('cancelled');
+        }));
+      }
       final resp = await Dio().get<String>(
         raw,
+        cancelToken: dioCancel,
         options: Options(
           responseType: ResponseType.plain,
           receiveTimeout: const Duration(seconds: 15),
         ),
       );
       final code = resp.data ?? '';
+      // 远程 jsLib 大小上限：异常大响应不进内存/不缓存
+      if (code.length > 2 * 1024 * 1024) return '';
       _remoteJsLib[raw] = code;
       return code;
     } catch (_) {
@@ -660,8 +707,11 @@ abstract final class LegadoJs {
   /// header 是 JS / 带 {{ }} 时求值成请求头表（80 源签名头）。
   /// 普通 JSON/行式 header 返回 null，由网络层原样解析。
   static Future<Map<String, String>?> evalHeader(
-    LegadoSource source,
-  ) async {
+    LegadoSource source, {
+    LegadoWebViewCancelToken? cancelToken,
+    bool Function()? isCancelled,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     final raw = source.header.trim();
     final lower = raw.toLowerCase();
     final isJs = lower.startsWith('@js:') || raw.contains('<js>');
@@ -676,6 +726,9 @@ abstract final class LegadoJs {
         // 批量 fetch 也不会被 header 脚本逐个拦
         interactive: false,
         headerEval: true,
+        cancelToken: cancelToken,
+        isCancelled: isCancelled,
+        timeout: timeout,
       );
     final text = (await LegadoRule.getString('', raw, ctx)).trim();
     if (text.isEmpty) return const {};

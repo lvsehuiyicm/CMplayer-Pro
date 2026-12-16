@@ -278,6 +278,9 @@ class ReaderController extends GetxController {
   /// 离线翻章序号：连点下一章时旧章异步结果不覆盖新章
   int _offlineOpenSeq = 0;
 
+  /// 在线翻章序号：同离线口径，旧请求结果/报错不覆盖新章
+  int _onlineOpenSeq = 0;
+
   /// 章节抓取取消令牌：翻新章/退出阅读器取消旧抓取，
   /// 退出后不再弹浏览器
   LegadoWebViewCancelToken? _chapterToken;
@@ -315,6 +318,9 @@ class ReaderController extends GetxController {
   }
 
   void exitOffline() {
+    // 在途抓取结果作废，退出后不回写状态/弹错
+    _offlineOpenSeq++;
+    _chapterToken?.cancel();
     offlineItem = null;
     offlineKey.value = '';
     offlineTitles = const [];
@@ -502,6 +508,7 @@ class ReaderController extends GetxController {
   /// detail 侧先写入章内进度再调本方法，清零会抹掉恢复值（迭代二 P0-1 实锤）；
   /// 翻章场景的清零由 openChapter 负责。
   void accept(T4PlayResult result) {
+    _onlineOpenSeq++;
     reloadNovelSettingsFromStorage();
     final detail = _detail;
     if (detail.lines.isNotEmpty) {
@@ -550,7 +557,7 @@ class ReaderController extends GetxController {
     var referer = item.site['bookUrl']?.toString() ?? '';
     try {
       final file = File(
-        '${NovelDownloadService.bookDir(item.key).path}'
+        '${NovelDownloadService.bookDirPath(item.key)}'
         '/legado_chapters.json',
       );
       if (file.existsSync()) {
@@ -568,39 +575,57 @@ class ReaderController extends GetxController {
       if (referer.isNotEmpty) 'Referer': referer,
     };
     try {
-      await LegadoSourceService.to.ensureLoaded();
-      final source = LegadoSourceService.to
-          .byUrl(item.site['sourceUrl']?.toString() ?? '');
-      if (source == null) {
-        return ([for (final _ in images) fallback], referer);
-      }
-      final base = await LegadoBookService.downloadHeaders(
-        source,
-        images.first,
-        referer: referer,
-      );
-      // 每张图单独算 cookie：不同 CDN host 的后续图
-      // 不能共用第一张的 cookie（审计项：漫画图头）
-      final staticCookie = base['Cookie'] ?? '';
-      final perImage = <Map<String, String>>[];
-      for (final image in images) {
-        final resolved =
-            referer.isEmpty ? image : LegadoRule.resolveUrl(referer, image);
-        final jar = LegadoStateStore.cookieForUrl(
-          source.key,
-          resolved,
-          jarEnabled: source.cookieJar,
-        );
-        final headers = {...base};
-        if (jar.isNotEmpty) {
-          headers['Cookie'] =
-              LegadoStateStore.mergeCookieHeader(staticCookie, jar);
-        } else if (staticCookie.isEmpty) {
-          headers.remove('Cookie');
+      // 超时不拦看图：ensureLoaded/header JS 求值卡住时旧版
+      // 无超时，整章漫画堵在 loading 约一分钟才出来
+      Future<(List<Map<String, String>>, String)> load() async {
+        await LegadoSourceService.to.ensureLoaded();
+        final source = LegadoSourceService.to
+            .byUrl(item.site['sourceUrl']?.toString() ?? '');
+        if (source == null) {
+          return ([for (final _ in images) fallback], referer);
         }
-        perImage.add(headers);
+        // 基底不带罐 cookie：旧版 base 已混入首图 host 的
+        // 登录 cookie，再逐图合并等于串发给所有 CDN host，
+        // jar 为空的图也保留首图 cookie（没修净）
+        final base = await LegadoBookService.downloadHeaders(
+          source,
+          images.first,
+          referer: referer,
+          withCookie: false,
+        );
+        String? staticKey;
+        for (final k in base.keys) {
+          if (k.toLowerCase() == 'cookie') staticKey = k;
+        }
+        final staticCookie =
+            staticKey == null ? '' : base[staticKey]!;
+        final perImage = <Map<String, String>>[];
+        for (final image in images) {
+          final resolved = referer.isEmpty
+              ? image
+              : LegadoRule.resolveUrl(referer, image);
+          final jar = LegadoStateStore.cookieForUrl(
+            source.key,
+            resolved,
+            jarEnabled: source.cookieJar,
+          );
+          final headers = {...base};
+          if (staticKey != null && staticKey != 'Cookie') {
+            headers.remove(staticKey);
+          }
+          final merged =
+              LegadoStateStore.mergeCookieHeader(staticCookie, jar);
+          if (merged.isEmpty) {
+            headers.remove('Cookie');
+          } else {
+            headers['Cookie'] = merged;
+          }
+          perImage.add(headers);
+        }
+        return (perImage, referer);
       }
-      return (perImage, referer);
+
+      return await load().timeout(const Duration(seconds: 5));
     } catch (_) {
       return ([for (final _ in images) fallback], referer);
     }
@@ -633,6 +658,9 @@ class ReaderController extends GetxController {
             cancelToken: chapterToken,
           );
         } catch (e) {
+          // 已被更新的翻章/退出取消：旧请求报错不许盖掉新章
+          // 状态、不弹 toast（取消后旧请求报错审计项）
+          if (seq != _offlineOpenSeq) return;
           loading.value = false;
           error.value = '章节加载失败：$e';
           SmartDialog.showToast('章节加载失败');
@@ -702,6 +730,9 @@ class ReaderController extends GetxController {
       SmartDialog.showToast(index <= 0 ? '已经是第一章了' : '已是最后一章');
       return;
     }
+    // 在线翻章序号守卫：连点/快速跳章时先发后到的旧请求
+    // 不许覆盖新章、旧报错不许盖新章 loading/error
+    final seq = ++_onlineOpenSeq;
     loading.value = true;
     error.value = '';
     try {
@@ -717,6 +748,7 @@ class ReaderController extends GetxController {
         'play',
         httpFallback: const Duration(seconds: 20),
       );
+      if (seq != _onlineOpenSeq) return;
       if (result.type != PlayType.novel && result.type != PlayType.pics) {
         loading.value = false;
         await detail.playEpisode(detail.lineIndex.value, index);
@@ -731,9 +763,11 @@ class ReaderController extends GetxController {
       unawaited(_prefetchNextChapters());
       recordProgress();
     } on TimeoutException {
+      if (seq != _onlineOpenSeq) return;
       loading.value = false;
       error.value = '加载超时，请重试';
     } catch (e) {
+      if (seq != _onlineOpenSeq) return;
       loading.value = false;
       error.value = '加载失败：$e';
     }
@@ -834,6 +868,8 @@ class ReaderController extends GetxController {
     // 退页先落盘再取消防抖（Pro 0.0.28：旧版直接 cancel，
     // 最后几页进度丢了，阅读记录不跟随）
     recordProgress();
+    _offlineOpenSeq++;
+    _onlineOpenSeq++;
     _chapterToken?.cancel();
     _progressDebounce?.cancel();
     _stopReadTicker();

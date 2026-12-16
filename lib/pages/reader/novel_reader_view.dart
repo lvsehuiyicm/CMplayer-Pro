@@ -66,6 +66,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
   /// 快速连点每次都 animate 到同一页（只翻一页）
   int _pageTarget = 0;
   bool _pageAnimating = false;
+  int _pageAnimSeq = 0;
   bool _chapterFlipPending = false;
 
   bool _chromeVisible = false;
@@ -509,10 +510,16 @@ class _NovelReaderViewState extends State<NovelReaderView>
     }
     final c = _pageController;
     if (c == null || !c.hasClients || _pageCount == 0) return;
-    final next = _pageTarget + dir;
+    // 非动画期以 PageView 实际落位为准：手滑打断点按动画后
+    // _pageTarget 停在旧目标，下一次点按会跳错页（脱节）
+    final base = _pageAnimating
+        ? _pageTarget
+        : (c.page?.round() ?? _pageTarget);
+    final next = base + dir;
     if (next >= 0 && next < _pageCount) {
       _pageTarget = next;
       _pageAnimating = true;
+      final seq = ++_pageAnimSeq;
       unawaited(c
           .animateToPage(
             next,
@@ -520,7 +527,14 @@ class _NovelReaderViewState extends State<NovelReaderView>
             curve: Curves.easeOutCubic,
           )
           .whenComplete(() {
-        if (_pageTarget == next) _pageAnimating = false;
+        if (seq != _pageAnimSeq) return;
+        _pageAnimating = false;
+        // 动画被手滑打断时实际落位不是 next：目标跟随落位，
+        // 后续手滑 onPageChanged 继续同步
+        if (c.hasClients) {
+          _pageTarget = (c.page?.round() ?? next)
+              .clamp(0, _pageCount - 1);
+        }
       }));
     } else if (!_chapterFlipPending) {
       // 章边界连点只翻一次章，防动画/加载期重复 nextChapter 跳章
@@ -660,6 +674,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
           : 0;
       _pageController = PageController(initialPage: initial);
       _pageTarget = initial;
+      _pageAnimSeq++;
       _pageAnimating = false;
       _hasSelection = false;
       _pageBuildKey = buildKey;
@@ -901,6 +916,13 @@ class _NovelReaderViewState extends State<NovelReaderView>
     unawaited(() async {
       await _reader.openChapter(chapter);
       if (!mounted) return;
+      // 跳转失败（未下载/抓取失败/被更新的翻章取代）不落位：
+      // 旧版无条件把比例套到当前章，跳错章还跳错位置
+      if (_reader.chapterIndex != chapter ||
+          _reader.error.value.isNotEmpty) {
+        _pendingRatio = null;
+        return;
+      }
       // openChapter 会把比例清零，落位后再恢复并定位
       // （翻页模式靠 novelScrollRatio 算 initialPage）
       _pendingRatio = ratio;
@@ -925,15 +947,16 @@ class _NovelReaderViewState extends State<NovelReaderView>
   Future<void> _addBookmark() async {
     final titles = _reader.chapterTitles;
     final chapter = _reader.chapterIndex;
-    final marks = NovelDownloadService.loadBookmarks(_extrasBookKey)
-      ..add({
+    final added = await NovelDownloadService.addBookmark(
+      _extrasBookKey,
+      {
         'chapter': chapter,
         'ratio': _reader.novelScrollRatio,
         'label': chapter < titles.length ? titles[chapter] : '第 ${chapter + 1} 章',
         'time': DateTime.now().millisecondsSinceEpoch,
-      });
-    await NovelDownloadService.saveBookmarks(_extrasBookKey, marks);
-    SmartDialog.showToast('书签已添加');
+      },
+    );
+    SmartDialog.showToast(added ? '书签已添加' : '这里已有书签');
   }
 
   void _showNotes() {
@@ -955,32 +978,32 @@ class _NovelReaderViewState extends State<NovelReaderView>
     ));
   }
 
-  /// 笔记跳转定位到划线处（旧版只跳章首）：先在目标章正文里
-  /// 找 quote 算比例，找不到才回章首
+  /// 笔记跳转定位到划线处（旧版只跳章首）：在目标章正文里
+  /// 找 quote 算比例，找不到才回章首。定位文本必须先过
+  /// 净化/繁转简变换——quote 是变换后显示文本里选的，拿
+  /// 原文（繁体）找简体 quote 永远找不到（定位失效）。
+  /// 跳转失败不落位，免得在错章套比例。
   Future<void> _jumpToQuote(int chapter, String quote) async {
     double ratioOf(String? text) {
       if (text == null || text.isEmpty || quote.trim().isEmpty) {
         return 0;
       }
-      final at = text.indexOf(quote.trim());
-      return at < 0 ? 0 : (at / text.length).clamp(0.0, 1.0);
+      final shown = ReaderExtras.transform(text,
+          simplified: _reader.novelSettings.value.toSimplified);
+      final at = shown.indexOf(quote.trim());
+      return at < 0 ? 0 : (at / shown.length).clamp(0.0, 1.0);
     }
 
-    if (_reader.isOffline) {
-      final text =
-          await NovelDownloadService.readChapter(_extrasBookKey, chapter);
-      _jumpToChapterRatio(chapter, ratioOf(text));
-      return;
+    if (chapter != _reader.chapterIndex) {
+      await _reader.openChapter(chapter);
+      if (!mounted) return;
+      if (_reader.chapterIndex != chapter ||
+          _reader.error.value.isNotEmpty) {
+        return;
+      }
     }
-    if (chapter == _reader.chapterIndex) {
-      final ratio = ratioOf(_reader.novel.value?.content);
-      _pendingRatio = ratio;
-      _reader.novelScrollRatio = ratio;
-      _applyRatioNow(ratio);
-      return;
-    }
-    await _reader.openChapter(chapter);
-    if (!mounted) return;
+    // 离线缺章现抓后 novel 才是目标章正文；旧版先读本地
+    // 文件（缺章为 null）算出 0 就跳章首
     final ratio = ratioOf(_reader.novel.value?.content);
     _pendingRatio = ratio;
     _reader.novelScrollRatio = ratio;
@@ -996,6 +1019,8 @@ class _NovelReaderViewState extends State<NovelReaderView>
           final page =
               (ratio * _pageCount).floor().clamp(0, _pageCount - 1);
           _pageTarget = page;
+          _pageAnimSeq++;
+          _pageAnimating = false;
           c.jumpToPage(page);
         }
       } else if (_scroll.hasClients) {
@@ -1319,14 +1344,6 @@ class _NovelReaderViewState extends State<NovelReaderView>
                       onBookmark: () => unawaited(_addBookmark()),
                       onBookmarks: _showBookmarks,
                       onNotes: _showNotes,
-                      onTts: () {
-                        final tts = ReaderTtsService.instance;
-                        if (tts.active.value) {
-                          unawaited(tts.stop());
-                        } else {
-                          unawaited(tts.start(reader));
-                        }
-                      },
                     ),
                   ),
                 ),

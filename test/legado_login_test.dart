@@ -99,4 +99,55 @@ void main() {
       'https://example.com/captcha.png',
     );
   });
+
+  test('登录假阳性：陌生域名/基线未知不标已登录', () {
+    final s = source({'loginUrl': 'https://example.com/login'});
+    expect(
+      LegadoLoginService.saveWebCookies(
+        s,
+        'https://tracker.other.com/callback',
+        'sid=guest',
+      ),
+      isFalse,
+    );
+    expect(LegadoLoginService.hasLoginState(s), isFalse);
+    expect(
+      LegadoLoginService.saveWebCookies(
+        s,
+        'https://example.com/login',
+        'sid=guest',
+        baselineKnown: false,
+      ),
+      isFalse,
+    );
+    expect(LegadoLoginService.hasLoginState(s), isFalse);
+    // 子域登录页 + 相对基线变化才标
+    expect(
+      LegadoLoginService.saveWebCookies(
+        s,
+        'https://passport.example.com/login',
+        'sid=real',
+        baseline: const {'sid': 'guest'},
+      ),
+      isTrue,
+    );
+    expect(LegadoLoginService.hasLoginState(s), isTrue);
+  });
+
+  test('脚本真值判定：失败标记优先于成功码', () {
+    expect(
+      LegadoLoginService.isTruthyResult(
+        {'code': 200, 'success': false},
+      ),
+      isFalse,
+    );
+    expect(
+      LegadoLoginService.isTruthyResult(
+        {'code': 200, 'msg': '密码错误'},
+      ),
+      isFalse,
+    );
+    expect(LegadoLoginService.isTruthyResult('密码错误'), isFalse);
+    expect(LegadoLoginService.isTruthyResult({'code': 200}), isTrue);
+  });
 }

@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.51](v0.0.51.md) | 2026-12-17 | **CMplayer Pro 全面审计修复二** | Pro 分支；产物 `cmplayer-pro-0.0.51-arm64.apk` |
 | [v0.0.50](v0.0.50.md) | 2026-12-16 | **CMplayer Pro 全面审计修复** | Pro 分支；产物 `cmplayer-pro-0.0.50-arm64.apk` |
 | [v0.0.49](v0.0.49.md) | 2026-12-16 | **CMplayer Pro 审计修复** | Pro 分支；产物 `cmplayer-pro-0.0.49-arm64.apk` |
 | [v0.0.48](v0.0.48.md) | 2026-12-16 | **CMplayer Pro 搜索全选生效+Node 兜底**：指定搜索源全选/勾选自动关只搜默认源；QuickJS 报错的 js 源自动换 Node 重跑并记住 | Pro 分支；产物 `cmplayer-pro-0.0.48-arm64.apk` |

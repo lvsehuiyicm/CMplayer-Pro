@@ -12,7 +12,7 @@ const String kReaderPagerJs = r'''
 (function(){
   if(window.__cmPagerInstalled) return;
   window.__cmPagerInstalled=true;
-  var S={mode:'scroll',simul:false,dual:false,margin:20,
+  var S={mode:'scroll',simul:false,cover:false,dual:false,margin:20,
     page:0,total:1,step:1,ratio:0,building:false,vw:0,
     track:null,pageEls:[],raf:0,pendingDx:0,hasSel:false,
     dragging:false,fontRepaged:false,fs:20};
@@ -262,16 +262,92 @@ const String kReaderPagerJs = r'''
       }
     }
   }
+  function clearPins(){
+    if(S.pinTimer){clearTimeout(S.pinTimer);S.pinTimer=0;}
+    (S.pinEls||[]).forEach(function(el){
+      el.style.transform='';el.style.transition='';
+      el.style.zIndex='';
+    });
+    S.pinEls=[];S.pinActive=false;
+  }
+  function pinPages(from,count,offset,animate,z){
+    var els=[];
+    for(var i=from;i<from+count;i++){
+      var el=S.pageEls[i];
+      if(!el) continue;
+      el.style.zIndex=String(z);
+      el.style.transition=animate
+        ?('transform .25s cubic-bezier(.25,.8,.35,1)'):'none';
+      el.style.transform='translate3d('+offset+'px,0,0)';
+      els.push(el);
+    }
+    return els;
+  }
   function applyTransform(dx,animate){
     var track=S.track||$('cm-track');
     if(!track) return;
     S.track=track;
     var w=S.vw||window.innerWidth;
+    dx=dx||0;
     track.style.transition=animate
       ?('transform '+(S.simul?'.38s':'.25s')+' cubic-bezier(.25,.8,.35,1)')
       :'none';
     track.style.transform='translate3d('+
-      (-S.page*(w/S.step)+(dx||0))+'px,0,0)';
+      (-S.page*(w/S.step)+dx)+'px,0,0)';
+    if(!S.cover){clearPins();return;}
+    // 覆盖：离场页钉在原位，入场页滑入盖过它（旧版覆盖
+    // chip 实际传 simul，只变动画时长）。拖动中 dx 定方向；
+    // 松手/点按落位时按 animFrom 定方向补钉
+    if(dx<0 && S.page<maxStart()){
+      clearPins();
+      S.pinEls=pinPages(S.page,S.step,-dx,false,1)
+        .concat(pinPages(S.page+S.step,S.step,0,false,2));
+      S.pinActive=true;
+    }else if(dx>0 && S.page>0){
+      clearPins();
+      S.pinEls=pinPages(S.page-S.step,S.step,w-dx,false,1)
+        .concat(pinPages(S.page,S.step,0,false,2));
+      S.pinActive=true;
+    }else if(animate && S.animFrom!=null && S.animFrom!==S.page){
+      var from=S.animFrom;
+      var wasActive=S.pinActive;
+      var oldPins=S.pinEls||[];
+      S.pinEls=[];
+      if(S.page>from){
+        // 下一页：旧页钉住（本地偏移 0/拖动量 -> 整屏宽），
+        // 新页在上层滑入
+        oldPins.forEach(function(el){el.style.zIndex='1';});
+        S.pinEls=pinPages(from,S.step,w,true,1)
+          .concat(pinPages(S.page,S.step,0,false,2));
+      }else{
+        // 上一页：目标页钉住在下层，当前页滑出揭开它。
+        // 点按（无拖动）时先无过渡预置偏移再过渡回 0，
+        // 否则目标页跟着轨道一起动、不是覆盖
+        if(!wasActive){
+          pinPages(S.page,S.step,w,false,1);
+          void track.offsetWidth;
+        }
+        S.pinEls=pinPages(S.page,S.step,0,true,1)
+          .concat(pinPages(from,S.step,0,false,2));
+      }
+      S.pinActive=false;
+      S.animFrom=null;
+      if(S.pinTimer)clearTimeout(S.pinTimer);
+      S.pinTimer=setTimeout(clearPins,320);
+    }else if(animate){
+      // 拖动取消回原页：钉页随轨道一起回位后清理
+      var pins=S.pinEls||[];
+      pins.forEach(function(el){
+        el.style.transition=
+          'transform .25s cubic-bezier(.25,.8,.35,1)';
+        el.style.transform='translate3d(0,0,0)';
+      });
+      S.pinActive=false;
+      if(S.pinTimer)clearTimeout(S.pinTimer);
+      if(pins.length)S.pinTimer=setTimeout(clearPins,320);
+    }else if(!animate){
+      clearPins();
+    }
   }
   function report(){
     S.ratio=S.total<=1?1:Math.min(1,S.page/(S.total-1));
@@ -279,6 +355,7 @@ const String kReaderPagerJs = r'''
       S.ratio.toFixed(4));
   }
   function setPage(p,animate){
+    S.animFrom=S.page;
     S.page=align(p);
     updateWindow();
     applyTransform(0,animate!==false);
@@ -334,6 +411,8 @@ const String kReaderPagerJs = r'''
   window.__cmSetup=function(cfg){
     S.mode=cfg.mode;
     S.simul=!!cfg.simul;
+    S.cover=!!cfg.cover;
+    clearPins();
     S.dualWanted=!!cfg.dual;
     S.dual=S.dualWanted && window.innerWidth>window.innerHeight;
     S.margin=cfg.margin||20;

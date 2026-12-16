@@ -204,6 +204,23 @@ abstract final class LegadoJsPrelude {
     delete hdrs.cookie;
     hdrs.Cookie = pairsToCookie(map);
   }
+  // 登录头/静态敏感头只发源站同域：规则拼出的陌生域名
+  // 不带 token（与 Dart 网络层同口径）
+  function hostRelatedToSource(url) {
+    var host = cookieTagOf(url);
+    var sourceHost = cookieTagOf(inj.sourceUrl || '');
+    if (!host || !sourceHost) return false;
+    return host === sourceHost ||
+      host.slice(-sourceHost.length - 1) === '.' + sourceHost ||
+      sourceHost.slice(-host.length - 1) === '.' + host;
+  }
+  function mergeLoginHeaders(hdrs, url) {
+    if (!hostRelatedToSource(url)) return;
+    try {
+      var login = JSON.parse(vars.__loginHeader || '{}');
+      Object.keys(login).forEach(function (k) { hdrs[k] = login[k]; });
+    } catch (e) {}
+  }
   globalThis.result = inj.result;
   globalThis.baseUrl = inj.baseUrl || '';
   globalThis.key = inj.key || '';
@@ -503,10 +520,13 @@ abstract final class LegadoJsPrelude {
     var sp = splitUrlOption(String(url == null ? '' : url));
     var abs = absUrl(sp.url);
     var hdrs = sourceHeaderMap();
-    try {
-      var login = JSON.parse(vars.__loginHeader || '{}');
-      Object.keys(login).forEach(function (k) { hdrs[k] = login[k]; });
-    } catch (e) {}
+    if (!hostRelatedToSource(abs)) {
+      Object.keys(hdrs).forEach(function (k) {
+        var lk = k.toLowerCase();
+        if (lk === 'cookie' || lk === 'authorization') delete hdrs[k];
+      });
+    }
+    mergeLoginHeaders(hdrs, abs);
     Object.keys(sp.opt.headers || {}).forEach(function (k) {
       hdrs[k] = sp.opt.headers[k];
     });
@@ -571,12 +591,9 @@ abstract final class LegadoJsPrelude {
     var opt = sp.opt;
     sp.url = absUrl(sp.url);
     var hdrs = {};
-    // putLoginHeader 登录头先垫底，显式头覆盖；源 header 与
-    // 选项头在 httpRaw 统一垫底合并，这里不重复
-    try {
-      var login = JSON.parse(vars.__loginHeader || '{}');
-      Object.keys(login).forEach(function (k) { hdrs[k] = login[k]; });
-    } catch (e) {}
+    // putLoginHeader 登录头先垫底（只发同域），显式头覆盖；
+    // 源 header 与选项头在 httpRaw 统一垫底合并，这里不重复
+    mergeLoginHeaders(hdrs, sp.url);
     // 选项头与显式头都带，显式头优先（以前传了显式头就
     // 把地址选项里的 headers 整表丢了）
     Object.keys(opt.headers || {}).forEach(function (k) {

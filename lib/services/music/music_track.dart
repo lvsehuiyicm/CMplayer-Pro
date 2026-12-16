@@ -134,8 +134,7 @@ class MusicTrack {
 
   /// 源运行时类型（T4Site.sourceType 原样：t4/py-online/py-local/qjs-*/drpy3-*/cms*）。
   /// 懒解析重建 T4Site 必须带回——引擎类源靠它分发解析通道，丢了会把 py/qjs
-  /// 等源的解析打到 HTTP 直连上必败（连播整队跳歌，2026-10-08）。不进 JSON：
-  /// 收藏轨恒为已解析直链（pending==null）不会再解析
+  /// 等源的解析打到 HTTP 直连上必败（连播整队跳歌，2026-10-08）。随收藏/历史 JSON 落盘（直链失效再解析凭据）
   final String? sourceType;
 
   /// LRC 歌词原文（音乐源 lazy 直链产物附带；null/空 = 无歌词，播放页
@@ -144,7 +143,7 @@ class MusicTrack {
 
   /// 洛雪懒解析素材（Pro 搜歌整列入队）：pending 非空且本字段非空 =
   /// 播到本轨才用洛雪音源解析直链（MusicController._resolvePending
-  /// 分流），不走 T4 resolver。不进 JSON：收藏轨恒为已解析直链
+  /// 分流），不走 T4 resolver。随收藏/历史 JSON 落盘
   final LxMusicInfo? lxInfo;
 
   /// 洛雪解析音质档（入队时用户所选 128k/320k/flac，解析时按曲降级）
@@ -320,6 +319,49 @@ class MusicTrack {
         lxQuality: lxQuality,
       );
 
+  /// 转回占位轨（收藏/历史重播用）：带再解析素材（洛雪
+  /// lxInfo / 影视源 resolveUrl+siteApi / 书源音频 JSON）
+  /// 时丢弃易失效的旧直链，播到本轨重新解析；本地轨与
+  /// 无素材轨原样返回。旧实现收藏/历史存直链硬播，
+  /// 直链过期整首失败（审计小项）。
+  MusicTrack asPendingIfResolvable() {
+    if (pending != null || isLocal) return this;
+    final lx = lxInfo;
+    final String seed;
+    if (lx != null) {
+      seed = 'lx://${lx.source}/${lx.songmid}';
+    } else if ((resolveUrl?.isNotEmpty ?? false) &&
+        ((siteApi?.isNotEmpty ?? false) || siteKey == 'legado')) {
+      seed = resolveUrl!;
+    } else {
+      return this;
+    }
+    return MusicTrack(
+      id: musicTrackId(seed),
+      url: seed,
+      title: title,
+      artist: artist,
+      cover: cover,
+      durationMs: durationMs,
+      vodKey: vodKey,
+      episodeIndex: episodeIndex,
+      addedAt: addedAt,
+      pending: PendingResolve(url: seed),
+      siteKey: siteKey,
+      siteName: siteName,
+      siteApi: siteApi,
+      siteExt: siteExt,
+      vodName: vodName,
+      resolveUrl: resolveUrl,
+      lineName: lineName,
+      mergeVodId: mergeVodId,
+      sourceType: sourceType,
+      lrc: lrc,
+      lxInfo: lxInfo,
+      lxQuality: lxQuality,
+    );
+  }
+
   // ===== 序列化（收藏盒 JsonUtils.encode / parseStrict 消费）=====
 
   Map<String, dynamic> toJson() => {
@@ -341,6 +383,14 @@ class MusicTrack {
         'siteExt': siteExt,
         'vodName': vodName,
         'lrc': lrc,
+        // 再解析素材随收藏/历史落盘：直链过期后靠它重解析，
+        // 不再只能硬播失效直链（审计：收藏/历史直链失效）
+        'resolveUrl': resolveUrl,
+        'lineName': lineName,
+        'mergeVodId': mergeVodId,
+        'sourceType': sourceType,
+        'lxInfo': lxInfo?.toJson(),
+        'lxQuality': lxQuality,
       };
 
   /// 收藏盒恢复（容忍缺字段；headers 键值一律转 String——Hive 反序列化
@@ -370,6 +420,14 @@ class MusicTrack {
       vodName: json['vodName']?.toString(),
       broken: json['broken'] == true,
       lrc: s('lrc'),
+      resolveUrl: json['resolveUrl']?.toString(),
+      lineName: json['lineName']?.toString(),
+      mergeVodId: json['mergeVodId']?.toString(),
+      sourceType: json['sourceType']?.toString(),
+      lxInfo: json['lxInfo'] is Map
+          ? LxMusicInfo.fromJson(json['lxInfo'] as Map)
+          : null,
+      lxQuality: s('lxQuality').isEmpty ? '320k' : s('lxQuality'),
     );
   }
 }

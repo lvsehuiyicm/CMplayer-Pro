@@ -14,31 +14,60 @@
 //   __dirname 按需注入、CJS 形态（module.exports 且无 import/export）
 //   包一层转 ESM；//bb、//DRPY 是 QuickJS 字节码，Node 无法执行，
 //   明确抛错。
-// 配置（assetLibDirs/moduleCacheDir/headers/验证记账）由桥接主脚本在
-// 每次 open 前写入 configPath 指向的 JSON，本钩子按 mtime 热读。
+// 配置（assetLibDirs/moduleCacheDir/headers/验证记账）按会话
+// 身份分键、只放内存：桥接主脚本每次 open 经 MessagePort 推
+// 送并等 ack，主模块 URL 带 cmcfg=<会话身份>，本钩子沿
+// import 链传播该参数、按归属取配置。旧版全局一份配置落盘
+// （含明文验证头）且跨源串扰，已废弃（审计中等项）。
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
-let configPath = '';
-let configCache = null;
-let configMtime = -1;
+const configRegistry = new Map(); // sessionKey -> config
+let lastConfig = null;
 
 export function initialize(data) {
-  configPath = (data && data.configPath) || '';
+  const port = data && data.port;
+  if (!port) return;
+  port.on('message', (msg) => {
+    if (!msg || !msg.sessionKey) return;
+    configRegistry.delete(msg.sessionKey);
+    configRegistry.set(msg.sessionKey, msg.config || {});
+    while (configRegistry.size > 32) {
+      configRegistry.delete(configRegistry.keys().next().value);
+    }
+    lastConfig = msg.config || {};
+    try {
+      port.postMessage({ ack: msg.sessionKey });
+    } catch (_) {}
+  });
 }
 
-function config() {
-  if (!configPath) return {};
+function cmcfgOf(url) {
   try {
-    const st = fs.statSync(configPath);
-    if (configCache && st.mtimeMs === configMtime) return configCache;
-    configCache = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    configMtime = st.mtimeMs;
-    return configCache;
+    return new URL(url).searchParams.get('cmcfg') || '';
   } catch (_) {
-    return configCache || {};
+    return '';
+  }
+}
+
+function configFor(url) {
+  const key = cmcfgOf(url || '');
+  if (key && configRegistry.has(key)) return configRegistry.get(key);
+  return lastConfig || {};
+}
+
+// 把父模块的 cmcfg 传播到子模块 URL，配置归属沿 import 链走
+function withCfg(url, parent) {
+  const key = cmcfgOf(parent || '');
+  if (!key) return url;
+  try {
+    const u = new URL(url);
+    if (!u.searchParams.has('cmcfg')) u.searchParams.set('cmcfg', key);
+    return u.href;
+  } catch (_) {
+    return url;
   }
 }
 
@@ -119,8 +148,8 @@ function emptyUrl(tag) {
 }
 
 export async function resolve(specifier, context, nextResolve) {
-  const cfg = config();
   const parent = context.parentURL || '';
+  const cfg = configFor(parent);
   if (specifier.includes('pako')) {
     return { url: 'cm-preset:pako', shortCircuit: true };
   }
@@ -132,15 +161,17 @@ export async function resolve(specifier, context, nextResolve) {
   }
   if (specifier.startsWith('assets://')) {
     const hit = resolveAsset(specifier, cfg.assetLibDirs);
-    if (hit) return { url: pathToFileURL(hit).href, shortCircuit: true };
+    if (hit) {
+      return { url: withCfg(pathToFileURL(hit).href, parent), shortCircuit: true };
+    }
     console.error('[node-hooks] cat 库未找到: ' + specifier);
     return { url: emptyUrl(specifier), shortCircuit: true };
   }
   if (/^https?:\/\//.test(specifier)) {
-    return { url: specifier, shortCircuit: true };
+    return { url: withCfg(specifier, parent), shortCircuit: true };
   }
   if (specifier.startsWith('file://')) {
-    return { url: specifier, shortCircuit: true };
+    return { url: withCfg(specifier, parent), shortCircuit: true };
   }
   const isRelative =
     specifier.startsWith('./') ||
@@ -148,7 +179,10 @@ export async function resolve(specifier, context, nextResolve) {
     specifier === '.' ||
     specifier === '..';
   if (isRelative && /^https?:\/\//.test(parent)) {
-    return { url: new URL(specifier, parent).href, shortCircuit: true };
+    return {
+      url: withCfg(new URL(specifier, parent).href, parent),
+      shortCircuit: true,
+    };
   }
   if (isRelative || specifier.startsWith('/')) {
     let base = null;
@@ -161,7 +195,9 @@ export async function resolve(specifier, context, nextResolve) {
       ? specifier
       : path.resolve(base || process.cwd(), specifier);
     const hit = fileCandidate(p);
-    if (hit) return { url: pathToFileURL(hit).href, shortCircuit: true };
+    if (hit) {
+      return { url: withCfg(pathToFileURL(hit).href, parent), shortCircuit: true };
+    }
     console.error('[node-hooks] 本地模块未找到: ' + p);
     return { url: emptyUrl(specifier), shortCircuit: true };
   }
@@ -182,7 +218,7 @@ export async function resolve(specifier, context, nextResolve) {
     ]) {
       const p = path.join(dir, name);
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-        return { url: pathToFileURL(p).href, shortCircuit: true };
+        return { url: withCfg(pathToFileURL(p).href, parent), shortCircuit: true };
       }
     }
   }
@@ -194,23 +230,66 @@ function cachePathFor(url, cfg) {
   const dir = cfg.moduleCacheDir || '';
   if (!dir) return '';
   const clean = stripCmv(url);
-  const digest = crypto.createHash('sha1').update(clean).digest('hex');
+  // 缓存键含请求头/验证指纹：模块内容可能因 auth 不同而异，
+  // 跨源共用一份缓存会串内容（实测第二源拿到第一源的 auth
+  // 嵌入模块）。指纹只进哈希，不落明文。
+  const cfgFp = crypto
+    .createHash('sha1')
+    .update(JSON.stringify(cfg.headers || {}) + '\n' + (cfg.authHeader || ''))
+    .digest('hex');
+  const digest = crypto
+    .createHash('sha1')
+    .update(clean + '\n' + cfgFp)
+    .digest('hex');
   const tail =
     clean.split('?')[0].split('/').filter(Boolean).pop() || 'module.js';
   const safe = tail.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_');
   return path.join(dir, digest + '_' + safe);
 }
 
-// 桥接重开同一源时给主模块 URL 加 cmv 查询参数强制重新求值；
-// 拉取与缓存键必须剥掉它，拿到真实地址。
+// 桥接给主模块 URL 加 cmv（内容指纹）与 cmcfg（配置归属）；
+// 拉取与缓存键必须剥掉两者，拿到真实地址。
 function stripCmv(url) {
   try {
     const u = new URL(url);
     u.searchParams.delete('cmv');
+    u.searchParams.delete('cmcfg');
     return u.href;
   } catch (_) {
     return url;
   }
+}
+
+const MAX_MODULE_BYTES = 32 * 1024 * 1024;
+
+// 流式读模块响应并封顶：旧版 resp.text() 无界进内存可 OOM
+async function readBodyCapped(resp) {
+  const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+  if (!reader) {
+    const text = await resp.text();
+    if (text.length > MAX_MODULE_BYTES) throw new Error('module too large');
+    return text;
+  }
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_MODULE_BYTES) {
+      try {
+        await reader.cancel();
+      } catch (_) {}
+      throw new Error('module too large');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function readFileCapped(p) {
+  if (fs.statSync(p).size > MAX_MODULE_BYTES) return null;
+  return fs.readFileSync(p, 'utf8');
 }
 
 async function loadHttp(url, cfg) {
@@ -222,10 +301,11 @@ async function loadHttp(url, cfg) {
   let stale = null;
   if (cacheFile && fs.existsSync(cacheFile)) {
     const age = Date.now() - fs.statSync(cacheFile).mtimeMs;
-    if (!bypassCache && age < 24 * 3600 * 1000) {
-      return fs.readFileSync(cacheFile, 'utf8');
+    const cached = readFileCapped(cacheFile);
+    if (cached != null && !bypassCache && age < 24 * 3600 * 1000) {
+      return cached;
     }
-    stale = fs.readFileSync(cacheFile, 'utf8');
+    stale = cached;
   }
   const headers = { ...(cfg.headers || {}) };
   try {
@@ -270,7 +350,7 @@ async function loadHttp(url, cfg) {
         );
         break;
       }
-      text = await resp.text();
+      text = await readBodyCapped(resp);
       break;
     }
   } catch (e) {
@@ -337,7 +417,7 @@ function prepareSource(source, url) {
 }
 
 export async function load(url, context, nextLoad) {
-  const cfg = config();
+  const cfg = configFor(url);
   if (url === 'cm-preset:pako') {
     return { format: 'module', source: PAKO_STUB, shortCircuit: true };
   }
@@ -364,21 +444,17 @@ export async function load(url, context, nextLoad) {
   }
   if (url.startsWith('file://')) {
     const p = fileURLToPath(url);
+    const text = readFileCapped(p);
+    if (text == null) {
+      console.error('[node-hooks] 本地模块过大，空模块降级: ' + p);
+      return { format: 'module', source: EMPTY_STUB, shortCircuit: true };
+    }
     if (p.endsWith('.json')) {
-      return {
-        format: 'json',
-        source: fs.readFileSync(p, 'utf8'),
-        shortCircuit: true,
-      };
+      return { format: 'json', source: text, shortCircuit: true };
     }
     if (p.endsWith('.cjs')) {
-      return {
-        format: 'commonjs',
-        source: fs.readFileSync(p, 'utf8'),
-        shortCircuit: true,
-      };
+      return { format: 'commonjs', source: text, shortCircuit: true };
     }
-    const text = fs.readFileSync(p, 'utf8');
     if (isInvalidContent(text)) {
       console.error('[node-hooks] 本地模块内容无效，空模块降级: ' + p);
       return { format: 'module', source: EMPTY_STUB, shortCircuit: true };

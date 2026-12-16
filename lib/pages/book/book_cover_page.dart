@@ -21,7 +21,10 @@ class BookCoverPage extends StatefulWidget {
 
   final String name;
   final String author;
-  final Future<bool> Function(BookCoverCandidate candidate) onPick;
+  final Future<bool> Function(
+    BookCoverCandidate candidate,
+    LegadoWebViewCancelToken? cancelToken,
+  ) onPick;
 
   @override
   State<BookCoverPage> createState() => _BookCoverPageState();
@@ -71,7 +74,7 @@ class _BookCoverPageState extends State<BookCoverPage> {
     setState(() => _applying = c.coverUrl);
     var ok = false;
     try {
-      ok = await widget.onPick(c);
+      ok = await widget.onPick(c, _token);
     } catch (_) {
       ok = false;
     } finally {

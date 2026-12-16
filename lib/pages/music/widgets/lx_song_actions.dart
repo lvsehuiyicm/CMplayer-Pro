@@ -72,8 +72,19 @@ MusicTrack lxTrackOf(LxMusicInfo info, {LxMusicUrlResult? resolved}) {
 Future<void> playLxList(List<LxMusicInfo> infos, int startIndex) async {
   if (infos.isEmpty) return;
   final info = infos[startIndex.clamp(0, infos.length - 1)];
-  final resolved = await LxSourceService.to
-      .resolveMusicUrl(info, lxDegradedQuality(info));
+  // 预解析在队列代际之外：期间暂停/切影视/点别的歌，
+  // 解析回来不得再起播（意图代际，审计中等项）
+  final intent = MusicController.to.beginPlayIntent();
+  final LxMusicUrlResult resolved;
+  try {
+    resolved = await LxSourceService.to.resolveMusicUrl(
+        info, lxDegradedQuality(info),
+        cancelSignal: MusicController.to.playIntentCancelSignal);
+  } catch (_) {
+    if (!MusicController.to.playIntentCurrent(intent)) return;
+    rethrow;
+  }
+  if (!MusicController.to.playIntentCurrent(intent)) return;
   final tracks = [
     for (var i = 0; i < infos.length; i++)
       lxTrackOf(infos[i], resolved: i == startIndex ? resolved : null),
@@ -118,9 +129,11 @@ Future<bool> downloadLxSong(LxMusicInfo info) async {
     lxInfo: info,
     lxQuality: quality,
   );
-  await MusicDownloadService.to.enqueue(track);
-  SmartDialog.showToast('已加入下载：${info.name}');
-  return true;
+  final accepted = await MusicDownloadService.to.enqueue(track);
+  if (accepted) {
+    SmartDialog.showToast('已加入下载：${info.name}');
+  }
+  return accepted;
 }
 
 /// 歌单名输入弹窗（新建/重命名共用），取消返回 null
@@ -440,8 +453,8 @@ class LxSongTile extends StatelessWidget {
         await showAddToPlaylistSheet(context, info);
       case 'download':
         try {
-          await downloadLxSong(info);
-          if (context.mounted) {
+          final accepted = await downloadLxSong(info);
+          if (accepted && context.mounted) {
             unawaited(showDownloadSheet(context));
           }
         } catch (e) {

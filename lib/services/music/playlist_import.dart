@@ -246,7 +246,8 @@ abstract final class PlaylistImport {
             t,
       ];
     }
-    return const ['128k'];
+    // 导入歌单音质未探明：空表按所选音质直传，不锁 128k
+    return const [];
   }
 
   /// 音源解析素材：本应用导出 raw 原样保留；外来格式补齐

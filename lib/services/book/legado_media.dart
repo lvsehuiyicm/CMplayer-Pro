@@ -129,6 +129,9 @@ String? extractMediaUrl(String content, {required int type}) {
   // 1) JSON 正文：字段优先，其次任意字符串值里的媒体地址
   final parsed = JsonUtils.parse(body);
   if (parsed is Map || parsed is List) {
+    // JSON 错误响应（{code:403,msg:请登录,url:错误页}）
+    // 里的地址不算媒体直链（审计：校验被 JSON 骗过）
+    if (parsed is Map && _jsonLooksLikeError(parsed)) return null;
     final fromJson = _mediaFromJson(parsed, exts);
     if (fromJson != null) return fromJson;
   }
@@ -187,6 +190,40 @@ String? extractMediaUrl(String content, {required int type}) {
 }
 
 String _absolutize(String v) => v.startsWith('//') ? 'https:$v' : v;
+
+bool _jsonLooksLikeError(Map<dynamic, dynamic> m) {
+  if (m['success'] == false) return true;
+  final code = m['code'] ?? m['status'];
+  if (code is num && code >= 400) return true;
+  final err = m['error'];
+  if (err is String && err.trim().isNotEmpty) return true;
+  final msg = '${m['msg'] ?? ''} ${m['message'] ?? ''}'.toLowerCase();
+  const markers = [
+    '请登录', '未登录', '无权', '没有权限', '失败', '错误',
+    '不存在', 'unauthorized', 'forbidden', 'not found',
+    'login required', 'access denied',
+  ];
+  // 有明确媒体字段时 msg 可能是正常提示，不误杀
+  final hasMediaField = _urlKeys.any(
+    (k) => m[k] is String && (m[k] as String).trim().isNotEmpty,
+  );
+  return !hasMediaField && markers.any(msg.contains);
+}
+
+/// 图标/logo/占位图判定：漫画校验数图时这类不算页图
+/// （错误页凑几个图标就判可用，审计中等项）
+bool _looksLikeIcon(String url) {
+  final lower = url.toLowerCase();
+  final ext = _extOf(lower);
+  if (ext == 'ico' || ext == 'svg') return true;
+  const markers = [
+    'favicon', '/icon', 'icon_', '_icon', 'logo', 'avatar',
+    'loading', 'placeholder', 'blank.', 'spacer', 'qrcode',
+    'qr_code', 'default_avatar', 'noimage', 'no_image',
+    'error.png', 'error.jpg', '404.png', '404.jpg',
+  ];
+  return markers.any(lower.contains);
+}
 
 /// JSON 递归找媒体地址：先按优先字段名整棵找，
 /// 再找任意带媒体扩展名的字符串值。
@@ -274,6 +311,7 @@ List<String> extractImageUrls(String content) {
   void add(String raw) {
     final v = _absolutize(_clean(raw));
     if (v.isEmpty || v.startsWith('data:')) return;
+    if (_looksLikeIcon(v)) return;
     if (seen.add(v)) out.add(v);
   }
 

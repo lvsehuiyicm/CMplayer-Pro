@@ -107,6 +107,8 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
   bool _modeToastVisible = false;
   Timer? _modeToastTimer;
   Worker? _modeToastWorker;
+  Worker? _routeWorker;
+  String _lastRoute = '';
 
   @override
   void initState() {
@@ -122,6 +124,21 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
     // 音乐分区内已有底栏上方迷你播放条（0.0.8），悬浮挂件让位防重复；
     // 切到影视/书籍恢复挂件。分区是 ValueNotifier，订阅重建宿主
     ProSection.current.addListener(_onSectionChanged);
+    // 进详情页（视频真起播入口）暂停音乐并藏挂件：只靠切
+    // 影视分区暂停不够——影视区内用贴边钮/锁屏恢复音乐后
+    // 再进详情播视频会叠声（审计中等项）。详情内点集换
+    // 视频不走路由，仍需详情侧钩子（影视线），此处覆盖
+    // 进页这一真实路径。音乐接管（openFromDetail）会清
+    // videoForeground，不受影响。
+    _routeWorker = ever<String>(MusicRouteObserver.instance.route, (route) {
+      final wasDetail = _lastRoute == Routes.detail;
+      _lastRoute = route;
+      if (route == Routes.detail && !wasDetail) {
+        unawaited(MusicController.to.pauseForVideo());
+      } else if (wasDetail && route != Routes.detail) {
+        MusicController.to.videoStopped();
+      }
+    });
     // 播放页无动画打开（xu 2026-12-15 去过渡）：页面构造在宿主层，
     // 控制器只持回调；已在播放页不重复推
     MusicController.to.playerPageOpener = () {
@@ -155,6 +172,7 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
   void dispose() {
     _modeToastTimer?.cancel();
     _modeToastWorker?.dispose();
+    _routeWorker?.dispose();
     ProSection.current.removeListener(_onSectionChanged);
     super.dispose();
   }

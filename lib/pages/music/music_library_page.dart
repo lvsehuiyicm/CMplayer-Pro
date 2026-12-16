@@ -408,15 +408,20 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     if (entries.isEmpty || index < 0 || index >= entries.length) {
       return false;
     }
+    // 预解析意图代际：期间暂停/切影视/点别的歌不许起播
+    final intent = MusicController.to.beginPlayIntent();
     try {
       final tapped = entries[index];
       MusicTrack? resolvedTrack;
       final lx = tapped.lx;
       if (lx != null) {
         final resolved = await LxSourceService.to
-            .resolveMusicUrl(lx, lxDegradedQuality(lx));
+            .resolveMusicUrl(lx, lxDegradedQuality(lx),
+                cancelSignal:
+                    MusicController.to.playIntentCancelSignal);
         resolvedTrack = lxTrackOf(lx, resolved: resolved);
       }
+      if (!MusicController.to.playIntentCurrent(intent)) return false;
       final tracks = [
         for (var i = 0; i < entries.length; i++)
           if (i == index && resolvedTrack != null)
@@ -424,13 +429,17 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           else if (entries[i].lx != null)
             lxTrackOf(entries[i].lx!)
           else
-            entries[i].track!,
+            // 非洛雪历史轨带再解析素材的转占位，旧直链
+            // 过期播到时重新解析（审计：历史直链失效）
+            entries[i].track!.asPendingIfResolvable(),
       ];
       await MusicController.to.openFromTracks(tracks, startIndex: index);
       SmartDialog.showToast('正在播放：${tapped.title}');
       return true;
     } catch (e) {
-      SmartDialog.showToast('$e');
+      if (MusicController.to.playIntentCurrent(intent)) {
+        SmartDialog.showToast('$e');
+      }
       return false;
     }
   }
@@ -1034,7 +1043,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           ),
           TextButton(
             onPressed: () {
-              MusicFavoriteService.to.removeById(t.id);
+              MusicFavoriteService.to.removeTrack(t);
               Get.back();
             },
             child: const Text('移除'),

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert' show LineSplitter, base64Decode, jsonEncode, utf8;
+import 'dart:convert' show base64Decode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show Random;
 
@@ -151,69 +151,106 @@ abstract final class NodeEngineChoice {
 }
 
 /// Node 源客户端：与 QjsRunnerPool/QjsIpcSession 六方法同构。
-/// 会话在桥接进程内按 siteKey 常驻；本类只做 open 指纹缓存 +
+/// 会话在桥接进程内按源身份（siteKey+api/ext 指纹）常驻——同名源
+/// 跨接口不再串会话（审计中等项）；本类只做 open 指纹缓存 +
 /// 调用转发。请求在 _NodeEngineProcess 内全局串行排队（同步 req
-/// 本就占满桥接事件循环），超时只从真正派出时计、杀进程不连坐
-/// 排队中的请求（审计严重项）。
+/// 本就占满桥接事件循环），每请求有含排队的总截止，超时杀进程
+/// 不连坐排队中的请求。
 class NodeSpiderClient {
   NodeSpiderClient(this.site);
   final T4Site site;
 
   String get _identity => NodeEngineChoice.identityOf(site);
 
-  /// 兜底失败冷却：聚合搜索/源检测会批量撞坏源，同一源 Node 刚
-  /// 失败过 5 分钟内不再重试兜底（QuickJS 照常先跑），防每轮搜索
-  /// 都付一次 Node open 成本。按身份（key+api/ext 指纹）记，
-  /// 同名源跨接口不串冷却。已记住走 Node 的源不吃普通冷却，
-  /// 但超时/进程死亡有短封锁（见 _blockedUntil）。
+  /// 兜底失败冷却：聚合搜索/源检测会批量撞坏源，同一源同一方法
+  /// Node 刚失败过 5 分钟内不再重试兜底（QuickJS 照常先跑），防
+  /// 每轮搜索都付一次 Node open 成本。按身份（key+api/ext 指纹）
+  /// +方法记：search 坏不连坐 detail/play 的兜底，init 失败则对
+  /// 全部方法生效（会话都开不起来）。已记住走 Node 的源不吃普通
+  /// 冷却，但超时/进程死亡有短封锁（见 _blockedUntil）。
   static final _failedAt = <String, DateTime>{};
   static const _failCooldown = Duration(minutes: 5);
 
   /// 超时（源同步死循环/卡死）后的短封锁：记住走 Node 的源若
   /// 每次都重开重卡，串行队列会被它一源堵死连坐其它源；封锁期
-  /// 内直接报不可用，路由回 QuickJS，过期再试。
+  /// 内直接报不可用，路由回 QuickJS，过期再试。同样按方法记。
   static final _blockedUntil = <String, DateTime>{};
   static const _timeoutBlock = Duration(seconds: 60);
 
-  static bool inFailCooldown(String identity) {
-    final at = _failedAt[identity];
-    return at != null && DateTime.now().difference(at) < _failCooldown;
+  static String _methodKey(String identity, String method) =>
+      '$identity\n$method';
+
+  static bool inFailCooldown(String identity, String method) {
+    final now = DateTime.now();
+    for (final key in [
+      _methodKey(identity, method),
+      _methodKey(identity, 'init'),
+    ]) {
+      final at = _failedAt[key];
+      if (at == null) continue;
+      if (now.difference(at) < _failCooldown) return true;
+      _failedAt.remove(key);
+    }
+    return false;
   }
 
-  static bool _inTimeoutBlock(String identity) {
-    final until = _blockedUntil[identity];
-    return until != null && DateTime.now().isBefore(until);
+  static bool _inTimeoutBlock(String identity, String method) {
+    final now = DateTime.now();
+    for (final key in [
+      _methodKey(identity, method),
+      _methodKey(identity, 'init'),
+    ]) {
+      final until = _blockedUntil[key];
+      if (until == null) continue;
+      if (now.isBefore(until)) return true;
+      _blockedUntil.remove(key);
+    }
+    return false;
   }
 
-  static void _noteFailure(String identity, Object error) {
+  static bool _isSessionNotOpened(Object error) =>
+      error is NodeCallException && error.message.contains('源会话未打开');
+
+  static void _noteFailure(String identity, String method, Object error) {
     if (error is NodeMissingMethod) return;
-    _failedAt[identity] = DateTime.now();
+    // 派出前就不可用（冷却/封锁/队列满/排队截止/进程拉不起来）
+    // 不是源失败：记账会让冷却被每次重试无限续期、永不过期
+    // （审计中等项）。会话未打开同理——自愈重开即可，不记账。
+    if (error is NodeUnavailable && error is! NodeProcessDied) return;
+    if (_isSessionNotOpened(error)) return;
+    final now = DateTime.now();
+    _failedAt[_methodKey(identity, method)] = now;
     if (_failedAt.length > 512) {
       _failedAt.removeWhere(
-          (_, at) => DateTime.now().difference(at) >= _failCooldown);
+          (_, at) => now.difference(at) >= _failCooldown);
     }
     // 超时错误文案由 _NodeEngineProcess 统一生成（含「源执行超时」）；
     // 进程死亡同理短封锁，防死亡-重拉-再死亡的紧循环堵队列。
     if (error is NodeProcessDied ||
         (error is NodeCallException && error.message.contains('源执行超时'))) {
-      _blockedUntil[identity] = DateTime.now().add(_timeoutBlock);
+      _blockedUntil[_methodKey(identity, method)] = now.add(_timeoutBlock);
+      if (_blockedUntil.length > 512) {
+        _blockedUntil.removeWhere((_, until) => !now.isBefore(until));
+      }
     }
   }
 
   /// 同身份并发 open 去重：聚合搜索同源多调用同时 open 只发一次。
   static final _opening = <String, Future<void>>{};
 
-  Future<void> open() {
-    if (_inTimeoutBlock(_identity)) {
+  Future<void> open({String method = 'init'}) {
+    if (_inTimeoutBlock(_identity, method)) {
       return Future.error(
           const NodeUnavailable('Node 该源刚超时/进程死亡，短封锁中'));
     }
-    if (!NodeEngineChoice.isRemembered(site) && inFailCooldown(_identity)) {
+    // 已有 open 在途时搭便车不付新成本，冷却不拦合流
+    final existing = _opening[_identity];
+    if (existing != null) return existing;
+    if (!NodeEngineChoice.isRemembered(site) &&
+        inFailCooldown(_identity, method)) {
       return Future.error(
           const NodeUnavailable('Node 兜底冷却中（该源刚失败过）'));
     }
-    final existing = _opening[_identity];
-    if (existing != null) return existing;
     final fut = _openGuarded();
     _opening[_identity] = fut;
     return fut.whenComplete(() {
@@ -229,22 +266,25 @@ class NodeSpiderClient {
       // 「进程死亡无重试」留给调用方（审计中等项）。超时重置
       // 的死亡不重试（源 init 刚卡死，再开再卡堵队列）。
       if (e.message.contains('已停止')) {
-        _noteFailure(_identity, e);
+        _noteFailure(_identity, 'init', e);
         rethrow;
       }
-      _NodeEngineProcess.forgetOpened(site.key);
-      await _openInner();
-    } on NodeUnavailable {
-      rethrow;
+      _NodeEngineProcess.forgetOpened(_identity);
+      try {
+        await _openInner();
+      } catch (e2) {
+        _noteFailure(_identity, 'init', e2);
+        rethrow;
+      }
     } catch (e) {
-      _noteFailure(_identity, e);
+      _noteFailure(_identity, 'init', e);
       rethrow;
     }
   }
 
   Future<void> _openInner() async {
     final fingerprint = _openFingerprint();
-    if (_NodeEngineProcess.openedFingerprint(site.key) == fingerprint) {
+    if (_NodeEngineProcess.openedFingerprint(_identity) == fingerprint) {
       return;
     }
     final api = await QjsRunnerPool.resolveApi(site);
@@ -269,6 +309,7 @@ class NodeSpiderClient {
       {
         'cmd': 'open',
         'siteKey': site.key,
+        'sessionKey': _identity,
         'api': api,
         'ext': ext,
         'config': config,
@@ -280,7 +321,7 @@ class NodeSpiderClient {
     // 请求途中进程被重置过：这份会话已随旧进程消失，不记指纹，
     // 下次调用重新 open（旧版无条件记，拿着死会话指纹跳过 open）。
     if (_NodeEngineProcess.generation == generation) {
-      _NodeEngineProcess.markOpened(site.key, fingerprint);
+      _NodeEngineProcess.markOpened(_identity, fingerprint);
     }
   }
 
@@ -290,41 +331,56 @@ class NodeSpiderClient {
       '${site.api}\n${site.ext}\n${LocalGatewayPort.value}\n'
       '${ConfigAuthStore.host}\n${ConfigAuthStore.header}';
 
-  Future<String> _call(String method, List<Object?> args) async {
-    try {
-      return await _callOnce(method, args);
-    } catch (e) {
-      // 进程死亡/会话丢失（桥接 LRU 逐出、空闲自退后指纹残留）：
-      // 读方法重开会话重试一次。action 不走这里（见 action()）。
-      if (_isSessionLost(e)) {
-        _NodeEngineProcess.forgetOpened(site.key);
-        try {
-          return await _callOnce(method, args);
-        } catch (e2) {
-          _noteFailure(_identity, e2);
-          rethrow;
+  /// 会话自愈包装：桥接 LRU 逐出/空闲自退后 Dart 指纹残留会让
+  /// open() 跳过重开、调用永远报「源会话未打开」（审计严重项，
+  /// action/proxy 此前无重试直接永久失败）。该错误发生在桥接
+  /// 查会话阶段、方法本体确定未执行——有副作用的方法也可安全
+  /// 重开重试（上限 3 次防逐出竞态下死循环）。进程死亡时执行
+  /// 与否不可知：只有读方法（[retryOnDeath]）重试一次。
+  Future<T> _withSessionHeal<T>(
+    String method,
+    Future<T> Function() once, {
+    bool retryOnDeath = false,
+  }) async {
+    var sessionRetries = 0;
+    var deathRetried = false;
+    while (true) {
+      try {
+        return await once();
+      } catch (e) {
+        if (_isSessionNotOpened(e) && sessionRetries < 3) {
+          sessionRetries++;
+          _NodeEngineProcess.forgetOpened(_identity);
+          continue;
         }
+        if (retryOnDeath &&
+            !deathRetried &&
+            e is NodeProcessDied &&
+            !e.message.contains('已停止')) {
+          // 超时重置的 teardown 也是 NodeProcessDied（'已停止'）：
+          // 源刚卡死被杀，立即重试只会再卡一轮堵队列，不重试，
+          // 靠 _blockedUntil 短封锁后由路由回 QuickJS。
+          deathRetried = true;
+          _NodeEngineProcess.forgetOpened(_identity);
+          continue;
+        }
+        _noteFailure(_identity, method, e);
+        rethrow;
       }
-      _noteFailure(_identity, e);
-      rethrow;
     }
   }
 
-  bool _isSessionLost(Object e) {
-    // 超时重置的 teardown 也是 NodeProcessDied（'已停止'）：
-    // 源刚卡死被杀，立即重试只会再卡一轮堵队列，不重试，
-    // 靠 _blockedUntil 短封锁后由路由回 QuickJS。
-    if (e is NodeProcessDied && e.message.contains('已停止')) return false;
-    return e is NodeProcessDied ||
-        (e is NodeCallException && e.message.contains('源会话未打开'));
-  }
+  Future<String> _call(String method, List<Object?> args) =>
+      _withSessionHeal(method, () => _callOnce(method, args),
+          retryOnDeath: true);
 
   Future<String> _callOnce(String method, List<Object?> args) async {
-    await open();
+    await open(method: method);
     final result = await _NodeEngineProcess.request(
       {
         'cmd': 'call',
         'siteKey': site.key,
+        'sessionKey': _identity,
         'method': method,
         'args': args,
       },
@@ -354,44 +410,44 @@ class NodeSpiderClient {
       _call('play', [flag, id]);
 
   /// action 可能有副作用（登录/点击/提交）：进程死亡或超时后
-  /// 是否执行过不可知，绝不自动重试（审计中等项）。
+  /// 是否执行过不可知，绝不自动重试；仅「会话未打开」（确定
+  /// 未执行）走自愈重开。
   Future<String?> action(String action) async {
-    try {
-      final r = await _callOnce('action', [action]);
-      return r.isEmpty ? null : r;
-    } catch (e) {
-      _noteFailure(_identity, e);
-      rethrow;
-    }
+    final r = await _withSessionHeal(
+        'action', () => _callOnce('action', [action]));
+    return r.isEmpty ? null : r;
   }
 
   /// 代理（与 QJS 同四元组 [status, contentType, body, headers]；
   /// 桥接侧已做 proxy1/proxy2 双协议归一，body base64 传输）。
-  /// 同 action：不自动重试，防一次性 token 被重复消费。
-  Future<List?> proxyLocal(Map<String, String> params) async {
-    try {
-      await open();
-      final result = await _NodeEngineProcess.request(
-        {'cmd': 'proxy', 'siteKey': site.key, 'params': params},
-        method: 'proxy',
-      );
-      _drainLogs(result);
-      if (result['missing'] == true) {
-        throw const NodeMissingMethod('源未实现 proxy 方法');
-      }
-      final r = result['result'];
-      if (r is! Map) return null;
-      final bodyB64 = r['bodyBase64']?.toString() ?? '';
-      return [
-        (r['status'] as num?)?.toInt() ?? 200,
-        r['contentType']?.toString() ?? 'application/octet-stream',
-        bodyB64.isEmpty ? null : base64Decode(bodyB64),
-        r['headers'] is Map ? r['headers'] : null,
-      ];
-    } catch (e) {
-      _noteFailure(_identity, e);
-      rethrow;
+  /// 同 action：仅会话未打开可自愈，防一次性 token 被重复消费。
+  Future<List?> proxyLocal(Map<String, String> params) =>
+      _withSessionHeal('proxy', () => _proxyOnce(params));
+
+  Future<List?> _proxyOnce(Map<String, String> params) async {
+    await open(method: 'proxy');
+    final result = await _NodeEngineProcess.request(
+      {
+        'cmd': 'proxy',
+        'siteKey': site.key,
+        'sessionKey': _identity,
+        'params': params,
+      },
+      method: 'proxy',
+    );
+    _drainLogs(result);
+    if (result['missing'] == true) {
+      throw const NodeMissingMethod('源未实现 proxy 方法');
     }
+    final r = result['result'];
+    if (r is! Map) return null;
+    final bodyB64 = r['bodyBase64']?.toString() ?? '';
+    return [
+      (r['status'] as num?)?.toInt() ?? 200,
+      r['contentType']?.toString() ?? 'application/octet-stream',
+      bodyB64.isEmpty ? null : base64Decode(bodyB64),
+      r['headers'] is Map ? r['headers'] : null,
+    ];
   }
 
   void _drainLogs(Map<String, dynamic> result) {
@@ -408,11 +464,12 @@ class NodeSpiderClient {
 /// :node 进程管理（单例状态）：解压 so/脚本 → MethodChannel bind
 /// 拉起 → socket hello 轮询就绪 → JSON-lines 请求/响应配对。
 ///
-/// 并发模型（审计修复）：全部请求经一条串行队列派出——桥接侧
-/// 同步 req 本就占满事件循环，并发派出只会让排队时间计入各
-/// 请求超时、一个超时杀进程连坐全部在途。串行后超时只从派出
-/// 时计，杀进程时队列里未派出的请求不受影响、随后自动重拉
-/// 进程继续。队列有上限，派出后有硬上限（无限制档也不无限挂）。
+/// 并发模型：全部请求经一条串行队列派出——桥接侧同步 req 本
+/// 就占满事件循环。每请求有含排队的总截止（方法上限 + 至多
+/// 60s 排队宽限，审计中等项：旧版排队 10 分钟才作废、队列尾
+/// 可拖分钟级）；截止前未派出直接作废（派出前不可用，有副
+/// 作用的方法可安全换引擎），派出后剩余时间即执行上限。杀
+/// 进程时队列里未派出的请求不受影响、随后自动重拉进程继续。
 ///
 /// 代次（generation）：每次 shutdown/重置递增。排队/启动中的
 /// 旧代次工作在派出前自检作废，不会在 shutdown 后把进程重新
@@ -425,7 +482,7 @@ abstract final class _NodeEngineProcess {
   static const _hooksAsset = 'assets/node/spider_hooks.mjs';
 
   /// 排队上限：网关 proxy 洪泛时快速失败，不无限积压挂死。
-  static const _maxQueued = 128;
+  static const _maxQueued = 64;
 
   /// 派出后硬上限：无限制档（limit=null）也封顶，同步死循环
   /// 的源不能把串行队列永久堵死。
@@ -447,34 +504,71 @@ abstract final class _NodeEngineProcess {
   static Future<void> _queueTail = Future<void>.value();
   static int _queued = 0;
 
+  /// 在途 stop 的串行门：新进程启动前必须等旧 stop 落地，
+  /// 否则 bind 撞上还没死透的旧 :node 进程、被误判坏 so
+  /// 触发重解压（审计中等项，超时重置竞态）。
+  static Future<void>? _stopGate;
+
   static int get generation => _generation;
 
-  static String? openedFingerprint(String siteKey) => _opened[siteKey];
+  static String? openedFingerprint(String identity) => _opened[identity];
 
-  static void markOpened(String siteKey, String fingerprint) =>
-      _opened[siteKey] = fingerprint;
+  static void markOpened(String identity, String fingerprint) {
+    _opened[identity] = fingerprint;
+    while (_opened.length > 256) {
+      _opened.remove(_opened.keys.first);
+    }
+  }
 
-  static void forgetOpened(String siteKey) => _opened.remove(siteKey);
+  static void forgetOpened(String identity) => _opened.remove(identity);
+
+  /// 双击返回退出只是退后台（SystemNavigator.pop 不杀进程），
+  /// 用户重开后必须复活：清 permanent 标记与启动冷却，下次
+  /// 需要时重新拉进程（审计严重项：旧版重开后 Node 本进程
+  /// 永久死亡）。由 AppShutdown 在回前台时调用。
+  static void revive() {
+    if (!_permanentShutdown) return;
+    _permanentShutdown = false;
+    _generation++;
+    _cooldownUntil = null;
+    _deathTimes.clear();
+  }
 
   /// 应用退出清算：通知桥接自退并解绑服务（桌面/未启动为 no-op）。
-  /// [permanent] = 应用真退出：之后请求一律拒绝，不再把进程
-  /// 拉回来成孤儿；超时重置走非 permanent，队列里后续请求
-  /// 按新代次自动重拉。
-  static Future<void> shutdown({bool permanent = false}) async {
+  /// [permanent] = 应用退出：之后请求一律拒绝（直到 [revive]，
+  /// 双击退出退后台后重开走它），不再把进程拉回来成孤儿；
+  /// 超时重置走非 permanent，队列里后续请求按新代次自动重拉。
+  ///
+  /// teardown 同步先行（审计竞态项）：旧版先 await flush 再
+  /// teardown，期间队列下一请求看到旧 socket 还在、把请求写
+  /// 进垂死连接后被 teardown 连坐判死。stop 经 [_stopGate]
+  /// 串行，新启动等它落地再 bind。
+  static Future<void> shutdown({bool permanent = false}) {
     _generation++;
     if (permanent) _permanentShutdown = true;
     final socket = _socket;
     if (socket != null) {
       try {
         socket.write('${jsonEncode({'id': 0, 'cmd': 'shutdown'})}\n');
-        await socket.flush().timeout(const Duration(seconds: 1));
       } catch (_) {}
     }
     _teardown(const NodeProcessDied('Node 引擎已停止'));
-    try {
-      await _channel.invokeMethod<Object?>('stop')
-          .timeout(const Duration(seconds: 3));
-    } catch (_) {}
+    return _enqueueStop();
+  }
+
+  static Future<void> _enqueueStop() {
+    final prev = _stopGate;
+    final gate = () async {
+      try {
+        await prev;
+      } catch (_) {}
+      try {
+        await _channel.invokeMethod<Object?>('stop')
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }();
+    _stopGate = gate;
+    return gate;
   }
 
   static Future<Map<String, dynamic>> request(
@@ -488,12 +582,18 @@ abstract final class _NodeEngineProcess {
     if (_queued >= _maxQueued) {
       return Future.error(const NodeUnavailable('Node 请求队列已满，请稍后重试'));
     }
-    final enqueuedAt = DateTime.now();
+    // 总截止 = 方法执行上限 + 排队宽限（至多 60s）：排队与
+    // 执行共享一份预算，队列尾不再拖分钟级。
+    final limit = limitOverride ??
+        LocalSourceLimits.timeoutOf(method) ??
+        _hardCap;
+    final queueGrace = limit > const Duration(seconds: 60)
+        ? const Duration(seconds: 60)
+        : limit;
+    final deadline = DateTime.now().add(limit + queueGrace);
     _queued++;
     final run = _queueTail.then((_) => _requestInner(msg,
-        method: method,
-        limitOverride: limitOverride,
-        enqueuedAt: enqueuedAt));
+        method: method, limit: limit, deadline: deadline));
     // 队列尾吞掉错误，单个请求失败不毒化后续排队
     _queueTail = () async {
       try {
@@ -506,13 +606,12 @@ abstract final class _NodeEngineProcess {
   static Future<Map<String, dynamic>> _requestInner(
     Map<String, Object?> msg, {
     required String method,
-    required Duration? limitOverride,
-    required DateTime enqueuedAt,
+    required Duration limit,
+    required DateTime deadline,
   }) async {
-    // 排队太久的请求结果已无意义（搜索早已换词/页面已走），
-    // 直接作废不派出，防队列尾部无限拖长
-    if (DateTime.now().difference(enqueuedAt) >
-        const Duration(minutes: 10)) {
+    // 总截止已到（或只剩不足 1s 执行时间）：未派出直接作废，
+    // 结果早已无意义（搜索换词/页面已走），不占桥接执行。
+    if (deadline.difference(DateTime.now()) < const Duration(seconds: 1)) {
       throw const NodeUnavailable('Node 请求排队超时，已作废');
     }
     // 排队期间发生超时重置（代次变化）不作废本请求：它还没
@@ -525,6 +624,11 @@ abstract final class _NodeEngineProcess {
     await _ensureStarted(dispatchGen);
     if (_permanentShutdown) {
       throw const NodeUnavailable('Node 引擎已随应用退出停止');
+    }
+    // 冷启动吃掉总截止：还没写出请求，作废是派出前不可用
+    final remain = deadline.difference(DateTime.now());
+    if (remain < const Duration(seconds: 1)) {
+      throw const NodeUnavailable('Node 请求排队超时，已作废');
     }
     final socket = _socket;
     if (socket == null) throw const NodeUnavailable('Node 进程未就绪');
@@ -541,11 +645,9 @@ abstract final class _NodeEngineProcess {
       _teardown(NodeProcessDied('Node 通道写入失败: $e'), only: socket);
       throw NodeProcessDied('Node 通道写入失败: $e');
     }
-    final limit = limitOverride ??
-        LocalSourceLimits.timeoutOf(method) ??
-        _hardCap;
+    final execLimit = remain < limit ? remain : limit;
     try {
-      return await completer.future.timeout(limit, onTimeout: () {
+      return await completer.future.timeout(execLimit, onTimeout: () {
         // 同步 req 卡死时桥接事件循环被占，杀进程是唯一恢复
         // 手段（与 QJS 超时杀 worker 同语义）。串行队列保证
         // 此刻没有其它已派出的请求被连坐；身份校验防误杀
@@ -555,7 +657,7 @@ abstract final class _NodeEngineProcess {
           unawaited(shutdown());
         }
         throw NodeCallException(
-            '源执行超时（${limit.inSeconds}s），已重置 Node 引擎');
+            '源执行超时（${execLimit.inSeconds}s），已重置 Node 引擎');
       });
     } finally {
       _pending.remove(id);
@@ -575,6 +677,14 @@ abstract final class _NodeEngineProcess {
       if (cd != null && DateTime.now().isBefore(cd)) {
         final remain = cd.difference(DateTime.now()).inSeconds + 1;
         throw NodeUnavailable('Node 引擎连续启动失败，冷却中（剩 ${remain}s）');
+      }
+      // 等旧 stop 落地再 bind：旧 :node 还没死透时 bind 会
+      // 撞上残留进程（stale），曾被误判坏 so 触发重解压。
+      final stopGate = _stopGate;
+      if (stopGate != null) {
+        await stopGate;
+        if (identical(_stopGate, stopGate)) _stopGate = null;
+        continue;
       }
       final starting = _starting;
       if (starting != null) {
@@ -602,7 +712,7 @@ abstract final class _NodeEngineProcess {
     }
   }
 
-  static Future<void> _startInner(int gen, {bool retriedBadSo = false}) async {
+  static Future<void> _startInner(int gen, {bool retriedStart = false}) async {
     try {
       final extracted = await _ensureExtracted();
       _checkGeneration(gen);
@@ -628,23 +738,32 @@ abstract final class _NodeEngineProcess {
       await _connectWithRetry(port, token, errorFile, gen);
       debugPrint('[node] engine up port=$port');
     } catch (e) {
-      // shutdown 期间的启动作废：确保刚 bind 的进程被解绑，
-      // 不留孤儿；作废不算启动失败、不进冷却计数。
+      // shutdown 期间的启动作废：teardown 收连接，解绑由
+      // shutdown 的 _stopGate 串行执行（这里再直发 stop 可能
+      // 误杀随后拉起的新进程）；作废不算启动失败、不进冷却。
       if (gen != _generation || _permanentShutdown) {
         _teardown(const NodeProcessDied('Node 启动已作废'));
-        try {
-          await _channel.invokeMethod<Object?>('stop')
-              .timeout(const Duration(seconds: 3));
-        } catch (_) {}
         throw const NodeUnavailable('Node 引擎已重置，启动作废');
+      }
+      // 残留旧进程（stale）：进程竞态不是坏 so——等它死透
+      // 重拉一次，绝不删 so 重解压（审计中等项误判）。
+      if (!retriedStart && '$e'.contains('stale node process')) {
+        debugPrint('[node] 撞上残留旧进程，等其退出后重拉一次');
+        _teardown(const NodeProcessDied('Node 残留进程清理中'));
+        await _enqueueStop();
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        if (gen != _generation || _permanentShutdown) {
+          throw const NodeUnavailable('Node 引擎已重置，启动作废');
+        }
+        return _startInner(gen, retriedStart: true);
       }
       // 坏 so 自愈：加载失败（截断/损坏/ABI）时清解压标记与
       // so 文件、重新解压再拉一次（旧版 marker 对上就永远
       // 拿坏 so 重试）。只重试一次，仍失败按启动失败冷却。
-      if (!retriedBadSo && _looksLikeBadSo(e)) {
+      if (!retriedStart && _looksLikeBadSo(e)) {
         debugPrint('[node] so 加载失败，清理解压后重试一次: $e');
         await _invalidateExtraction();
-        return _startInner(gen, retriedBadSo: true);
+        return _startInner(gen, retriedStart: true);
       }
       _recordStartFailure();
       if (e is NodeUnavailable) rethrow;
@@ -659,12 +778,10 @@ abstract final class _NodeEngineProcess {
   }
 
   static bool _looksLikeBadSo(Object e) {
+    // 只认加载失败的明确特征：裸 'libnode' 会把路径/进程竞态
+    // 类错误误判成坏 so、删文件重解压（审计中等项）。
     final t = '$e';
-    return t.contains('UnsatisfiedLink') ||
-        t.contains('dlopen') ||
-        t.contains('libnode') ||
-        t.contains('libdshengine') ||
-        t.contains('stale node process');
+    return t.contains('UnsatisfiedLink') || t.contains('dlopen');
   }
 
   static Future<void> _invalidateExtraction() async {
@@ -677,11 +794,8 @@ abstract final class _NodeEngineProcess {
         if (f.existsSync()) f.deleteSync();
       }
     } catch (_) {}
-    // 先解绑坏进程，下一轮 ensure 才能拉新进程
-    try {
-      await _channel.invokeMethod<Object?>('stop')
-          .timeout(const Duration(seconds: 3));
-    } catch (_) {}
+    // 先解绑坏进程，下一轮 ensure 才能拉新进程（经 stop 门串行）
+    await _enqueueStop();
   }
 
   static void _recordStartFailure() {
@@ -752,27 +866,57 @@ abstract final class _NodeEngineProcess {
     throw NodeUnavailable('Node 进程就绪超时: $lastError');
   }
 
+  /// 单行响应上限：proxy body base64 上限 64MB，行长封顶
+  /// 96M 字符——源返回无界大结果时 LineSplitter 无上限累积
+  /// 会把主进程撑 OOM（审计中等项），超限按进程死亡回收。
+  static const _maxLineChars = 96 * 1024 * 1024;
+
   static void _attachReader(Socket socket) {
-    _sub = socket
-        .cast<List<int>>()
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(
-      (line) {
+    final parts = <String>[];
+    var buffered = 0;
+    void handleLine(String line) {
+      if (!identical(_socket, socket)) return;
+      if (line.trim().isEmpty) return;
+      final m = JsonUtils.parseMap(line);
+      final id = (m?['id'] as num?)?.toInt();
+      if (m == null || id == null) return;
+      final completer = _pending.remove(id);
+      if (completer == null || completer.isCompleted) return;
+      if (m['ok'] == true) {
+        final result = m['result'];
+        completer
+            .complete(result is Map ? Map<String, dynamic>.from(result) : {});
+      } else {
+        completer.completeError(
+            NodeCallException(m['error']?.toString() ?? 'Node 调用失败'));
+      }
+    }
+
+    _sub = socket.cast<List<int>>().transform(utf8.decoder).listen(
+      (chunk) {
         if (!identical(_socket, socket)) return;
-        if (line.trim().isEmpty) return;
-        final m = JsonUtils.parseMap(line);
-        final id = (m?['id'] as num?)?.toInt();
-        if (m == null || id == null) return;
-        final completer = _pending.remove(id);
-        if (completer == null || completer.isCompleted) return;
-        if (m['ok'] == true) {
-          final result = m['result'];
-          completer.complete(
-              result is Map ? Map<String, dynamic>.from(result) : {});
-        } else {
-          completer.completeError(
-              NodeCallException(m['error']?.toString() ?? 'Node 调用失败'));
+        var rest = chunk;
+        while (true) {
+          final idx = rest.indexOf('\n');
+          if (idx < 0) {
+            parts.add(rest);
+            buffered += rest.length;
+            break;
+          }
+          parts.add(rest.substring(0, idx));
+          handleLine(parts.join());
+          parts.clear();
+          buffered = 0;
+          rest = rest.substring(idx + 1);
+          if (rest.isEmpty) break;
+        }
+        if (buffered > _maxLineChars) {
+          debugPrint('[node] 响应行超上限，杀 :node 进程重建');
+          parts.clear();
+          buffered = 0;
+          _teardown(const NodeProcessDied('Node 响应过大，已重置引擎'),
+              only: socket);
+          unawaited(_enqueueStop());
         }
       },
       onError: (Object e) => _onSocketDead(socket, 'socket error: $e'),
@@ -861,6 +1005,14 @@ abstract final class _NodeEngineProcess {
         await file.writeAsString(text, flush: true);
       }
     }
+    // 旧版 hooks 配置落盘含明文验证头：新版只走内存通道，
+    // 残留文件见一次删一次（审计中等项）。
+    final legacyHooksConfig = File('${dir.path}/hooks-config.json');
+    if (legacyHooksConfig.existsSync()) {
+      try {
+        legacyHooksConfig.deleteSync();
+      } catch (_) {}
+    }
     return (dir: dir.path, scriptPath: '${dir.path}/spider_bridge.mjs');
   }
 
@@ -925,3 +1077,6 @@ abstract final class _NodeEngineProcess {
 /// 应用退出清算入口（AppShutdown 调用；未启动/桌面为 no-op）。
 Future<void> shutdownNodeEngine() =>
     _NodeEngineProcess.shutdown(permanent: true);
+
+/// 双击退出退后台后用户重开的复活入口（AppShutdown 回前台调用）。
+void reviveNodeEngine() => _NodeEngineProcess.revive();

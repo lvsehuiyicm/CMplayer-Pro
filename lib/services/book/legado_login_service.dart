@@ -95,10 +95,17 @@ abstract final class LegadoLoginService {
       return s == 'true' || s == '1' || s == 'ok' || s == 'success';
     }
     if (result is Map) {
-      // {code:200} / {success:true} 形态
+      // {code:200} / {success:true} 形态；明确失败标记
+      // 优先，{code:200, success:false} 不算成功
+      if (result['success'] == false) return false;
       if (result['success'] == true) return true;
       final code = result['code'];
-      if (code is num && code >= 200 && code < 300) return true;
+      if (code is num && code >= 200 && code < 300) {
+        return !_looksLikeErrorText(
+          '${result['msg'] ?? ''} ${result['message'] ?? ''} '
+          '${result['error'] ?? ''}',
+        );
+      }
     }
     return false;
   }
@@ -106,6 +113,23 @@ abstract final class LegadoLoginService {
   /// loginCheckJs 结果判定：明确真值算；返回页面文本的
   /// 脚本（取到用户名/个人页 HTML）文本非空且不带登录
   /// 表单标记才算，登录页 HTML/错误提示不算。
+  /// 错误/未登录文本判定（登录脚本返回的提示、检查脚本
+  /// 取到的页面文本共用）：命中即不是登录成功证据。
+  static bool _looksLikeErrorText(String raw) {
+    final s = raw.trim().toLowerCase();
+    if (s.isEmpty) return false;
+    const markers = [
+      '请登录', '请先登录', '未登录', '登录失败', '密码错误',
+      '密码不正确', '账号不存在', '用户不存在', '验证码错误',
+      '验证码不正确', '登录过期', '会话过期', '无权访问',
+      '没有权限', '操作失败', '请求失败', 'login required',
+      'login failed', 'incorrect password', 'invalid password',
+      'invalid credentials', 'unauthorized', 'access denied',
+      'not logged in', 'session expired',
+    ];
+    return markers.any(s.contains);
+  }
+
   static bool _checkOk(Object? result) {
     if (isTruthyResult(result)) return true;
     if (result is String) {
@@ -116,29 +140,61 @@ abstract final class LegadoLoginService {
       final lower = s.toLowerCase();
       final loginPage = lower.contains('type="password"') ||
           lower.contains("type='password'") ||
-          lower.contains('请登录') ||
-          lower.contains('请先登录') ||
-          lower.contains('未登录') ||
-          lower.contains('login required');
-      return !loginPage;
+          _looksLikeErrorText(s);
+      if (loginPage) return false;
+      // 长 HTML 不是确证：个人页与错误页/首页都长这样，
+      // 以前任意非登录页文本都算已登录（假阳性）。只认
+      // 短文本（用户名/昵称类）或带明确退出/个人中心
+      // 标记的页面
+      if (s.length <= 64 && !s.contains('<')) return true;
+      return lower.contains('退出登录') ||
+          lower.contains('个人中心') ||
+          lower.contains('我的书架') ||
+          lower.contains('logout') ||
+          lower.contains('sign out');
     }
     if (result is Map && result.isNotEmpty) {
+      // 任意非空 Map 不算（{error:...}/{msg:密码错误}
+      // 以前都判已登录）：只认成功码/成功标记/用户字段
+      if (result['success'] == false) return false;
       final code = result['code'];
-      if (code is num && code >= 400) return false;
-      return true;
+      if (code is num) return code >= 200 && code < 300;
+      if (_looksLikeErrorText(
+        '${result['msg'] ?? ''} ${result['message'] ?? ''} '
+        '${result['error'] ?? ''}',
+      )) {
+        return false;
+      }
+      return result.containsKey('username') ||
+          result.containsKey('userName') ||
+          result.containsKey('nickname') ||
+          result.containsKey('uid') ||
+          result.containsKey('userId');
     }
     return false;
   }
 
-  static String _loginSnapshot(LegadoSource source) {
+  /// 登录证据快照：登录头 + cookie 名集合。只认登录头
+  /// 变化或新增 cookie 名，存量 cookie 值轮换不算——
+  /// 登录失败站点也常轮换访客 session（审计假阳性）。
+  static ({String header, Set<String> cookieNames}) _loginSnapshot(
+    LegadoSource source,
+  ) {
     final vars = LegadoStateStore.varsFor(source.key);
-    final cookies = LegadoStateStore.cookiesSnapshot(source.key);
-    final keys = cookies.keys.toList()..sort();
-    return [
-      vars['__loginHeader'] ?? '',
-      vars['__cookie'] ?? '',
-      for (final k in keys) '$k=${cookies[k]}',
-    ].join('\n');
+    final names = <String>{};
+    void absorb(String cookie) {
+      for (final pair in cookie.split(';')) {
+        final i = pair.indexOf('=');
+        if (i > 0) names.add(pair.substring(0, i).trim());
+      }
+    }
+
+    absorb(vars['__cookie'] ?? '');
+    for (final cookie
+        in LegadoStateStore.cookiesSnapshot(source.key).values) {
+      absorb(cookie);
+    }
+    return (header: vars['__loginHeader'] ?? '', cookieNames: names);
   }
 
   /// 跑 loginUrl 的 JS 登录脚本（function login() 形态补调用）。
@@ -148,14 +204,23 @@ abstract final class LegadoLoginService {
   static Future<bool> runLoginJs(LegadoSource source) async {
     final before = _loginSnapshot(source);
     final result = await _eval(source, _loginScript(source.loginUrl));
-    var ok = isTruthyResult(result) || _loginSnapshot(source) != before;
-    if (!ok && source.loginCheckJs.trim().isNotEmpty) {
+    // 脚本明确返回错误文本：直接判失败，不看 cookie 变化
+    final errorText =
+        result is String && _looksLikeErrorText(result);
+    final after = _loginSnapshot(source);
+    var ok = !errorText &&
+        (isTruthyResult(result) ||
+            (after.header.isNotEmpty && after.header != before.header) ||
+            after.cookieNames.difference(before.cookieNames).isNotEmpty);
+    if (source.loginCheckJs.trim().isNotEmpty) {
+      // 源写了检查脚本就以它为准：cookie 新增/轮换只是
+      // 访客态时检查会拦下，不再绕过检查标已登录
       ok = await checkLogin(source) ?? false;
       return ok;
     }
     final vars = LegadoStateStore.varsFor(source.key);
     vars['__loggedIn'] = ok ? '1' : '';
-    LegadoStateStore.flush();
+    await LegadoStateStore.flushAsync();
     return ok;
   }
 
@@ -190,11 +255,11 @@ abstract final class LegadoLoginService {
       final result = await _eval(source, _stripJsTag(js));
       final ok = _checkOk(result);
       LegadoStateStore.varsFor(source.key)['__loggedIn'] = ok ? '1' : '';
-      LegadoStateStore.flush();
+      await LegadoStateStore.flushAsync();
       return ok;
     } catch (_) {
       LegadoStateStore.varsFor(source.key)['__loggedIn'] = '';
-      LegadoStateStore.flush();
+      await LegadoStateStore.flushAsync();
       return false;
     }
   }
@@ -203,13 +268,39 @@ abstract final class LegadoLoginService {
   /// cookie（[baseline] 为打开页前全局库该 host 存量），
   /// 有变化才标已登录；打开页面收到的访客 cookie 与基线
   /// 相同不算登录。返回是否标了已登录。
+  /// 地址 host 是否属于这个源（源站/登录页同域或子域）：
+  /// 登录跳转到陌生域名（广告/统计/第三方）收到的访客
+  /// cookie 不能标成本源已登录（审计假阳性）。
+  static bool _hostBelongsToSource(LegadoSource source, String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return false;
+    bool related(String other) =>
+        other.isNotEmpty &&
+        (host == other ||
+            host.endsWith('.$other') ||
+            other.endsWith('.$host'));
+    if (related(Uri.tryParse(source.url)?.host.toLowerCase() ?? '')) {
+      return true;
+    }
+    final login = source.loginUrl.trim();
+    if (login.startsWith('http')) {
+      return related(Uri.tryParse(login)?.host.toLowerCase() ?? '');
+    }
+    return false;
+  }
+
   static bool saveWebCookies(
     LegadoSource source,
     String url,
     String cookie, {
     Map<String, String> baseline = const {},
+    bool baselineKnown = true,
   }) {
     if (cookie.trim().isEmpty) return false;
+    if (!_hostBelongsToSource(source, url)) return false;
+    // 基线没取到（快照失败）时分不清访客 cookie 与登录
+    // cookie，不标已登录也不整份存入
+    if (!baselineKnown) return false;
     final current = <String, String>{};
     for (final pair in cookie.split(';')) {
       final i = pair.indexOf('=');
@@ -241,16 +332,15 @@ abstract final class LegadoLoginService {
   /// 打开浏览器/渲染又回收复活、串给同站其它源）。
   /// 账号密码保留（下次登录不用重填，要清在表单里删）。
   static Future<void> logout(LegadoSource source) async {
-    final hosts = <String>{
-      Uri.tryParse(source.url)?.host ?? '',
-      ...LegadoStateStore.cookieHosts(source.key),
-    };
+    // 只清全局库里值与本源罐一致的 cookie，同 host
+    // 其它源的登录态不连坐（审计中等项）
+    final owned = LegadoStateStore.cookiePairsByHost(source.key);
     final vars = LegadoStateStore.varsFor(source.key);
     vars['__loginHeader'] = '';
     vars['__loggedIn'] = '';
     LegadoStateStore.removeCookie(source.key);
-    LegadoStateStore.flush();
-    await LegadoWebView.clearCookiesForHosts(hosts);
+    await LegadoStateStore.flushAsync();
+    await LegadoWebView.clearOwnedCookies(owned);
   }
 
   /// 脚本里 java.getVerificationCode('图片地址') 的字面量地址，

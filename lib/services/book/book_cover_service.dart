@@ -122,8 +122,12 @@ abstract final class BookCoverService {
     final found = <String, BookCoverCandidate>{};
     final deadline = DateTime.now().add(budget);
     var next = 0;
+    // 作者未知时最高分只有书名全等 100 分，按 125 门槛
+    // 永远不够、每本都扫满全部源/预算（审计中等项）
+    final enoughScore = _norm(author).isEmpty ? 100 : 125;
     bool enough() =>
-        found.length >= want && found.values.any((c) => c.score >= 125);
+        found.length >= want &&
+        found.values.any((c) => c.score >= enoughScore);
     bool cancelled() => cancelToken?.isCancelled ?? false;
     Future<void> worker() async {
       while (!enough() && !cancelled() && DateTime.now().isBefore(deadline)) {
@@ -193,10 +197,11 @@ abstract final class BookCoverService {
   static Future<(List<int>, String)?> download(
     String url, {
     LegadoSource? source,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     try {
       final (bare, option) = LegadoHttp.splitOption(url);
-      final headers = <String, String>{
+      var headers = <String, String>{
         'User-Agent': _ua,
         'Accept': 'image/*,*/*;q=0.8',
         'Referer': source?.url ?? Uri.tryParse(bare)?.origin ?? '',
@@ -207,6 +212,7 @@ abstract final class BookCoverService {
             source,
             bare,
             referer: source.url,
+            cancelToken: cancelToken,
           ),
         );
         if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
@@ -218,7 +224,6 @@ abstract final class BookCoverService {
         optHeaders.forEach((k, v) {
           final key = k.toString();
           if (key.toLowerCase() == 'cookie' && headers['Cookie'] != null) {
-            // 选项 Cookie 垫底、登录罐同名覆盖
             headers['Cookie'] = LegadoStateStore.mergeCookieHeader(
               v.toString(),
               headers['Cookie']!,
@@ -228,17 +233,58 @@ abstract final class BookCoverService {
           }
         });
       }
-      final resp = await _dio.get<List<int>>(
-        bare,
-        options: Options(headers: headers),
-      );
-      final bytes = resp.data ?? const <int>[];
-      if (bytes.length < 1024 || bytes.length > 8 * 1024 * 1024) {
-        return null;
+      // 手动跟重定向：跳到陌生 host（CDN）时剥掉 Cookie/
+      // Authorization，登录态不跟过去；流式限长 8MB
+      var current = bare;
+      for (var hop = 0; hop <= 6; hop++) {
+        if (cancelToken?.isCancelled ?? false) return null;
+        final dioCancel = CancelToken();
+        if (cancelToken != null) {
+          unawaited(cancelToken.onCancel.then((_) {
+            if (!dioCancel.isCancelled) dioCancel.cancel('cancelled');
+          }));
+        }
+        final resp = await _dio.get<ResponseBody>(
+          current,
+          cancelToken: dioCancel,
+          options: Options(
+            headers: headers,
+            responseType: ResponseType.stream,
+            followRedirects: false,
+            validateStatus: (st) => st != null && st < 500,
+          ),
+        );
+        final status = resp.statusCode ?? 0;
+        final location = resp.headers.value('location') ?? '';
+        if (status >= 300 && status < 400 && location.isNotEmpty) {
+          if (!dioCancel.isCancelled) dioCancel.cancel('redirect');
+          final next = Uri.parse(current).resolve(location).toString();
+          if (Uri.tryParse(next)?.host != Uri.tryParse(current)?.host) {
+            headers = {
+              for (final e in headers.entries)
+                if (!const {'cookie', 'authorization'}
+                    .contains(e.key.toLowerCase()))
+                  e.key: e.value,
+            };
+          }
+          current = next;
+          continue;
+        }
+        if (status >= 400) return null;
+        final bytes = <int>[];
+        await for (final chunk in resp.data!.stream) {
+          bytes.addAll(chunk);
+          if (bytes.length > 8 * 1024 * 1024) {
+            if (!dioCancel.isCancelled) dioCancel.cancel('too large');
+            return null;
+          }
+        }
+        if (bytes.length < 1024) return null;
+        final ext = _imageExt(bytes);
+        if (ext == null) return null;
+        return (bytes, ext);
       }
-      final ext = _imageExt(bytes);
-      if (ext == null) return null;
-      return (bytes, ext);
+      return null;
     } catch (_) {
       return null;
     }
@@ -276,10 +322,20 @@ abstract final class BookCoverService {
     NovelShelfItem item,
     BookCoverCandidate candidate, {
     bool manual = false,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
-    final got = await download(candidate.coverUrl, source: candidate.source);
-    if (got == null) return '';
-    final current = NovelDownloadService.to.items[item.key];
+    final service = NovelDownloadService.to;
+    final gen = service.generationOf(item.key);
+    bool stale() =>
+        gen != service.generationOf(item.key) ||
+        !service.items.containsKey(item.key);
+    final got = await download(
+      candidate.coverUrl,
+      source: candidate.source,
+      cancelToken: cancelToken,
+    );
+    if (got == null || stale()) return '';
+    final current = service.items[item.key];
     if (current == null) return '';
     if (!manual &&
         (current.vodPic.isNotEmpty || current.site['coverManual'] == true)) {
@@ -287,16 +343,54 @@ abstract final class BookCoverService {
     }
     final (bytes, ext) = got;
     final stamp = DateTime.now().millisecondsSinceEpoch;
+    final dir = NovelDownloadService.bookDir(item.key);
     final file = File(
       path.join(
-        NovelDownloadService.bookDir(item.key).path,
+        dir.path,
         manual ? 'cover_manual_$stamp.$ext' : 'cover_net.$ext',
       ),
     );
+    final oldPic = current.vodPic;
     await file.writeAsBytes(bytes, flush: true);
+    if (stale()) {
+      // 写盘期间被删/换代：删掉刚写的封面，不给同 key
+      // 重新入架的新书串旧封面、不把已删文件夹写回
+      try {
+        if (!service.items.containsKey(item.key) &&
+            file.existsSync()) {
+          await file.delete();
+          if (dir.existsSync() && dir.listSync().isEmpty) {
+            await dir.delete();
+          }
+        }
+      } catch (_) {}
+      return '';
+    }
     current.vodPic = 'file://${file.path}';
     if (manual) current.site['coverManual'] = true;
-    NovelDownloadService.to.upsertShelfItem(current);
+    service.upsertShelfItem(current);
+    // 清理旧封面文件：手动封面每次带新时间戳，旧图不清
+    // 会在书文件夹里越积越多（审计小项）；只删书文件夹
+    // 内的 cover_manual_*/cover_net.*，不动用户其它文件
+    try {
+      for (final e in dir.listSync()) {
+        if (e is! File || e.path == file.path) continue;
+        final name = path.basename(e.path);
+        if (name.startsWith('cover_manual_') ||
+            (manual && name.startsWith('cover_net.')) ||
+            (!manual && name.startsWith('cover_net.'))) {
+          await e.delete();
+        }
+      }
+      if (oldPic.startsWith('file://')) {
+        final oldPath = oldPic.substring(7);
+        if (oldPath != file.path &&
+            path.isWithin(dir.path, oldPath) &&
+            File(oldPath).existsSync()) {
+          await File(oldPath).delete();
+        }
+      }
+    } catch (_) {}
     return current.vodPic;
   }
 
@@ -305,8 +399,10 @@ abstract final class BookCoverService {
   /// 调用方不要在 build 里直接调（查盘），post-frame 调。
   static void ensureForShelfItems(List<NovelShelfItem> items) {
     for (final item in items) {
-      if (item.site['coverManual'] == true) continue;
-      // 封面路径失效（改下载目录/文件被清）当无封面重新补，不留死书脊
+      // 封面路径失效（改下载目录/文件被清）：先按文件名
+      // 在当前书文件夹里找同名图（改目录后绝对路径变了
+      // 图还在），找不到当无封面重新补——手动封面失效
+      // 也不能永久书脊，清掉手动标记让自动补接手
       if (item.vodPic.startsWith('file://')) {
         String fp;
         try {
@@ -314,8 +410,22 @@ abstract final class BookCoverService {
         } catch (_) {
           fp = item.vodPic.substring(7);
         }
-        if (!File(fp).existsSync()) item.vodPic = '';
+        if (!File(fp).existsSync()) {
+          final rebased = File(path.join(
+            NovelDownloadService.bookDirPath(item.key),
+            path.basename(fp),
+          ));
+          if (rebased.existsSync() && rebased.lengthSync() > 100) {
+            item.vodPic = 'file://${rebased.path}';
+            NovelDownloadService.to.upsertShelfItem(item);
+          } else {
+            item.vodPic = '';
+            item.site.remove('coverManual');
+            NovelDownloadService.to.upsertShelfItem(item);
+          }
+        }
       }
+      if (item.site['coverManual'] == true) continue;
       if (item.vodPic.isNotEmpty) continue;
       if (_inFlight.contains(item.key)) continue;
       final failed = _failedAt[item.key];
@@ -337,6 +447,14 @@ abstract final class BookCoverService {
       _running++;
       unawaited(() async {
         try {
+          // 排队期间被删/换代（同 key 重新入架）：旧条目
+          // 的预取直接放弃，不把旧封面写回新书文件夹
+          if (!identical(
+            NovelDownloadService.to.items[item.key],
+            item,
+          )) {
+            return;
+          }
           if (item.vodPic.isNotEmpty || item.site['coverManual'] == true) {
             return;
           }
@@ -346,6 +464,12 @@ abstract final class BookCoverService {
             return;
           }
           if (item.format == 'pdf' && await _pdfFirstPageCover(item)) {
+            return;
+          }
+          if (!identical(
+            NovelDownloadService.to.items[item.key],
+            item,
+          )) {
             return;
           }
           final list = await candidates(
@@ -398,11 +522,22 @@ abstract final class BookCoverService {
       );
       final bytes = image?.bytes;
       if (bytes == null || bytes.length < 100) return false;
+      if (!identical(NovelDownloadService.to.items[item.key], item)) {
+        return false; // 渲染期间被删/换代，不写回文件夹
+      }
       final file = File(path.join(
         NovelDownloadService.bookDir(item.key).path,
         'cover.jpg',
       ));
       await file.writeAsBytes(bytes, flush: true);
+      if (!identical(NovelDownloadService.to.items[item.key], item)) {
+        try {
+          if (!NovelDownloadService.to.items.containsKey(item.key)) {
+            await file.delete();
+          }
+        } catch (_) {}
+        return false;
+      }
       item.vodPic = 'file://${file.path}';
       NovelDownloadService.to.upsertShelfItem(item);
       return true;
@@ -433,7 +568,8 @@ abstract final class BookCoverService {
       cancelToken: cancelToken,
     );
     for (final c in list.take(3)) {
-      final got = await download(c.coverUrl, source: c.source);
+      final got = await download(c.coverUrl,
+          source: c.source, cancelToken: cancelToken);
       if (got == null) continue;
       book.coverUrl = c.coverUrl;
       final item =
@@ -441,7 +577,7 @@ abstract final class BookCoverService {
       if (item != null &&
           item.vodPic.isEmpty &&
           item.site['coverManual'] != true) {
-        await applyToShelf(item, c);
+        await applyToShelf(item, c, cancelToken: cancelToken);
       }
       return book.coverUrl;
     }

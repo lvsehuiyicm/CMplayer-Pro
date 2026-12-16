@@ -81,10 +81,14 @@ class _BookSourceLoginPageState extends State<BookSourceLoginPage> {
         url,
         options: Options(
           responseType: ResponseType.bytes,
+          connectTimeout: const Duration(seconds: 10),
           receiveTimeout: const Duration(seconds: 15),
           headers: headers,
         ),
       );
+      if ((resp.data?.length ?? 0) > 2 * 1024 * 1024) {
+        throw '验证码图过大';
+      }
       final setCookie = resp.headers['set-cookie'];
       if (setCookie != null && setCookie.isNotEmpty) {
         LegadoStateStore.absorbSetCookie(_source.key, url, setCookie);
@@ -313,16 +317,19 @@ class _BookWebLoginPageState extends State<_BookWebLoginPage> {
     unawaited(_captureBaseline());
   }
 
-  Future<Map<String, String>> _cookiesOf(String url) async {
+  /// 取 cookie 现状：失败返回 null 与空库区分——基线
+  /// 没取到时不能把访客 cookie 当登录证据（假阳性）
+  Future<Map<String, String>?> _cookiesOf(String url) async {
     try {
-      final list =
-          await iaw.CookieManager.instance().getCookies(url: iaw.WebUri(url));
+      final list = await iaw.CookieManager.instance()
+          .getCookies(url: iaw.WebUri(url))
+          .timeout(const Duration(seconds: 3));
       return {
         for (final c in list)
           if (c.name.isNotEmpty) c.name: c.value.toString(),
       };
     } catch (_) {
-      return const {};
+      return null;
     }
   }
 
@@ -333,7 +340,8 @@ class _BookWebLoginPageState extends State<_BookWebLoginPage> {
     }) {
       final host = Uri.tryParse(url)?.host ?? '';
       if (host.isEmpty || _baseline.containsKey(host)) continue;
-      _baseline[host] = await _cookiesOf(url);
+      final snapshot = await _cookiesOf(url);
+      if (snapshot != null) _baseline[host] = snapshot;
     }
     if (mounted) setState(() => _baselineReady = true);
   }
@@ -341,7 +349,7 @@ class _BookWebLoginPageState extends State<_BookWebLoginPage> {
   Future<bool> _harvest(String url) async {
     if (url.isEmpty) return false;
     final current = await _cookiesOf(url);
-    if (current.isEmpty) return false;
+    if (current == null || current.isEmpty) return false;
     final host = Uri.tryParse(url)?.host ?? '';
     final cookie =
         current.entries.map((e) => '${e.key}=${e.value}').join('; ');
@@ -350,6 +358,7 @@ class _BookWebLoginPageState extends State<_BookWebLoginPage> {
       url,
       cookie,
       baseline: _baseline[host] ?? const {},
+      baselineKnown: _baseline.containsKey(host),
     );
   }
 

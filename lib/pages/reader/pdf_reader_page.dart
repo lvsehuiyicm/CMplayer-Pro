@@ -4,6 +4,7 @@ import 'dart:io' show File;
 
 import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
 import 'package:ds_player/services/book/reader_extras_service.dart';
+import 'package:ds_player/services/book/reader_tts_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
 
@@ -41,6 +42,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   @override
   void initState() {
     super.initState();
+    // PDF 无听书控制条：停掉小说听书残留
+    unawaited(ReaderTtsService.instance.stop());
     _page = widget.item.lastReadChapter + 1;
     _totalPages = widget.item.chapterTotal;
     unawaited(_open());
@@ -260,15 +263,14 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   }
 
   Future<void> _addBookmark() async {
-    final marks = NovelDownloadService.loadBookmarks(widget.item.key)
-      ..add({
-        'chapter': _page - 1,
-        'ratio': 0,
-        'label': '第 $_page 页',
-        'time': DateTime.now().millisecondsSinceEpoch,
-      });
-    await NovelDownloadService.saveBookmarks(widget.item.key, marks);
-    SmartDialog.showToast('书签已添加');
+    final added =
+        await NovelDownloadService.addBookmark(widget.item.key, {
+      'chapter': _page - 1,
+      'ratio': 0,
+      'label': '第 $_page 页',
+      'time': DateTime.now().millisecondsSinceEpoch,
+    });
+    SmartDialog.showToast(added ? '书签已添加' : '这一页已有书签');
   }
 
   Future<void> _addNote() async {
@@ -365,6 +367,9 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         toolbarHeight: 48,
         titleSpacing: 0,
         leading: IconButton(
+            style: IconButton.styleFrom(
+                minimumSize: const Size(40, 48),
+                padding: EdgeInsets.zero),
           icon: const Icon(Icons.arrow_back),
           onPressed: Get.back,
         ),
@@ -376,11 +381,17 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         ),
         actions: [
           IconButton(
+            style: IconButton.styleFrom(
+                minimumSize: const Size(40, 48),
+                padding: EdgeInsets.zero),
             icon: const Icon(Icons.bookmark_add_outlined),
             tooltip: '加书签',
             onPressed: () => unawaited(_addBookmark()),
           ),
           IconButton(
+            style: IconButton.styleFrom(
+                minimumSize: const Size(40, 48),
+                padding: EdgeInsets.zero),
             icon: const Icon(Icons.bookmarks_outlined),
             tooltip: '书签列表',
             onPressed: () => unawaited(showBookmarksSheet(
@@ -399,28 +410,41 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
             )),
           ),
           IconButton(
+            style: IconButton.styleFrom(
+                minimumSize: const Size(40, 48),
+                padding: EdgeInsets.zero),
             icon: const Icon(Icons.note_add_outlined),
             tooltip: '写笔记',
             onPressed: () => unawaited(_addNote()),
           ),
           IconButton(
+            style: IconButton.styleFrom(
+                minimumSize: const Size(40, 48),
+                padding: EdgeInsets.zero),
             icon: const Icon(Icons.sticky_note_2_outlined),
             tooltip: '笔记列表',
             onPressed: _showNotes,
           ),
           IconButton(
+            style: IconButton.styleFrom(
+                minimumSize: const Size(40, 48),
+                padding: EdgeInsets.zero),
             icon: const Icon(Icons.tune_outlined),
             tooltip: '设置',
             onPressed: () => unawaited(_showSettings()),
           ),
           if (_controller != null)
             IconButton(
+            style: IconButton.styleFrom(
+                minimumSize: const Size(40, 48),
+                padding: EdgeInsets.zero),
               icon: const Icon(Icons.list_alt_outlined),
               tooltip: '目录 / 跳页',
               onPressed: () =>
                   unawaited(_showTocAndJump(_controller!)),
             ),
-          if (_totalPages > 0)
+          if (_totalPages > 0 &&
+              MediaQuery.sizeOf(context).width >= 430)
             Center(
               child: Padding(
                 padding: const EdgeInsets.only(right: 16),
@@ -507,8 +531,18 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                 ),
               ),
               Text(
-                _totalPages > 0 ? '第 $_page / $_totalPages 页' : '第 $_page 页',
-                style: TextStyle(fontSize: 13, color: AppColors.text2),
+                // 拖动中显示目标页（旧版恒显当前页，拖到哪看不见）
+                _totalPages > 0
+                    ? '第 ${_dragPage ?? _page} / $_totalPages 页'
+                    : '第 ${_dragPage ?? _page} 页',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: _dragPage != null
+                      ? AppColors.primary
+                      : AppColors.text2,
+                  fontWeight:
+                      _dragPage != null ? FontWeight.w600 : null,
+                ),
               ),
               Expanded(
                 child: TextButton(

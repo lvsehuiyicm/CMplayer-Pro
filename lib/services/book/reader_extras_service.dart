@@ -82,7 +82,7 @@ static int rulesRevision = 0;
 // ===== 划线 / 笔记 =====
 
 static File _annotationsFile(String bookKey) => File(
-path.join(NovelDownloadService.bookDir(bookKey).path,
+path.join(NovelDownloadService.bookDirPath(bookKey),
 'annotations.json'));
 
 static List<ReaderAnnotation> loadAnnotations(String bookKey) {
@@ -106,8 +106,21 @@ if (e is Map) ReaderAnnotation.fromJson(e.cast<String, dynamic>()),
 return const [];
 }
 
-static Future<void> saveAnnotations(
+// 划线写串行链（按书）：load-改-save 并发（连点划线、
+// 划线与删笔记同时）旧版互相覆盖丢划线
+static final Map<String, Future<void>> _annotationChains = {};
+
+static Future<T> _serializeAnnotations<T>(
+String bookKey, Future<T> Function() action) {
+final prev = _annotationChains[bookKey]?? Future<void>.value();
+final run = prev.then((_) => action());
+_annotationChains[bookKey] = run.then((_) {}, onError: (_) {});
+return run;
+}
+
+static Future<void> _saveAnnotationsUnlocked(
 String bookKey, List<ReaderAnnotation> list) async {
+await NovelDownloadService.waitRootMove();
 final file = _annotationsFile(bookKey);
 if (!file.parent.existsSync()) {
 file.parent.createSync(recursive: true);
@@ -117,12 +130,27 @@ await NovelDownloadService.writeJsonListAtomic(
 file, jsonEncode([for (final a in list) a.toJson()]));
 }
 
+static Future<void> saveAnnotations(
+String bookKey, List<ReaderAnnotation> list) =>
+_serializeAnnotations(
+bookKey, () => _saveAnnotationsUnlocked(bookKey, list));
+
 static Future<ReaderAnnotation> addAnnotation(
 String bookKey, {
 required int chapter,
 required String quote,
 String note = '',
-}) async {
+}) {
+return _serializeAnnotations(bookKey, () async {
+final existing = loadAnnotations(bookKey);
+// 去重：同章同 quote 同笔记连点不堆重复划线
+for (final a in existing) {
+if (a.chapter == chapter &&
+a.quote == quote.trim() &&
+a.note == note.trim()) {
+return a;
+}
+}
 final now = DateTime.now().millisecondsSinceEpoch;
 final item = ReaderAnnotation(
 id: '${now}_${quote.hashCode}',
@@ -131,13 +159,15 @@ quote: quote.trim(),
 note: note.trim(),
 time: now,
 );
-await saveAnnotations(bookKey, [...loadAnnotations(bookKey), item]);
+await _saveAnnotationsUnlocked(bookKey, [...existing, item]);
 return item;
+});
 }
 
 static Future<void> removeAnnotation(String bookKey, String id) =>
-saveAnnotations(bookKey,
-loadAnnotations(bookKey).where((a) => a.id!= id).toList());
+_serializeAnnotations(bookKey, () => _saveAnnotationsUnlocked(
+bookKey,
+loadAnnotations(bookKey).where((a) => a.id!= id).toList()));
 
 /// 笔记导出文本（复制到剪贴板用）
 static String exportAnnotations(

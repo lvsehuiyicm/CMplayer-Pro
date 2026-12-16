@@ -1,6 +1,6 @@
 import 'package:ds_player/utils/box_backup.dart';
 import 'package:ds_player/utils/json_utils.dart';
-import 'dart:async' show TimeoutException, unawaited;
+import 'dart:async' show Completer, TimeoutException, unawaited;
 import 'dart:convert' show jsonEncode, utf8;
 import 'dart:io' show Directory, File;
 
@@ -216,6 +216,25 @@ class NovelDownloadService extends GetxService {
   /// 在途任务完成信号（改目录前等它真正退出，防搬移中写回旧目录）
   Future<void>? _runningDone;
 
+  /// 书代次：删除/清空/改目录时 +1。后台预取封面/预取
+  /// 章节/本地封面提取在写盘前核对代次，删后同 key 重新
+  /// 入架也不会把旧书的封面/章节串进新书（审计严重项）
+  final Map<String, int> _bookGen = {};
+  int generationOf(String key) => _bookGen[key] ?? 0;
+  void _bumpGeneration(String key) =>
+      _bookGen[key] = generationOf(key) + 1;
+
+  /// 改下载目录进行中：书文件夹写入口（章节 meta/书签/
+  /// 字体/划线）等它完成再写，防搬移期写回旧目录复活
+  /// 旧文件夹/丢数据（审计严重项：搬移期写竞态）
+  static Completer<void>? _rootMoveGate;
+  static Future<void> waitRootMove() async {
+    final gate = _rootMoveGate;
+    if (gate != null) await gate.future;
+  }
+
+  static bool get rootMoving => _rootMoveGate != null;
+
   int _genOf(String key) => _taskGen[key] ?? 0;
   void _cancelTask(String key) {
     _taskGen[key] = _genOf(key) + 1;
@@ -247,11 +266,16 @@ class NovelDownloadService extends GetxService {
           ? key
           : 'k_${sha1.convert(utf8.encode(key))}';
 
-  /// 正文目录：`<下载根目录>/<key>`（每书一文件夹）
-  static Directory bookDir(String key) {
-    final dir =
-        Directory(path.join(downloadRootPath, dirNameForKey(key)));
-    if (!dir.existsSync()) dir.createSync(recursive: true);
+  /// 正文目录路径（不建目录，纯读路径用它，防删书后
+  /// 读一次就把空文件夹写回成孤儿目录）
+  static String bookDirPath(String key) =>
+      path.join(downloadRootPath, dirNameForKey(key));
+
+  /// 正文目录：`<下载根目录>/<key>`（每书一文件夹）。
+  /// [create]=false 只给路径不建目录（读路径用）。
+  static Directory bookDir(String key, {bool create = true}) {
+    final dir = Directory(bookDirPath(key));
+    if (create && !dir.existsSync()) dir.createSync(recursive: true);
     return dir;
   }
 
@@ -286,75 +310,123 @@ class NovelDownloadService extends GetxService {
       throw '新目录不能放在旧下载目录里面，也不能把旧目录包含进去，'
           '请选一个不相干的文件夹';
     }
-    // 停队并取消在途：等正在跑的那章真正退出再搬，防它 await
-    // 回来把章节写回旧目录（搬完又冒出旧文件夹/丢章）
-    for (final key in items.keys.toList()) {
-      _cancelTask(key);
-      final item = items[key];
-      if (item != null && item.status == 'downloading') {
-        item.status = 'paused';
-        _persist(item);
-      }
-    }
-    _queue.clear();
-    final running = _runningDone;
-    if (running != null) {
-      try {
-        await running;
-      } catch (_) {}
-    }
-    final moved = <(Directory, Directory)>[];
+    if (_rootMoveGate != null) throw '正在改下载目录，请等它完成';
+    final gate = Completer<void>();
+    _rootMoveGate = gate;
     try {
-      Directory(target).createSync(recursive: true);
-      // 写探针：选的目录不可写当场报，不等下载时才炸
-      File(path.join(target, '.cm_write_test'))
-        ..writeAsStringSync('1')
-        ..deleteSync();
-      // 只搬书架里每本书自己的文件夹：自选目录里用户放的其它
-      // 文件/文件夹一律不动（旧版把根下全部子文件夹都搬走）
-      for (final key in items.keys) {
-        final src = Directory(path.join(oldRoot, dirNameForKey(key)));
-        if (!src.existsSync()) continue;
-        final dest =
-            Directory(path.join(target, dirNameForKey(key)));
-        if (dest.existsSync()) {
-          throw '新目录里已有同名文件夹 ${dirNameForKey(key)}，未搬动';
+      // 停队并取消在途：等正在跑的那章真正退出再搬，防它 await
+      // 回来把章节写回旧目录（搬完又冒出旧文件夹/丢章）；
+      // 代次 +1 让后台封面/章节预取写盘前自弃
+      for (final key in items.keys.toList()) {
+        _cancelTask(key);
+        _bumpGeneration(key);
+        final item = items[key];
+        if (item != null && item.status == 'downloading') {
+          item.status = 'paused';
+          _persist(item);
         }
-        try {
-          src.renameSync(dest.path);
-        } catch (_) {
-          // 跨存储 rename 不行就复制后删；复制中途失败清掉半成品
-          try {
-            await _copyTree(src, dest);
-          } catch (_) {
-            try {
-              if (dest.existsSync()) {
-                await dest.delete(recursive: true);
-              }
-            } catch (_) {}
-            rethrow;
-          }
-          await src.delete(recursive: true);
-        }
-        moved.add((dest, src));
       }
-    } catch (err) {
-      for (final (dest, back) in moved.reversed) {
+      _queue.clear();
+      final running = _runningDone;
+      if (running != null) {
         try {
-          if (dest.existsSync() && !back.existsSync()) {
-            try {
-              dest.renameSync(back.path);
-            } catch (_) {
-              await _copyTree(dest, back);
-              await dest.delete(recursive: true);
-            }
-          }
+          await running;
         } catch (_) {}
       }
-      rethrow;
+      final moved = <(Directory, Directory)>[];
+      try {
+        Directory(target).createSync(recursive: true);
+        // 写探针：唯一文件名独占创建，只删自己这份——固定名
+        // .cm_write_test 会删掉用户同名文件（审计严重项）
+        final probe = File(path.join(
+          target,
+          '.cm_write_test_${DateTime.now().microsecondsSinceEpoch}'
+          '_${identityHashCode(this)}',
+        ));
+        try {
+          probe.createSync(exclusive: true);
+          probe.writeAsStringSync('1', flush: true);
+        } finally {
+          try {
+            if (probe.existsSync()) probe.deleteSync();
+          } catch (_) {}
+        }
+        // 预检全部目标：任一同名文件夹存在就整批不搬，
+        // 不搬一半才发现冲突再回滚
+        for (final key in items.keys) {
+          final src = Directory(path.join(oldRoot, dirNameForKey(key)));
+          if (!src.existsSync()) continue;
+          final dest = Directory(path.join(target, dirNameForKey(key)));
+          if (dest.existsSync()) {
+            throw '新目录里已有同名文件夹 ${dirNameForKey(key)}，未搬动';
+          }
+        }
+        // 只搬书架里每本书自己的文件夹：自选目录里用户放的其它
+        // 文件/文件夹一律不动（旧版把根下全部子文件夹都搬走）
+        for (final key in items.keys) {
+          final src = Directory(path.join(oldRoot, dirNameForKey(key)));
+          if (!src.existsSync()) continue;
+          final dest =
+              Directory(path.join(target, dirNameForKey(key)));
+          if (dest.existsSync()) {
+            throw '新目录里已有同名文件夹 ${dirNameForKey(key)}，未搬动';
+          }
+          try {
+            src.renameSync(dest.path);
+          } catch (_) {
+            // 跨存储 rename 不行就复制后删；复制中途失败清掉半成品
+            try {
+              await _copyTree(src, dest);
+            } catch (_) {
+              try {
+                if (dest.existsSync()) {
+                  await dest.delete(recursive: true);
+                }
+              } catch (_) {}
+              rethrow;
+            }
+            await src.delete(recursive: true);
+          }
+          moved.add((dest, src));
+        }
+      } catch (err) {
+        for (final (dest, back) in moved.reversed) {
+          try {
+            if (dest.existsSync() && !back.existsSync()) {
+              try {
+                dest.renameSync(back.path);
+              } catch (_) {
+                await _copyTree(dest, back);
+                await dest.delete(recursive: true);
+              }
+            }
+          } catch (_) {}
+        }
+        rethrow;
+      }
+      Pref.setBookDownloadDir(newRoot.trim());
+      // 条目里 file:// 封面是绝对路径：随目录搬移改写到
+      // 新根，手动封面不因改目录永久变书脊（审计严重项）
+      for (final item in items.values) {
+        final pic = item.vodPic;
+        if (!pic.startsWith('file://')) continue;
+        String fp;
+        try {
+          fp = Uri.parse(pic).toFilePath();
+        } catch (_) {
+          fp = pic.substring(7);
+        }
+        if (path.isWithin(oldNorm, path.normalize(fp))) {
+          final rel = path.relative(path.normalize(fp), from: oldNorm);
+          item.vodPic = 'file://${path.join(targetNorm, rel)}';
+          _persist(item);
+        }
+      }
+      items.refresh();
+    } finally {
+      _rootMoveGate = null;
+      if (!gate.isCompleted) gate.complete();
     }
-    Pref.setBookDownloadDir(newRoot.trim());
-    items.refresh();
   }
 
   static Future<void> _copyTree(Directory src, Directory dest) async {
@@ -372,10 +444,10 @@ class NovelDownloadService extends GetxService {
   }
 
   static File chapterFile(String key, int index) =>
-      File(path.join(bookDir(key).path, '$index.txt'));
+      File(path.join(bookDirPath(key), '$index.txt'));
 
   static File chaptersMetaFile(String key) =>
-      File(path.join(bookDir(key).path, 'chapters.json'));
+      File(path.join(bookDirPath(key), 'chapters.json'));
 
   // ===== 纯函数（单测覆盖，test/reader_download_test.dart）=====
 
@@ -468,7 +540,9 @@ class NovelDownloadService extends GetxService {
     List<String> names,
     List<int> statuses,
   ) async {
+    await waitRootMove();
     try {
+      bookDir(key);
       await chaptersMetaFile(key).writeAsString(
         jsonEncode({'names': names, 'status': statuses}),
         flush: true,
@@ -626,6 +700,7 @@ class NovelDownloadService extends GetxService {
     final keys = items.keys.toList();
     for (final key in keys) {
       _cancelTask(key);
+      _bumpGeneration(key);
       _deletedKeys.add(key);
     }
     _queue.clear();
@@ -649,6 +724,7 @@ class NovelDownloadService extends GetxService {
   /// 不写文件不落盘（防复活）；队列等它真正退出才放行下一本
   Future<void> remove(String key) async {
     _cancelTask(key);
+    _bumpGeneration(key);
     _deletedKeys.add(key);
     items.remove(key);
     _episodes.remove(key);
@@ -660,6 +736,41 @@ class NovelDownloadService extends GetxService {
           Directory(path.join(downloadRootPath, dirNameForKey(key)));
       if (dir.existsSync()) await dir.delete(recursive: true);
     } catch (_) {}
+  }
+
+  /// 备份恢复前暂停全部下载并等在途章退出：恢复写书架
+  /// 时下载收尾 _persist 会把旧条目冲回来（审计中等项：
+  /// 下载中恢复被冲）。恢复后保持暂停，用户手动继续。
+  Future<void> pauseAllForRestore() async {
+    for (final key in items.keys.toList()) {
+      _cancelTask(key);
+      _bumpGeneration(key);
+      final item = items[key];
+      if (item != null && item.status == 'downloading') {
+        item.status = 'paused';
+        _persist(item);
+      }
+    }
+    _queue.clear();
+    final running = _runningDone;
+    if (running != null) {
+      try {
+        await running;
+      } catch (_) {}
+    }
+  }
+
+  /// 只删书架记录不删正文文件夹（备份覆盖恢复用，弹窗
+  /// 承诺正文文件不删）：取消任务+代次+墓碑防迟到写回
+  Future<void> removeShelfRecordOnly(String key) async {
+    _cancelTask(key);
+    _bumpGeneration(key);
+    _deletedKeys.add(key);
+    items.remove(key);
+    _episodes.remove(key);
+    _lineFlags.remove(key);
+    _speedStamps.remove(key);
+    await GStorage.novelShelf.delete(key);
   }
 
   /// 批量删除（书架长按多选，xu 2026-12-16）
@@ -864,6 +975,7 @@ class NovelDownloadService extends GetxService {
     item.chapterStatus = [
       for (var i = 0; i < chapters.length; i++) ChapterStatus.done,
     ];
+    bookDir(key);
     for (var i = 0; i < chapters.length; i++) {
       await chapterFile(key, i).writeAsString(chapters[i].content, flush: true);
     }
@@ -924,14 +1036,14 @@ class NovelDownloadService extends GetxService {
 
   /// PDF 条目文件路径（bookDir/book.pdf）
   static String pdfFilePath(String key) =>
-      path.join(bookDir(key).path, 'book.pdf');
+      path.join(bookDirPath(key), 'book.pdf');
 
   // ===== 原版排版（epub/mobi，0.0.22）=====
   // bookDir/original/<章序>.html + original/<资源相对路径> +
   // original/toc.json；纯文本章文件照旧（听书/导出/搜索用）
 
   static Directory originalDir(String key) =>
-      Directory(path.join(bookDir(key).path, 'original'));
+      Directory(path.join(bookDirPath(key), 'original'));
 
   static File originalChapterFile(String key, int index) =>
       File(path.join(originalDir(key).path, '$index.html'));
@@ -946,6 +1058,7 @@ class NovelDownloadService extends GetxService {
     required List<BookTocEntry> toc,
     required Map<String, List<int>> assets,
   }) async {
+    await waitRootMove();
     final dir = originalDir(key);
     if (!dir.existsSync()) dir.createSync(recursive: true);
     for (var i = 0; i < htmlChapters.length; i++) {
@@ -1041,10 +1154,17 @@ class NovelDownloadService extends GetxService {
 
   Future<void> _saveLocalCover(
       NovelShelfItem item, List<int> bytes, String ext) async {
-    if (!items.containsKey(item.key)) return; // 已删的书不复活
+    if (!identical(items[item.key], item)) return; // 已删/已换代不复活
     if (bytes.length > 8 * 1024 * 1024) return;
     final file = File(path.join(bookDir(item.key).path, 'cover.$ext'));
     await file.writeAsBytes(bytes, flush: true);
+    if (!identical(items[item.key], item)) {
+      // 写盘期间被删/换代：不把封面留给同 key 的新书
+      try {
+        if (!items.containsKey(item.key)) await file.delete();
+      } catch (_) {}
+      return;
+    }
     item.vodPic = 'file://${file.path}';
     _persist(item);
   }
@@ -1052,7 +1172,7 @@ class NovelDownloadService extends GetxService {
   /// 本地封面文件拷贝落盘：只读文件头验真是图片，
   /// 不全量 readAsBytes（大文件卡，审计项）。
   Future<bool> _copyLocalCover(NovelShelfItem item, File source) async {
-    if (!items.containsKey(item.key)) return false;
+    if (!identical(items[item.key], item)) return false;
     final size = source.lengthSync();
     if (size < 100 || size > 8 * 1024 * 1024) return false;
     final raf = await source.open();
@@ -1062,6 +1182,12 @@ class NovelDownloadService extends GetxService {
       if (ext == null) return false;
       final file = File(path.join(bookDir(item.key).path, 'cover.$ext'));
       await source.copy(file.path);
+      if (!identical(items[item.key], item)) {
+        try {
+          if (!items.containsKey(item.key)) await file.delete();
+        } catch (_) {}
+        return false;
+      }
       item.vodPic = 'file://${file.path}';
       _persist(item);
       return true;
@@ -1101,8 +1227,13 @@ class NovelDownloadService extends GetxService {
   Future<bool> ensureLocalCover(NovelShelfItem item) async {
     if (item.vodPic.isNotEmpty) return true;
     if (item.kind != ShelfKind.local) return false;
+    final gen = generationOf(item.key);
+    bool stale() =>
+        gen != generationOf(item.key) ||
+        !identical(items[item.key], item);
+    if (stale()) return false;
     try {
-      final dir = bookDir(item.key);
+      final dir = bookDir(item.key, create: false);
       // 1) bookDir 已有封面文件（导入时落过但条目没记上）
       for (final ext in ['jpg', 'png', 'webp', 'gif', 'bmp']) {
         for (final name in ['cover.$ext', 'cover_net.$ext']) {
@@ -1135,10 +1266,12 @@ class NovelDownloadService extends GetxService {
           named ??= e;
           break;
         }
+        if (stale()) return false;
         if (named != null && await _copyLocalCover(item, named)) {
           return true;
         }
       }
+      if (stale()) return false;
       // 3) 源文件还在：只提取封面 / 同名图片
       if (item.localPath.isNotEmpty && File(item.localPath).existsSync()) {
         final fmt = item.format.isEmpty
@@ -1175,7 +1308,7 @@ class NovelDownloadService extends GetxService {
   // ===== 每本书阅读偏好（字体）与书签：bookDir 下小 JSON =====
 
   static File _readerPrefsFile(String key) =>
-      File(path.join(bookDir(key).path, 'reader_prefs.json'));
+      File(path.join(bookDirPath(key), 'reader_prefs.json'));
 
   static String bookFontFamily(String key) {
     try {
@@ -1189,6 +1322,8 @@ class NovelDownloadService extends GetxService {
   }
 
   static Future<void> setBookFontFamily(String key, String family) async {
+    await waitRootMove();
+    bookDir(key);
     await _readerPrefsFile(key).writeAsString(
       jsonEncode({'fontFamily': family}),
       flush: true,
@@ -1196,7 +1331,7 @@ class NovelDownloadService extends GetxService {
   }
 
   static File _bookmarksFile(String key) =>
-      File(path.join(bookDir(key).path, 'bookmarks.json'));
+      File(path.join(bookDirPath(key), 'bookmarks.json'));
 
   /// 书签：[{chapter, ratio, label, time}]
   /// 文件损坏时回落 .bak；保存走临时文件+rename 原子替换，
@@ -1221,10 +1356,61 @@ class NovelDownloadService extends GetxService {
     return const [];
   }
 
-  static Future<void> saveBookmarks(
+  /// 书签写串行链（按书）：load-改-save 并发（连点加书签、
+  /// 加/删同时）旧版互相覆盖丢书签，tmp 文件也同名相撞
+  static final Map<String, Future<void>> _bookmarkChains = {};
+  static int _tmpSeq = 0;
+
+  static Future<T> _serializeBookmarks<T>(
+      String key, Future<T> Function() action) {
+    final prev = _bookmarkChains[key] ?? Future<void>.value();
+    final run = prev.then((_) => action());
+    _bookmarkChains[key] = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  static Future<void> _saveBookmarksUnlocked(
       String key, List<Map<String, dynamic>> marks) async {
+    await waitRootMove();
+    bookDir(key);
     final file = _bookmarksFile(key);
     await writeJsonListAtomic(file, jsonEncode(marks));
+  }
+
+  static Future<void> saveBookmarks(
+          String key, List<Map<String, dynamic>> marks) =>
+      _serializeBookmarks(key, () => _saveBookmarksUnlocked(key, marks));
+
+  /// 加书签（串行 + 去重）：同章近同位置已有书签返回 false，
+  /// 连点不堆一串重复书签
+  static Future<bool> addBookmark(
+      String key, Map<String, dynamic> mark) {
+    return _serializeBookmarks(key, () async {
+      final marks = loadBookmarks(key).toList();
+      final chapter = (mark['chapter'] as num?)?.toInt();
+      final ratio = (mark['ratio'] as num?)?.toDouble() ?? 0;
+      final dup = marks.any((m) =>
+          (m['chapter'] as num?)?.toInt() == chapter &&
+          (((m['ratio'] as num?)?.toDouble() ?? 0) - ratio).abs() <
+              0.005);
+      if (dup) return false;
+      marks.add(mark);
+      await _saveBookmarksUnlocked(key, marks);
+      return true;
+    });
+  }
+
+  /// 删书签（串行）：按 chapter/time/ratio 三元组定位
+  static Future<void> removeBookmark(
+      String key, Map<String, dynamic> mark) {
+    return _serializeBookmarks(key, () async {
+      final marks = loadBookmarks(key).toList()
+        ..removeWhere((m) =>
+            m['chapter'] == mark['chapter'] &&
+            m['time'] == mark['time'] &&
+            m['ratio'] == mark['ratio']);
+      await _saveBookmarksUnlocked(key, marks);
+    });
   }
 
   /// JSON 列表文件原子写（书签/划线共用）：旧文件可解析时先
@@ -1244,7 +1430,9 @@ class NovelDownloadService extends GetxService {
         }
       }
     } catch (_) {}
-    final tmp = File('${file.path}.tmp');
+    // tmp 唯一名：并发写同一文件不互相踩（书签/划线共用）
+    final tmp = File('${file.path}.tmp.'
+        '${DateTime.now().microsecondsSinceEpoch}_${_tmpSeq++}');
     await tmp.writeAsString(content, flush: true);
     await tmp.rename(file.path);
   }
@@ -1426,6 +1614,7 @@ class NovelDownloadService extends GetxService {
           throw '第 ${idx + 1} 章非小说内容';
         }
         final content = PlayResolver.parseNovelPayload(result.url);
+        bookDir(key);
         await chapterFile(key, idx)
             .writeAsString(content.content, flush: true);
         _markChapter(item, idx, ChapterStatus.done);

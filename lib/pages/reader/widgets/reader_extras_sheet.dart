@@ -184,14 +184,8 @@ Future<void> showBookmarksSheet(
                               trailing: IconButton(
                                 icon: const Icon(Icons.delete_outline),
                                 onPressed: () async {
-                                  final all =
-                                      NovelDownloadService.loadBookmarks(bookKey)
-                                        ..removeWhere((m) =>
-                                            m['chapter'] == mark['chapter'] &&
-                                            m['time'] == mark['time'] &&
-                                            m['ratio'] == mark['ratio']);
                                   await NovelDownloadService
-                                      .saveBookmarks(bookKey, all);
+                                      .removeBookmark(bookKey, mark);
                                   setSheetState(() {});
                                 },
                               ),

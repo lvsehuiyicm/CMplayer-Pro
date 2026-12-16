@@ -69,29 +69,38 @@ class NovelPageBody extends StatelessWidget {
 /// 划线渲染 span：只标命中文字本身（旧版整行 backgroundColor
 /// 把一整行刷黄）；quote 跨行时按前缀/后缀重叠与整行包含
 /// 判定，重排（字号/边距变）后划线不消失。
+/// 模糊判定必须强证据：旧版 2 字重叠/2 字整行包含就标，
+/// 「他说」这类常见组合让整章大面积误标下划线。整行被
+/// quote 包含须整行够长；跨行重叠须够长且占 quote 比例
+/// 足够，宁可跨行首尾零星几字漏标，不误标无关行。
 List<TextSpan> highlightSpans(
     String text, TextStyle style, List<String> highlights) {
   final ranges = <(int, int)>[];
   for (final q in highlights) {
     if (q.isEmpty) continue;
+    var found = false;
     var from = 0;
     while (true) {
       final at = text.indexOf(q, from);
       if (at < 0) break;
+      found = true;
       ranges.add((at, at + q.length));
       from = at + q.length;
     }
-    if (ranges.isNotEmpty && text.contains(q)) continue;
+    if (found) continue;
     final trimmed = text.trim();
-    if (trimmed.length >= 2 && q.contains(trimmed)) {
+    if (trimmed.length >= 8 && q.contains(trimmed)) {
       final at = text.indexOf(trimmed);
       ranges.add((at, at + trimmed.length));
       continue;
     }
     // 跨行：本行尾 = quote 头，或本行头 = quote 尾
+    final minOverlap = q.length < 8 ? q.length : 8;
     for (var n = text.length < q.length ? text.length : q.length;
-        n >= 2;
+        n >= minOverlap;
         n--) {
+      // 重叠太短相对 quote 太小 = 常见词组巧合，不标
+      if (n * 5 < q.length * 2) break;
       if (text.endsWith(q.substring(0, n))) {
         ranges.add((text.length - n, text.length));
         break;

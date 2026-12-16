@@ -204,8 +204,12 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
               title: const Text('仅 WiFi 下载'),
               subtitle: const Text('移动数据下不开始下载，省流量'),
               value: Pref.musicDownloadWifiOnly,
-              onChanged: (v) =>
-                  setState(() => Pref.musicDownloadWifiOnly = v),
+              onChanged: (v) {
+                setState(() => Pref.musicDownloadWifiOnly = v);
+                // 关掉限制后排队等 WiFi 的任务立即开下，
+                // 不等下次入队/网络变化才补泵
+                if (!v) MusicDownloadService.to.pumpQueue();
+              },
             ),
             Obx(() {
               final tasks = MusicDownloadService.to.tasks;
@@ -462,8 +466,10 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
   Future<void> _pickDownloadDir() async {
     final path = await PathPicker.pickDirectory();
     if (path == null || path.isEmpty) return;
-    await LocalMusicService.to.setMainDir(path);
-    SmartDialog.showToast('下载目录已更新，新下载落到这里');
+    final ok = await LocalMusicService.to.setMainDir(path);
+    if (ok) {
+      SmartDialog.showToast('下载目录已更新，新下载落到这里');
+    }
   }
 
   Future<void> _pickConcurrency() async {
@@ -474,5 +480,6 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
     );
     if (picked == null) return;
     setState(() => Pref.musicDownloadConcurrency = picked);
+    MusicDownloadService.to.pumpQueue();
   }
 }

@@ -119,20 +119,15 @@ class _RenderBudget {
     );
   }
 
-  /// 收尾等待（dispose/恢复 cookie）：永不抛错，最多等
-  /// [cap] 与 remaining 的较小者；预算已耗尽时底层调用已
-  /// 发起、只是不再等它，队列照常往下走。
+  /// 收尾等待（dispose/恢复 cookie）：永不抛错，但必须
+  /// 真等到底（上限 [cap]，不吃 remaining）——预算耗尽
+  /// 就发起不等会让旧引擎 dispose/cookie 恢复与下一源
+  /// 渲染并发串扰（审计严重项）。队列多等这几秒换隔离。
   Future<void> settle(Future<void> future, Duration cap) async {
-    var limit = remaining;
-    if (cap < limit) limit = cap;
-    if (limit <= Duration.zero) {
-      unawaited(future.then((_) {}, onError: (Object _) {}));
-      return;
-    }
     try {
-      await future.timeout(limit);
+      await future.timeout(cap);
     } catch (_) {
-      // 收尾失败不拦结果
+      // 收尾失败/超时不拦结果（上限已给足，属极端情况）
     }
   }
 }
@@ -275,19 +270,27 @@ abstract final class LegadoWebView {
     return completer.future;
   }
 
-  /// 清全局 WebView cookie 库里指定 host 的全部 cookie
-  /// （退出登录/删源用）：以前只清罐不清除全局库，下次
-  /// 打开浏览器/渲染旧登录态又被回收复活、还串给同站
-  /// 其它源（审计严重项）。逐 host 取现状逐个删，
-  /// 单个失败不拦其余。
-  static Future<void> clearCookiesForHosts(
-    Iterable<String> hosts,
+  /// 清全局 WebView cookie 库里属于本源的 cookie（退出
+  /// 登录/删源用）：[owned] 为 host -> {name: 本源罐值}，
+  /// 只删全局库里值与本源一致的——同 host 其它源的登录
+  /// 态值不同不连坐（审计中等项）；值已被页面轮换的
+  /// 不删（分不清是谁的，宁留勿误删）。排进渲染队列
+  /// 串行执行，不与正在渲染的源抢全局 cookie 库。
+  static Future<void> clearOwnedCookies(
+    Map<String, Map<String, String>> owned,
+  ) {
+    final task = _renderQueue.then((_) => _clearOwnedCookies(owned));
+    _renderQueue = task.then<void>((_) {}, onError: (Object _) {});
+    return task;
+  }
+
+  static Future<void> _clearOwnedCookies(
+    Map<String, Map<String, String>> owned,
   ) async {
     final manager = iaw.CookieManager.instance();
-    final seen = <String>{};
-    for (final raw in hosts) {
-      final host = raw.trim().toLowerCase();
-      if (host.isEmpty || !seen.add(host)) continue;
+    for (final entry in owned.entries) {
+      final host = entry.key.trim().toLowerCase();
+      if (host.isEmpty || entry.value.isEmpty) continue;
       for (final scheme in const ['https', 'http']) {
         final url = '$scheme://$host/';
         try {
@@ -296,6 +299,7 @@ abstract final class LegadoWebView {
               .timeout(const Duration(seconds: 3));
           for (final c in list) {
             if (c.name.isEmpty) continue;
+            if (entry.value[c.name] != c.value?.toString()) continue;
             try {
               await manager
                   .deleteCookie(url: iaw.WebUri(url), name: c.name)
@@ -374,7 +378,8 @@ abstract final class LegadoWebView {
       // 种 cookie 在 try 内且套预算：挂起/失败都走统一
       // 失败路径，不再裸 await 卡死整个队列
       if (isHttp) {
-        seed = await _seedCookies(source, url, explicitCookie, budget);
+        seed = await _seedCookies(source, url, explicitCookie, budget,
+            onSeed: (s) => seed = s);
       }
       budget.check();
       headless = iaw.HeadlessInAppWebView(
@@ -498,7 +503,8 @@ abstract final class LegadoWebView {
           // 脚本无结果不拿 outerHTML 假装成功：抛错让上层
           // 回落直连/脚本自己判空，验证页 HTML 也不会被
           // 当正文喂给规则
-          await _harvestCookies(source, [currentUrl, url], seed, budget);
+          await _harvestCookies(source, [currentUrl, url], seed,
+              _harvestBudget(budget));
           throw LegadoException('WebView 页内脚本无结果：$url');
         }
       } else {
@@ -530,7 +536,7 @@ abstract final class LegadoWebView {
         source,
         [currentUrl, url, source.url],
         seed,
-        budget,
+        _harvestBudget(budget),
       );
 
       if (body.isEmpty) {
@@ -615,8 +621,9 @@ abstract final class LegadoWebView {
     LegadoSource source,
     String url,
     String explicitCookie,
-    _RenderBudget budget,
-  ) async {
+    _RenderBudget budget, {
+    void Function(_CookieSeed seed)? onSeed,
+  }) async {
     final preSeed = await _cookieMap(url, budget);
     final otherBaselines = <String, Map<String, String>>{};
     final sourceHost = Uri.tryParse(source.url)?.host.toLowerCase() ?? '';
@@ -637,6 +644,18 @@ abstract final class LegadoWebView {
       explicitCookie,
     );
     final seeded = <String, String>{};
+    // 种入前就把 seed 交回调用方（seeded 是同一 map，
+    // 边种边填）：中途取消/超时抛错时 finally 也能按
+    // 已种入的部分恢复全局库，不留半截种入串给下一源
+    final seedObj = _CookieSeed(
+      url: url,
+      preSeed: preSeed ?? const {},
+      expected: {...?preSeed},
+      seeded: seeded,
+      snapshotOk: preSeed != null,
+      otherBaselines: otherBaselines,
+    );
+    onSeed?.call(seedObj);
     final uri = Uri.tryParse(url);
     if (merged.isNotEmpty && uri != null && uri.host.isNotEmpty) {
       final manager = iaw.CookieManager.instance();
@@ -658,6 +677,7 @@ abstract final class LegadoWebView {
             cap: const Duration(seconds: 2),
           );
           seeded[name] = value;
+          seedObj.expected[name] = value;
         } on LegadoException {
           rethrow;
         } catch (_) {
@@ -667,14 +687,7 @@ abstract final class LegadoWebView {
         }
       }
     }
-    return _CookieSeed(
-      url: url,
-      preSeed: preSeed ?? const {},
-      expected: {...?preSeed, ...seeded},
-      seeded: seeded,
-      snapshotOk: preSeed != null,
-      otherBaselines: otherBaselines,
-    );
+    return seedObj;
   }
 
   /// 渲染后收 cookie：逐地址取全局库现状，只把相对种前
@@ -715,6 +728,18 @@ abstract final class LegadoWebView {
     }
   }
 
+  /// 收 cookie 的预算：渲染预算耗尽也不能跳过回收
+  /// （登录态会丢、还留在全局库串源），给一份独立的
+  /// 短预算真收完；取消令牌不带，收尾几秒内完成。
+  static _RenderBudget _harvestBudget(_RenderBudget budget) =>
+      budget.remaining > const Duration(seconds: 2)
+          ? budget
+          : _RenderBudget(
+              DateTime.now().add(const Duration(seconds: 4)),
+              null,
+              budget.url,
+            );
+
   /// 收尾恢复全局库：种入的 cookie 恢复成种前快照原样
   /// （快照没有的删掉、有的写回旧值），本源登录态只留
   /// 在罐里，不留在共享库给别的源串用。页面新设的
@@ -725,11 +750,15 @@ abstract final class LegadoWebView {
     _RenderBudget budget,
   ) async {
     if (seed.seeded.isEmpty) return;
+    // 种前快照没取到：分不清种入的名字在全局库里原本
+    // 有没有值，删了可能删掉别的源/旧登录的 cookie
+    // （审计严重项），宁可留着也不误删
+    if (!seed.snapshotOk) return;
     final manager = iaw.CookieManager.instance();
     final uri = Uri.tryParse(seed.url);
     for (final name in seed.seeded.keys) {
       final before = seed.preSeed[name];
-      if (seed.snapshotOk && before == seed.seeded[name]) continue;
+      if (before == seed.seeded[name]) continue;
       if (before != null && before.isNotEmpty) {
         await budget.settle(
           manager
