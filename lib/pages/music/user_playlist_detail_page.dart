@@ -126,7 +126,7 @@ class _UserPlaylistDetailPageState extends State<UserPlaylistDetailPage> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              LxCoverBox(cover: entry.cover, size: 84),
+              LxCoverBox(cover: entry.cover, size: 84, title: entry.name),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(

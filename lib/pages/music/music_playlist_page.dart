@@ -319,7 +319,7 @@ class MusicPlaylistPage extends StatelessWidget {
                               color: coverIconColor ?? AppColors.text3,
                             ),
                           )
-                        : LxCoverBox(cover: cover, size: 200),
+                        : LxCoverBox(cover: cover, size: 200, title: name),
                   ),
                 ),
               ),

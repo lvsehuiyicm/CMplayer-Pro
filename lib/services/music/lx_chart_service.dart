@@ -190,13 +190,15 @@ abstract final class LxChartService {
     ];
   }
 
-  /// 关键词卡封面缓存：platform|word -> 封面 URL（空串=试过没拿到）
+  /// 关键词卡封面缓存：word -> 封面 URL（只缓存成功，
+  /// 失败不缓存、下次进页重试，不再一次没命中永久灰）
   static final _coverCache = <String, String>{};
 
-  /// 精选关键词卡填封面（xu 2026-12-16 问切换平台为什么有的
-  /// 没封面：无榜单端点平台原是无图占位）：用该平台搜该词的
-  /// 首条带图结果封面填充，并发限 3、单卡 8 秒封顶，失败
-  /// 保留占位不挡页面；结果缓存，切回平台不再重搜。
+  /// 精选关键词卡填封面（0.0.35 定罪修复：0.0.34 只搜本
+  /// 平台，咪咕/汽水/哔哩/YouTube/喜马拉雅搜索常无图或
+  /// 失败，卡片仍灰）：兜底链 本平台搜词首条图 → 跨平台
+  /// 酷我/网易/QQ 并行搜同词首条图 → 仍无则 UI 层彩色
+  /// 渐变封面卡（LxCoverBox），绝不再灰色音符占位。
   static Future<List<LxPlaylistRef>> _curatedWithCovers(String platform,
       {required bool chart}) async {
     final refs = _curatedRefs(platform, chart: chart);
@@ -208,22 +210,17 @@ abstract final class LxChartService {
         final i = next++;
         final ref = out[i];
         final word = ref.id.substring(3);
-        final cacheKey = '$platform|$word';
-        var cover = _coverCache[cacheKey] ?? '';
-        if (!_coverCache.containsKey(cacheKey)) {
-          try {
-            final songs = await LxSearchService.search(platform, word)
-                .timeout(const Duration(seconds: 8));
-            for (final song in songs) {
-              if (song.img.isNotEmpty) {
-                cover = song.img;
-                break;
-              }
-            }
-          } catch (_) {
-            cover = '';
+        var cover = _coverCache[word] ?? '';
+        if (cover.isEmpty) {
+          cover = await _searchCover(platform, word);
+          if (cover.isEmpty) {
+            final hits = await Future.wait([
+              for (final p in [LxPlatform.kw, LxPlatform.wy, LxPlatform.tx])
+                if (p != platform) _searchCover(p, word),
+            ]);
+            cover = hits.firstWhere((e) => e.isNotEmpty, orElse: () => '');
           }
-          _coverCache[cacheKey] = cover;
+          if (cover.isNotEmpty) _coverCache[word] = cover;
         }
         if (cover.isNotEmpty) out[i] = ref.withCover(cover);
       }
@@ -231,6 +228,18 @@ abstract final class LxChartService {
 
     await Future.wait([for (var i = 0; i < 3; i++) worker()]);
     return out;
+  }
+
+  /// 搜词取首条带图结果封面，失败/无图回空串不抛
+  static Future<String> _searchCover(String platform, String word) async {
+    try {
+      final songs = await LxSearchService.search(platform, word)
+          .timeout(const Duration(seconds: 8));
+      for (final song in songs) {
+        if (song.img.isNotEmpty) return song.img;
+      }
+    } catch (_) {}
+    return '';
   }
 
   /// 酷狗歌单端点挂了走精选关键词兜底出内容（带封面），
@@ -534,15 +543,41 @@ abstract final class LxChartService {
     ('26', '酷我经典榜'),
   ];
 
-  static Future<List<LxPlaylistRef>> _kwCharts() async => [
-        for (final (id, name) in _kwBangCatalog)
-          LxPlaylistRef(
-            platform: LxPlatform.kw,
-            id: id,
-            name: name,
-            isChart: true,
-          ),
-      ];
+  /// 酷我排行榜带真封面（0.0.35：原目录无 cover 初显灰，
+  /// 切歌单才有图）：并行拉各榜详情头 v9_pic2 榜单图，
+  /// 单榜失败回空走渐变封面卡，不挡列表。
+  static Future<List<LxPlaylistRef>> _kwCharts() async {
+    final covers = await Future.wait([
+      for (final (id, _) in _kwBangCatalog) _kwBangCover(id),
+    ]);
+    return [
+      for (var i = 0; i < _kwBangCatalog.length; i++)
+        LxPlaylistRef(
+          platform: LxPlatform.kw,
+          id: _kwBangCatalog[i].$1,
+          name: _kwBangCatalog[i].$2,
+          cover: covers[i],
+          isChart: true,
+        ),
+    ];
+  }
+
+  static Future<String> _kwBangCover(String bangId) async {
+    try {
+      final url = 'http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json'
+          '&pn=0&rn=1&type=bang&data=content&id=$bangId'
+          '&show_copyright_off=0&pcmp4=1&isbang=1';
+      final json = JsonUtils.parseMap(
+          await _getText(url).timeout(const Duration(seconds: 8)));
+      final pic = json?['v9_pic2']?.toString() ?? '';
+      if (pic.isNotEmpty) return pic;
+      final list = json?['musiclist'];
+      if (list is List && list.isNotEmpty && list.first is Map) {
+        return (list.first as Map)['albumpic']?.toString() ?? '';
+      }
+    } catch (_) {}
+    return '';
+  }
 
   static Future<List<LxMusicInfo>> _kwBangSongs(String bangId) async {
     final url = 'http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json'

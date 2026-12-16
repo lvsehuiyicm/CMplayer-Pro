@@ -192,12 +192,31 @@ class LxPlatformSwitcher extends StatelessWidget {
   }
 }
 
-/// 歌单封面（空图给音符占位）
+/// 歌单封面：有图显图；无图/加载失败给彩色渐变封面卡
+/// （照网易榜单样式：渐变底 + 白色大字标题，颜色按标题
+/// 固定取色），绝不再灰色音符占位（xu 0.0.35）。
 class LxCoverBox extends StatelessWidget {
-  const LxCoverBox({super.key, required this.cover, required this.size});
+  const LxCoverBox({
+    super.key,
+    required this.cover,
+    required this.size,
+    this.title = '',
+  });
 
   final String cover;
   final double size;
+  final String title;
+
+  static const _gradients = <(Color, Color)>[
+    (Color(0xFFE05252), Color(0xFF8E2DE2)),
+    (Color(0xFFF08A24), Color(0xFFE05252)),
+    (Color(0xFF2EA05A), Color(0xFF40A096)),
+    (Color(0xFF4A90D9), Color(0xFF5A82DC)),
+    (Color(0xFFFB7299), Color(0xFFC85A78)),
+    (Color(0xFF8E44AD), Color(0xFF4A2C82)),
+    (Color(0xFF00B8A9), Color(0xFF2EA05A)),
+    (Color(0xFFE6963C), Color(0xFFB7791F)),
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -207,13 +226,57 @@ class LxCoverBox extends StatelessWidget {
         width: size,
         height: size,
         child: cover.isEmpty
-            ? ColoredBox(
-                color: AppColors.bgHover,
-                child: Icon(Icons.queue_music_rounded,
-                    color: AppColors.text3, size: size * 0.42),
-              )
-            : T4Image(cover,
-                width: size, height: size, cacheWidth: (size * 3).round()),
+            ? _gradientCover()
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  _gradientCover(),
+                  T4Image(cover,
+                      width: size,
+                      height: size,
+                      cacheWidth: (size * 3).round()),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _gradientCover() {
+    var hash = 0;
+    for (final unit in title.codeUnits) {
+      hash = (hash * 31 + unit) & 0x7fffffff;
+    }
+    final (a, b) = _gradients[hash % _gradients.length];
+    final label = title.contains(' · ')
+        ? title.split(' · ').last
+        : title;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [a, b],
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.all(size * 0.09),
+        child: Align(
+          alignment: Alignment.bottomLeft,
+          child: Text(
+            label.isEmpty ? '歌单' : label,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: size * 0.17,
+              fontWeight: FontWeight.w800,
+              height: 1.15,
+              shadows: const [
+                Shadow(color: Color(0x66000000), blurRadius: 6),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -248,7 +311,7 @@ class LxPlaylistGridCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  LxCoverBox(cover: ref.cover, size: 120),
+                  LxCoverBox(cover: ref.cover, size: 120, title: ref.name),
                   if (plays.isNotEmpty)
                     Positioned(
                       right: 6,
@@ -342,7 +405,7 @@ class LxPlaylistRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                LxCoverBox(cover: ref.cover, size: 52),
+                LxCoverBox(cover: ref.cover, size: 52, title: ref.name),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -640,7 +703,7 @@ class LxBrowseSectionsState extends State<LxBrowseSections> {
           GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 3,
               mainAxisSpacing: 14,
