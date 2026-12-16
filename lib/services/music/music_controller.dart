@@ -554,11 +554,14 @@ class MusicController extends GetxService {
         _publishProgress(force: true);
         return;
       }
+      // track 是可空 var 且被闭包捕获，非空提升在闭包内失效；
+      // 先落 final 别名再捕获（顺带快照本轮轨道）
+      final playTrack = track;
       unawaited(() async {
         try {
           await _ensureCore.play();
         } catch (e) {
-          if (!stale()) _onLoadError(track, '$e', seq: seq);
+          if (!stale()) _onLoadError(playTrack, '$e', seq: seq);
         }
       }());
     } on TimeoutException {
