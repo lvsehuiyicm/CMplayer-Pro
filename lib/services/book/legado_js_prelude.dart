@@ -23,12 +23,97 @@ abstract final class LegadoJsPrelude {
   // java.startBrowser 记录待打开的可见浏览器页（去重），
   // 脚本正常跑完后 Dart 侧依次打开，不阻塞脚本结果
   var openRequests = [];
-  function webCall(kind, html, url, js, title, refetch) {
+  // 相对地址按当前页 baseUrl 补全（无 baseUrl 退源站根）：
+  // JS 网络出口/浏览器/webView 以前原样拿相对地址去请求，
+  // 宿主与 WebView 都加载不了。协议相对 //host、根路径、
+  // ./ ../ ?query 都认；已是绝对地址原样返回。
+  function absUrl(u) {
+    var s = String(u == null ? '' : u).trim();
+    if (!s || /^https?:\/\//i.test(s) || /^(data|javascript):/i.test(s)) {
+      return s;
+    }
+    var base = String(inj.baseUrl || inj.sourceUrl || '').trim();
+    var bm = base.match(/^(https?):\/\/([^\/:?#]+(?::\d+)?)(\/[^?#]*)?/i);
+    if (!bm) return s;
+    var origin = bm[1].toLowerCase() + '://' + bm[2];
+    if (s.substring(0, 2) === '//') return bm[1].toLowerCase() + ':' + s;
+    if (s[0] === '/') return origin + s;
+    var basePath = bm[3] || '/';
+    if (s[0] === '?' || s[0] === '#') {
+      return origin + basePath + s;
+    }
+    var dir = basePath.substring(0, basePath.lastIndexOf('/') + 1) || '/';
+    var path = dir + s;
+    var suffix = '';
+    var cut = path.search(/[?#]/);
+    if (cut >= 0) {
+      suffix = path.substring(cut);
+      path = path.substring(0, cut);
+    }
+    var segs = [];
+    path.split('/').forEach(function (seg) {
+      if (seg === '' || seg === '.') return;
+      if (seg === '..') segs.pop();
+      else segs.push(seg);
+    });
+    return origin + '/' + segs.join('/') + suffix;
+  }
+  // 源 header 静态表（JSON/行式）：JS 网络出口以前只带登录头
+  // 与显式头，源 header 丢了（防盗链 Referer/UA 类源 ajax
+  // 直接被挡）。JS 形态 header 由 Dart 侧求值后经
+  // inj.sourceHeaders 注入，这里只解析静态形态。
+  function sourceHeaderMap() {
+    var out = {};
+    if (inj.sourceHeaders && typeof inj.sourceHeaders === 'object') {
+      Object.keys(inj.sourceHeaders).forEach(function (k) {
+        out[k] = inj.sourceHeaders[k];
+      });
+      return out;
+    }
+    var raw = String(inj.sourceHeader || '').trim();
+    if (!raw || raw.toLowerCase().indexOf('@js:') === 0 ||
+        raw.indexOf('<js>') >= 0 || raw.indexOf('{{') >= 0) {
+      return out;
+    }
+    try {
+      var parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        Object.keys(parsed).forEach(function (k) { out[k] = parsed[k]; });
+        return out;
+      }
+    } catch (e) {}
+    raw.split(/[\n;]/).forEach(function (line) {
+      var i = line.indexOf(':');
+      if (i > 0) {
+        out[line.substring(0, i).trim()] = line.substring(i + 1).trim();
+      }
+    });
+    return out;
+  }
+  // Web 请求指纹：重跑时脚本分支变了（随机/时间/ajax 结果
+  // 不同），同一序号的请求可能已不是原来那个，只认序号会把
+  // 旧页正文喂给新请求。指纹对不上就当未命中重新真请求，
+  // Dart 侧覆盖该序号缓存。
+  function webFingerprint(kind, html, url, js, title, refetch, headers) {
+    var raw = [kind, url || '', html || '', js || '', title || '',
+      refetch ? '1' : '0',
+      headers ? JSON.stringify(headers) : ''].join('\n');
+    var h = 5381;
+    for (var i = 0; i < raw.length; i++) {
+      h = ((h << 5) + h + raw.charCodeAt(i)) | 0;
+    }
+    return raw.length + ':' + (h >>> 0).toString(16);
+  }
+  function webCall(kind, html, url, js, title, refetch, headers) {
     var seq = webSeq++;
-    if (seq < webCache.length && webCache[seq] != null) {
+    var abs = absUrl(url);
+    var hdrs = headers && typeof headers === 'object' ? headers : null;
+    var fp = webFingerprint(kind, html, abs, js, title, refetch, hdrs);
+    if (seq < webCache.length && webCache[seq] != null &&
+        webCache[seq].fp === fp) {
       var hit = webCache[seq];
       if (kind === 'browser') {
-        return strResponse(hit.url || url || '', {
+        return strResponse(hit.url || abs || '', {
           content: hit.body == null ? '' : String(hit.body),
           code: 200,
           headers: {},
@@ -40,17 +125,19 @@ abstract final class LegadoJsPrelude {
       __legadoWeb: {
         kind: kind,
         seq: seq,
+        fp: fp,
         html: html == null ? null : String(html),
-        url: url == null ? '' : String(url),
+        url: abs,
         js: js == null ? null : String(js),
         title: title == null ? '' : String(title),
         refetch: !!refetch,
+        headers: hdrs,
       },
     };
   }
   function recordOpen(url, title) {
     var sp = splitUrlOption(String(url == null ? '' : url));
-    var u = sp.url;
+    var u = absUrl(sp.url);
     if (!/^https?:\/\//i.test(u)) return '';
     var t = title == null ? '' : String(title);
     for (var i = 0; i < openRequests.length; i++) {
@@ -58,7 +145,13 @@ abstract final class LegadoJsPrelude {
         return strResponse(u, { content: '', code: 0, headers: {} });
       }
     }
-    openRequests.push({ url: u, title: t });
+    // 地址选项里的 headers 一并回传，Dart 侧开浏览器前
+    // 至少把 Cookie 种进罐（可见页加载只认 cookie 罐）
+    openRequests.push({
+      url: u,
+      title: t,
+      headers: sp.opt.headers || null,
+    });
     return strResponse(u, { content: '', code: 0, headers: {} });
   }
   function cookieTagOf(tag) {
@@ -383,24 +476,36 @@ abstract final class LegadoJsPrelude {
     return { url: u, opt: {} };
   }
   function httpRaw(url, method, body, headers) {
-    // 所有 JS 网络出口（java.*/jsoup/OkHttp/webView）统一带
-    // 登录头 + cookie 罐，显式头优先
-    var hdrs = {};
+    // 所有 JS 网络出口（java.*/jsoup/OkHttp/importScript）统一：
+    // 地址先剥 ,{选项} 后缀（选项 headers/method/body 不丢，
+    // jsoup/OkHttp 直传带后缀地址以前整串发出去）、相对地址
+    // 按 baseUrl 补全；请求头源 header 垫底、登录头次之、
+    // 选项头再之、显式头优先，最后补 cookie 罐
+    var sp = splitUrlOption(String(url == null ? '' : url));
+    var abs = absUrl(sp.url);
+    var hdrs = sourceHeaderMap();
     try {
       var login = JSON.parse(vars.__loginHeader || '{}');
       Object.keys(login).forEach(function (k) { hdrs[k] = login[k]; });
     } catch (e) {}
+    Object.keys(sp.opt.headers || {}).forEach(function (k) {
+      hdrs[k] = sp.opt.headers[k];
+    });
     Object.keys(headers || {}).forEach(function (k) {
       hdrs[k] = headers[k];
     });
     if (!hdrs.Cookie && !hdrs.cookie) {
-      var ck = cookieForUrl(String(url));
+      var ck = cookieForUrl(abs);
       if (ck) hdrs.Cookie = ck;
     }
-    var res = _http(String(url), {
-      method: String(method || 'get').toLowerCase(),
+    var res = _http(abs, {
+      method: String(method || sp.opt.method || 'get').toLowerCase(),
       headers: hdrs,
-      body: body == null ? null : String(body),
+      body: body == null
+        ? (sp.opt.body == null ? null
+            : typeof sp.opt.body === 'string'
+              ? sp.opt.body : JSON.stringify(sp.opt.body))
+        : typeof body === 'string' ? body : JSON.stringify(body),
       timeout: 20000,
     });
     return {
@@ -448,14 +553,20 @@ abstract final class LegadoJsPrelude {
   function requestResponse(url, method, body, headers) {
     var sp = splitUrlOption(url);
     var opt = sp.opt;
+    sp.url = absUrl(sp.url);
     var hdrs = {};
-    // putLoginHeader 登录头先垫底，显式头覆盖
+    // putLoginHeader 登录头先垫底，显式头覆盖；源 header 与
+    // 选项头在 httpRaw 统一垫底合并，这里不重复
     try {
       var login = JSON.parse(vars.__loginHeader || '{}');
       Object.keys(login).forEach(function (k) { hdrs[k] = login[k]; });
     } catch (e) {}
-    var src = headers || opt.headers || {};
-    Object.keys(src).forEach(function (k) { hdrs[k] = src[k]; });
+    // 选项头与显式头都带，显式头优先（以前传了显式头就
+    // 把地址选项里的 headers 整表丢了）
+    Object.keys(opt.headers || {}).forEach(function (k) {
+      hdrs[k] = opt.headers[k];
+    });
+    Object.keys(headers || {}).forEach(function (k) { hdrs[k] = headers[k]; });
     if (!hdrs.Cookie && !hdrs.cookie) {
       var ck = cookieForUrl(sp.url);
       if (ck) hdrs.Cookie = ck;
@@ -1647,7 +1758,10 @@ abstract final class LegadoJsPrelude {
     ajaxTestAll: function (urls) { return globalThis.java.ajaxAll(urls); },
     get: function (urlOrKey, headers) {
       var s = String(urlOrKey);
-      if (/^https?:\/\//i.test(s) || s.indexOf(',{') >= 0 || headers) {
+      // 相对地址（/path、./、../、//host）也是请求不是变量键
+      if (/^https?:\/\//i.test(s) || s.indexOf(',{') >= 0 || headers ||
+          s[0] === '/' || s.substring(0, 2) === './' ||
+          s.substring(0, 3) === '../') {
         return requestResponse(s, 'GET', null, headers);
       }
       return vars[s] || '';
@@ -1780,9 +1894,13 @@ abstract final class LegadoJsPrelude {
     startBrowserAwait: function (url, title, refetch) {
       // 开可见浏览器等用户过验证/登录，回来拿渲染后正文
       // （StrResponse，body()/url()/code() 都能用）；
-      // 两遍重跑机制见文件头 webCall 说明
+      // 两遍重跑机制见文件头 webCall 说明。地址选项里的
+      // headers/webJs 不丢：headers 回传 Dart（Cookie 种罐、
+      // 回落渲染带头），webJs 退到无头回落时页内求值
       var sp = splitUrlOption(String(url == null ? '' : url));
-      return webCall('browser', null, sp.url, null, title, refetch);
+      return webCall('browser', null, sp.url,
+        sp.opt.webJs || sp.opt.js || null, title, refetch,
+        sp.opt.headers || null);
     },
     startBrowserAwaitAwait: function (url, title, refetch) {
       return globalThis.java.startBrowserAwait(url, title, refetch);
@@ -1798,7 +1916,8 @@ abstract final class LegadoJsPrelude {
       if (!sp.url && !script) {
         return html == null ? '' : String(html);
       }
-      return webCall('webView', html, sp.url, script, null, false);
+      return webCall('webView', html, sp.url, script, null, false,
+        sp.opt.headers || null);
     },
     webview: function (html, url, js) {
       return globalThis.java.webView(html, url, js);
@@ -1820,7 +1939,9 @@ abstract final class LegadoJsPrelude {
       var url = '', title = '';
       for (var i = 0; i < arguments.length; i++) {
         var a = String(arguments[i] == null ? '' : arguments[i]);
-        if (!url && /^https?:\/\//i.test(a)) url = a;
+        if (!url && (/^https?:\/\//i.test(a) || a[0] === '/' ||
+            a.substring(0, 2) === './' ||
+            a.substring(0, 3) === '../')) url = a;
         else if (!title && a) title = a;
       }
       if (url) return recordOpen(url, title);

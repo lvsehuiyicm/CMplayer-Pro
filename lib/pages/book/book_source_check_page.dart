@@ -1,10 +1,12 @@
 import 'dart:async' show TimeoutException, unawaited;
 
 import 'package:collection/collection.dart' show IterableExtension;
+import 'package:dio/dio.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_content_image.dart';
+import 'package:ds_player/services/book/legado_http.dart';
 import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
@@ -26,9 +28,12 @@ class _CheckResult {
 /// 书源校验（xu 2026-12-15 定、12-16 升级全链路）：把全部
 /// 书源逐个真测一遍——搜书（都市无果换修仙）/发现首分类
 /// → 第一本详情 → 目录（小说至少 3 章、其余至少 1 章，
-/// 文件源无目录但有下载地址也算过）→ 正文按类型判定
-/// （小说至少 200 字、漫画至少 1 张图、音频/视频提取到
-/// 媒体地址或正文非空、文件有下载地址或正文非空），
+/// 文件源无目录但下载地址探活通也算过）→ 正文按类型判定
+/// （小说至少 200 字；漫画一章至少 3 图或两章各有图，
+/// 单图可能是封面/报错页图不算；音频/视频必须提取到
+/// 媒体地址，正文只有提示文字不算——脚本 startBrowser
+/// 打开播放页那类除外；文件下载地址真探活、或正文
+/// 提取到下载地址），
 /// 全通才算可用（能搜不能读的源也测出来）。并发限流 + 单源
 /// 总超时，进度实时显示。测完列出不可用源，删除与否由
 /// 用户点选（删选中 / 删全部不可用 / 保留），不自动删。
@@ -145,18 +150,22 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
         ..._keywords,
       };
       for (final kw in keywords) {
-        books = await LegadoBookService.searchOne(source, kw)
+        // 批量校验抑制可见浏览器，几百源逐个弹页没法测
+        books = await LegadoBookService.searchOne(source, kw,
+                interactive: false, isCancelled: () => _cancelled)
             .timeout(_stageTimeout);
         if (books.isNotEmpty) break;
       }
       if (books.isEmpty) return '搜索无结果';
     } else if (source.explorable) {
       setStage('发现');
-      final items = await LegadoBookService.exploreItems(source)
+      final items = await LegadoBookService.exploreItems(source,
+              interactive: false, isCancelled: () => _cancelled)
           .timeout(_stageTimeout);
       final first = items.where((e) => e.url.isNotEmpty).firstOrNull;
       if (first == null) return '发现无分类';
-      books = await LegadoBookService.exploreBooks(source, first)
+      books = await LegadoBookService.exploreBooks(source, first,
+              interactive: false, isCancelled: () => _cancelled)
           .timeout(_stageTimeout);
       if (books.isEmpty) return '发现无结果';
     } else {
@@ -169,27 +178,49 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     if (book.bookUrl.isEmpty) return '搜索结果无书地址';
     // 2 详情
     setStage('详情');
-    await LegadoBookService.fetchInfo(book).timeout(_stageTimeout);
+    await LegadoBookService.fetchInfo(book,
+            interactive: false, isCancelled: () => _cancelled)
+        .timeout(_stageTimeout);
     // 3 目录：小说至少 3 章、其余类型至少 1 章（卷不算）；
-    // 文件源无目录但详情有下载地址，直接算全链路通
+    // 文件源无目录时详情下载地址必须探活通才算过，
+    // 有地址不验死活会把死链源判可用（审计小修）
     setStage('目录');
+    String? probeFail;
+    bool? fileOk;
+    Future<bool> fileDownloadOk() async {
+      if (!source.isFile || book.downloadUrls.isEmpty) return false;
+      if (fileOk != null) return fileOk!;
+      probeFail = await _probeDownloadUrls(source, book).timeout(
+        _stageTimeout,
+        onTimeout: () => '探活超时',
+      );
+      return fileOk = probeFail == null;
+    }
+
     var readable = const <LegadoChapter>[];
     try {
-      final chapters =
-          await LegadoBookService.fetchToc(book).timeout(_stageTimeout);
+      final chapters = await LegadoBookService.fetchToc(book,
+              interactive: false, isCancelled: () => _cancelled)
+          .timeout(_stageTimeout);
       readable = chapters.where((c) => !c.isVolume).toList();
     } catch (_) {
-      if (source.isFile && book.downloadUrls.isNotEmpty) return null;
+      if (await fileDownloadOk()) return null;
+      if (source.isFile && book.downloadUrls.isNotEmpty) {
+        return '下载地址探活失败（$probeFail）';
+      }
       rethrow;
     }
     final minChapters = source.isNovel ? 3 : 1;
     if (readable.length < minChapters) {
-      if (source.isFile && book.downloadUrls.isNotEmpty) return null;
+      if (await fileDownloadOk()) return null;
+      if (source.isFile && book.downloadUrls.isNotEmpty) {
+        return '下载地址探活失败（$probeFail）';
+      }
       return '目录只有 ${readable.length} 章';
     }
     // 4 正文按类型判定：试多章（首章常是公告/序章），任一章过
     setStage('正文');
-    if (source.isFile && book.downloadUrls.isNotEmpty) return null;
+    if (await fileDownloadOk()) return null;
     final tries = <int>{
       0,
       1,
@@ -197,28 +228,49 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
       readable.length ~/ 2,
     }.where((i) => i < readable.length);
     var best = 0;
+    var bestImages = 0;
+    var chaptersWithImages = 0;
     var sawContent = false;
     for (final i in tries) {
       try {
-        final text = await LegadoBookService.fetchContent(
+        final (text, opens) =
+            await LegadoBookService.fetchContentWithOpens(
           source,
           book,
           readable[i],
           i,
+          interactive: false,
+          isCancelled: () => _cancelled,
         ).timeout(_stageTimeout);
         if (text.trim().isNotEmpty) sawContent = true;
+        // 脚本自己 startBrowser 产出播放/下载页（批量抑制
+        // 没真弹）：非小说/漫画算全链路通，不能因为正文
+        // 里没直链把能播的源判死删掉
+        if (opens.isNotEmpty && !source.isNovel && !source.isComic) {
+          return null;
+        }
         if (source.isComic) {
-          if (extractImageUrls(text).isNotEmpty) return null;
+          // 单图可能是封面/报错页图：一章至少 3 图、或
+          // 两章各有图才算通；全书只有一章的至少 2 图
+          final images = extractImageUrls(text).length;
+          if (images > bestImages) bestImages = images;
+          if (images > 0) chaptersWithImages++;
+          if (images >= 3 ||
+              chaptersWithImages >= 2 ||
+              (readable.length == 1 && images >= 2)) {
+            return null;
+          }
         } else if (source.isAudio || source.isVideo) {
-          // 提取到媒体地址算通；正文非空也算（脚本打开播放
-          // 页那类正文里没有直链，不能误判不可用）
+          // 必须提取到媒体地址；只有提示文字（如 VIP/
+          // 报错页）不算。脚本 startBrowser 打开播放页
+          // 那类正文里没有直链，规则里写明了才放行
           if (extractMediaUrl(text, type: source.type) != null ||
-              LegadoContentImage.strip(text).trim().isNotEmpty) {
+              (_scriptOpensBrowser(source) &&
+                  LegadoContentImage.strip(text).trim().isNotEmpty)) {
             return null;
           }
         } else if (source.isFile) {
-          if (extractMediaUrl(text, type: source.type) != null ||
-              text.trim().isNotEmpty) {
+          if (extractMediaUrl(text, type: source.type) != null) {
             return null;
           }
         } else {
@@ -232,9 +284,102 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
         // 这章拉不到换下一章试，全试完再判
       }
     }
-    if (source.isComic) return sawContent ? '正文无图片' : '正文为空';
+    if (source.isComic) {
+      if (bestImages > 0) return '漫画图片太少（最多 $bestImages 张）';
+      return sawContent ? '正文无图片' : '正文为空';
+    }
+    if (source.isFile && probeFail != null) {
+      return '下载地址探活失败（$probeFail）';
+    }
     if (!source.isNovel) return sawContent ? '正文无媒体地址' : '正文为空';
     return best == 0 ? '正文为空' : '正文太短（最长 $best 字）';
+  }
+
+  /// 正文规则里脚本自己打开播放页（startBrowser/
+  /// openVideoPlayer）：这类音视频源正文没有直链，
+  /// 校验时正文非空即算通，其余一律要媒体地址。
+  bool _scriptOpensBrowser(LegadoSource source) {
+    final rule = source.rule('ruleContent', 'content');
+    return rule.contains('startBrowser') ||
+        rule.contains('openVideoPlayer');
+  }
+
+  /// 文件下载地址探活：最多试 3 个地址，任一活着算通，
+  /// 全死返回最后一个失败原因。带源头/登录 cookie 与
+  /// 地址选项头（与详情页真下载同一口径），HEAD 被拦
+  /// 时 Range GET 首字节复验，防误杀只禁 HEAD 的站。
+  Future<String?> _probeDownloadUrls(
+    LegadoSource source,
+    LegadoBook book,
+  ) async {
+    String? lastFail;
+    for (final raw in book.downloadUrls.take(3)) {
+      final (url, option) = LegadoHttp.splitOption(raw);
+      if (url.startsWith('magnet:') || url.startsWith('ed2k://')) {
+        return null;
+      }
+      if (!url.startsWith('http://') && !url.startsWith('https://')) {
+        lastFail = '地址格式不对';
+        continue;
+      }
+      final headers = await LegadoBookService.downloadHeaders(
+        source,
+        url,
+        referer: book.bookUrl,
+      );
+      final optHeaders = option['headers'];
+      if (optHeaders is Map) {
+        optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
+      }
+      lastFail = await _probeOne(url, headers);
+      if (lastFail == null) return null;
+    }
+    return lastFail ?? '无可用下载地址';
+  }
+
+  Future<String?> _probeOne(String url, Map<String, String> headers) async {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 6),
+        receiveTimeout: const Duration(seconds: 6),
+        validateStatus: (_) => true,
+        followRedirects: true,
+        maxRedirects: 5,
+      ),
+    );
+    try {
+      final head = await dio.head<void>(
+        url,
+        options: Options(headers: headers),
+      );
+      final code = head.statusCode ?? 0;
+      if (code >= 200 &&
+          code < 400 &&
+          head.headers.value('content-length') != '0') {
+        return null;
+      }
+      final cancel = CancelToken();
+      try {
+        final resp = await dio.get<ResponseBody>(
+          url,
+          cancelToken: cancel,
+          options: Options(
+            headers: {...headers, 'Range': 'bytes=0-0'},
+            responseType: ResponseType.stream,
+          ),
+        );
+        final code2 = resp.statusCode ?? 0;
+        cancel.cancel();
+        if (code2 >= 200 && code2 < 400) return null;
+        return 'HTTP $code2';
+      } catch (_) {
+        return 'HTTP $code';
+      }
+    } catch (_) {
+      return '连接失败';
+    } finally {
+      dio.close(force: true);
+    }
   }
 
   Future<void> _delete(List<LegadoSource> targets, String label) async {

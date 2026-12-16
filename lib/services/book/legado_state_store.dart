@@ -184,11 +184,76 @@ abstract final class LegadoStateStore {
   }
 
   /// JS cookie.setCookie/setWebCookie：显式写入（合并同名覆盖）。
-  static void setCookie(String sourceKey, String? tag, String cookie) {
+  /// [explicit]=false 时只进罐不标显式（WebView 自动回收走这条，
+  /// enabledCookieJar 关着的源不会因为回收被绕过开关）。
+  static void setCookie(
+    String sourceKey,
+    String? tag,
+    String cookie, {
+    bool explicit = true,
+  }) {
     final state = _state(sourceKey);
     final key = cookieTag(sourceKey, tag);
     state.cookies[key] = mergeCookieString(state.cookies[key] ?? '', cookie);
-    state.explicitCookies.add(key);
+    if (explicit) state.explicitCookies.add(key);
+    _schedulePersist();
+  }
+
+  /// WebView cookie 回收（按种前快照 diff）：[baseline] 是种
+  /// cookie 前全局库里该 host 的存量合并本次种入值，[current]
+  /// 是渲染/浏览后全局库的现状。只把相对 baseline 新增/改值
+  /// 的存进本源罐、被页面删掉的从罐里删——全局库里别的源/
+  /// 旧登录残留的同名 cookie 未变化时不进本源罐（防跨源串扰
+  /// 与已删登录态复活）。[explicit] 只给用户在可见浏览器里
+  /// 主动登录的回收用，无头渲染自动回收传 false 尊重罐开关。
+  static void absorbWebViewCookies(
+    String sourceKey,
+    String url,
+    Map<String, String> baseline,
+    Map<String, String> current, {
+    bool explicit = false,
+  }) {
+    final state = _state(sourceKey);
+    final key = cookieTag(sourceKey, url);
+    final changed = <String, String>{
+      for (final e in current.entries)
+        if (e.key.isNotEmpty && baseline[e.key] != e.value)
+          e.key: e.value,
+    };
+    // 页面删掉的 cookie：罐里存的正是 baseline 那份才删，
+    // 罐里是别的值（并发写入）不动
+    final jarPairs = <String, String>{};
+    for (final pair in (state.cookies[key] ?? '').split(';')) {
+      final i = pair.indexOf('=');
+      if (i > 0) {
+        jarPairs[pair.substring(0, i).trim()] =
+            pair.substring(i + 1).trim();
+      }
+    }
+    final removed = <String>{
+      for (final e in baseline.entries)
+        if ((!current.containsKey(e.key) ||
+                (current[e.key] ?? '').isEmpty) &&
+            jarPairs[e.key] == e.value)
+          e.key,
+    };
+    if (changed.isEmpty && removed.isEmpty) return;
+    final merged = mergeCookieString(
+      state.cookies[key] ?? '',
+      changed.entries.map((e) => '${e.key}=${e.value}').join('; '),
+      remove: removed,
+    );
+    if (merged.isEmpty) {
+      state.cookies.remove(key);
+      // 罐空了显式标记一并清，免得日后自动回收的 cookie
+      // 借旧标记绕过 enabledCookieJar
+      state.explicitCookies.remove(key);
+    } else {
+      state.cookies[key] = merged;
+      if (explicit && changed.isNotEmpty) {
+        state.explicitCookies.add(key);
+      }
+    }
     _schedulePersist();
   }
 

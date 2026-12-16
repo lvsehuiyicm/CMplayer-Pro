@@ -11,9 +11,10 @@ import 'package:material_ui/material_ui.dart';
 /// 书源可见浏览器页（Pro 0.0.47 大件，自己写）：源脚本
 /// startBrowser/startBrowserAwait 打开的真浏览器——过
 /// Cloudflare 验证、站内登录、打开视频/外链页都靠它。
-/// 加载中自动把 cookie 收进 [LegadoStateStore]（显式 cookie，
-/// 后续 ajax/fetch 自动带上）；点完成取当前页渲染后 HTML
-/// 返回给脚本，直接返回则返回 null 表示用户取消。
+/// 加载中自动把 cookie 按种前快照 diff 收进
+/// [LegadoStateStore]（用户主动登录标显式，后续 ajax/fetch
+/// 自动带上，全局库存量不串入）；点完成取当前页渲染后
+/// HTML 返回给脚本，直接返回先收完 cookie 再返回 null。
 class LegadoBrowserPage extends StatefulWidget {
   const LegadoBrowserPage({
     super.key,
@@ -42,6 +43,12 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
   bool _loading = true;
   bool _finishing = false;
 
+  /// 种 cookie 前全局库快照基线（host -> name/value，含
+  /// 种入值）：回收只认相对基线的新增/改动/删除，全局库
+  /// 里别的源/旧登录残留不整份搬进本源罐。每次回收后
+  /// 基线推进到现状，重复回收不重复存。
+  final _cookieBaselines = <String, Map<String, String>>{};
+
   LegadoSource get _source => widget.source;
 
   String get _title {
@@ -50,33 +57,67 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
     return '浏览器';
   }
 
-  /// 收 cookie 进书源罐（显式存）：当前页与源站都收，
-  /// 登录跳转跨子域时登录态不丢。
-  Future<void> _harvest(String url) async {
-    for (final u in [url, _source.url]) {
-      if (!u.startsWith('http')) continue;
-      try {
-        final list = await iaw.CookieManager.instance()
-            .getCookies(url: iaw.WebUri(u))
-            .timeout(const Duration(seconds: 3));
-        final cookie = list
-            .where((c) => c.name.isNotEmpty)
-            .map((c) => '${c.name}=${c.value}')
-            .join('; ');
-        if (cookie.isNotEmpty) {
-          LegadoStateStore.setCookie(_source.key, u, cookie);
-        }
-      } catch (_) {
-        // 取不到 cookie 不拦页面，用户点完成时再试
-      }
+  /// 全局 cookie 库某地址现状（name -> value），取不到
+  /// 返回 null（与空库区分）。
+  Future<Map<String, String>?> _cookieMap(String url) async {
+    try {
+      final list = await iaw.CookieManager.instance()
+          .getCookies(url: iaw.WebUri(url))
+          .timeout(const Duration(seconds: 3));
+      return {
+        for (final c in list)
+          if (c.name.isNotEmpty) c.name: c.value?.toString() ?? '',
+      };
+    } catch (_) {
+      return null;
     }
   }
 
+  /// 收 cookie 进书源罐：当前页与源站并行收（总时长约
+  /// 一个 getCookies 上限，不再串行叠加），只存相对种前
+  /// 基线的新增/改动/删除。用户在可见页主动登录/过验证，
+  /// 回收标显式，enabledCookieJar 关着的源后续请求也带。
+  /// 没有基线的 host（登录跳转到的陌生域）先把现状立为
+  /// 基线不存，之后的变化才收，免得全局库存量整份串入。
+  Future<void> _harvest(String url) async {
+    final urls = <String>[];
+    final seenHosts = <String>{};
+    for (final u in [url, _source.url]) {
+      if (!u.startsWith('http')) continue;
+      final host = Uri.tryParse(u)?.host.toLowerCase() ?? '';
+      if (host.isEmpty || !seenHosts.add(host)) continue;
+      urls.add(u);
+    }
+    await Future.wait([
+      for (final u in urls)
+        () async {
+          final current = await _cookieMap(u);
+          if (current == null) return;
+          final host = Uri.tryParse(u)?.host.toLowerCase() ?? '';
+          final baseline = _cookieBaselines[host];
+          if (baseline != null) {
+            LegadoStateStore.absorbWebViewCookies(
+              _source.key,
+              u,
+              baseline,
+              current,
+              explicit: true,
+            );
+          }
+          _cookieBaselines[host] = current;
+        }(),
+    ]);
+  }
+
   /// 加载前把罐里 cookie 种进 WebView：之前登录/验证过的
-  /// 状态直接带上，不用每次重新过一遍。
+  /// 状态直接带上，不用每次重新过一遍。种前先拍初始地址
+  /// 与源站的全局库快照作回收基线；每个 await 都套超时，
+  /// 种不进去不拦打开页面。
   Future<void> _seedAndLoad(iaw.InAppWebViewController controller) async {
     final url = widget.url;
     if (url.startsWith('http')) {
+      final seeded = <String, String>{};
+      final snapshot = await _cookieMap(url);
       final cookie = LegadoStateStore.cookieForUrl(
         _source.key,
         url,
@@ -92,23 +133,40 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
           final value = pair.substring(i + 1).trim();
           if (name.isEmpty || value.isEmpty) continue;
           try {
-            await manager.setCookie(
-              url: iaw.WebUri(url),
-              name: name,
-              value: value,
-              path: '/',
-              isSecure: uri.scheme == 'https',
-            );
+            await manager
+                .setCookie(
+                  url: iaw.WebUri(url),
+                  name: name,
+                  value: value,
+                  path: '/',
+                  isSecure: uri.scheme == 'https',
+                )
+                .timeout(const Duration(seconds: 2));
+            seeded[name] = value;
           } catch (_) {
             // 单个 cookie 种不进去不拦打开页面
           }
         }
       }
+      final host = uri?.host.toLowerCase() ?? '';
+      if (snapshot != null && host.isNotEmpty) {
+        _cookieBaselines[host] = {...snapshot, ...seeded};
+      }
+      final sourceHost =
+          Uri.tryParse(_source.url)?.host.toLowerCase() ?? '';
+      if (_source.url.startsWith('http') &&
+          sourceHost.isNotEmpty &&
+          sourceHost != host) {
+        final sourceSnapshot = await _cookieMap(_source.url);
+        if (sourceSnapshot != null) {
+          _cookieBaselines[sourceHost] = sourceSnapshot;
+        }
+      }
     }
     try {
-      await controller.loadUrl(
-        urlRequest: iaw.URLRequest(url: iaw.WebUri(url)),
-      );
+      await controller
+          .loadUrl(urlRequest: iaw.URLRequest(url: iaw.WebUri(url)))
+          .timeout(const Duration(seconds: 10));
     } catch (_) {
       if (mounted) {
         setState(() => _loading = false);
@@ -117,44 +175,61 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
     }
   }
 
-  /// 点完成：收 cookie + 取当前页渲染后 HTML 返回给脚本。
+  /// 点完成：收 cookie 与取当前页渲染后 HTML 并行做
+  /// （最长约一个求值上限，不再串行叠到十来秒没反应），
+  /// 期间顶栏进度条转着，用户知道在收尾。
   Future<void> _done() async {
     if (_finishing) return;
     _finishing = true;
-    await _harvest(_currentUrl);
+    if (mounted) setState(() => _loading = true);
     var html = '';
     final controller = _controller;
-    if (controller != null) {
-      try {
-        final v = await controller
-            .evaluateJavascript(
-              source: 'document.documentElement'
-                  ' ? document.documentElement.outerHTML : ""',
-            )
-            .timeout(const Duration(seconds: 5));
-        html = _jsString(v);
-      } catch (_) {
-        // 取不到正文也返回空串，脚本自己判空；
-        // cookie 已经收好，过验证的收益不丢
-      }
-    }
+    await Future.wait([
+      _harvest(_currentUrl),
+      () async {
+        if (controller == null) return;
+        try {
+          final v = await controller
+              .evaluateJavascript(
+                source: 'document.documentElement'
+                    ' ? document.documentElement.outerHTML : ""',
+              )
+              .timeout(const Duration(seconds: 5));
+          html = _jsString(v);
+        } catch (_) {
+          // 取不到正文也返回空串，脚本自己判空；
+          // cookie 已经收好，过验证的收益不丢
+        }
+      }(),
+    ]);
     LegadoStateStore.flush();
     if (mounted) Navigator.of(context).pop(html);
   }
 
-  void _cancel() {
+  /// 直接返回：先把 cookie 收完落罐再 pop（不再 unawaited
+  /// 就走，页面销毁后回收可能被打断/与下一源串扰）。
+  /// 用户可能已经过完验证只是没点完成，登录态不该白过。
+  Future<void> _cancel() async {
     if (_finishing) return;
     _finishing = true;
-    // 直接返回也先收一遍 cookie：用户可能已经过完验证，
-    // 只是没点完成，登录态不该白过
-    unawaited(_harvest(_currentUrl));
-    Navigator.of(context).pop();
+    if (mounted) setState(() => _loading = true);
+    await _harvest(_currentUrl);
+    LegadoStateStore.flush();
+    if (mounted) Navigator.of(context).pop();
   }
 
   Future<void> _goBackInPage() async {
     final controller = _controller;
-    if (controller != null && await controller.canGoBack()) {
-      await controller.goBack();
+    if (controller == null) return;
+    try {
+      final canGoBack = await controller
+          .canGoBack()
+          .timeout(const Duration(seconds: 3));
+      if (canGoBack) {
+        await controller.goBack().timeout(const Duration(seconds: 3));
+      }
+    } catch (_) {
+      // 页内后退失败不拦页面，用户可直接返回
     }
   }
 
@@ -177,7 +252,7 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
       // 页内后退走顶栏后退钮，不跟系统返回抢
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) _cancel();
+        if (!didPop) unawaited(_cancel());
       },
       child: Scaffold(
         backgroundColor: BookTheme.scaffoldColor,
@@ -221,7 +296,14 @@ class _LegadoBrowserPageState extends State<LegadoBrowserPage> {
               icon: const Icon(Icons.refresh),
               onPressed: () {
                 final controller = _controller;
-                if (controller != null) unawaited(controller.reload());
+                if (controller != null) {
+                  unawaited(
+                    controller
+                        .reload()
+                        .timeout(const Duration(seconds: 5))
+                        .catchError((Object _) {}),
+                  );
+                }
               },
             ),
             TextButton(onPressed: _done, child: const Text('完成')),

@@ -16,9 +16,9 @@ import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/book/book_cover_service.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_http.dart';
+import 'package:ds_player/services/book/legado_js.dart';
 import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
-import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/music/music_controller.dart';
 import 'package:ds_player/services/music/music_track.dart';
@@ -70,7 +70,9 @@ class _BookInfoPageState extends State<BookInfoPage> {
     _loading.value = true;
     _error.value = '';
     try {
-      await LegadoBookService.fetchInfo(book);
+      // 点详情是单点动作可弹浏览器，但页面已退出就别再弹
+      await LegadoBookService.fetchInfo(book,
+          isCancelled: () => !mounted);
       if (book.coverUrl.isEmpty) {
         // 无封面联网补一张（已导入书源搜同名书），找不到留书脊
         unawaited(BookCoverService.fillBookCover(book).then((url) {
@@ -81,7 +83,8 @@ class _BookInfoPageState extends State<BookInfoPage> {
       // 下载地址照常展示下载
       var chapters = const <LegadoChapter>[];
       try {
-        chapters = await LegadoBookService.fetchToc(book);
+        chapters = await LegadoBookService.fetchToc(book,
+            isCancelled: () => !mounted);
       } catch (_) {
         if (!(book.isFile && book.downloadUrls.isNotEmpty)) rethrow;
       }
@@ -217,35 +220,46 @@ class _BookInfoPageState extends State<BookInfoPage> {
   }
 
   /// 视频：抓正文提取播放地址，浏览器打开播。
-  /// 脚本里 startBrowser 已由宿主打开的那类正文里没有
-  /// 直链，提取不到时只提示已尝试，不重复弹错。
+  /// 脚本自己 startBrowser 打开播放页时正文常为空/无直链：
+  /// 打开记录回传后跳过二次打开、空正文不误报打开失败
+  /// （旧行为在播放页上再弹「打开失败：正文为空」，有
+  /// 直链时还会再开一页）。自己开走全局短时去重入口。
   Future<void> _openVideo(int chapter) async {
     final item = await _ensureShelf();
     if (item == null || !mounted) return;
     NovelDownloadService.to.updateReadProgress(item.key, chapter, 0);
     final c = _chapters[chapter];
     SmartDialog.showToast('正在打开「${c.title}」…');
+    final collected = <Map<String, Object?>>[];
     String content;
+    List<Map<String, Object?>> opens;
     try {
-      content = await LegadoBookService.fetchContent(
+      (content, opens) = await LegadoBookService.fetchContentWithOpens(
         book.source,
         book,
         c,
         chapter,
+        isCancelled: () => !mounted,
+        onOpenRequests: collected.addAll,
       );
     } catch (e) {
-      SmartDialog.showToast('打开失败：$e');
+      // 脚本已打开播放页后才抛错（如下一页拉取失败）：
+      // 播放页已经在眼前，不再报打开失败
+      if (collected.isEmpty) {
+        SmartDialog.showToast('打开失败：$e');
+      }
       return;
     }
+    if (opens.isNotEmpty) return;
     final url = extractMediaUrl(content, type: 4);
     if (url != null && url.isNotEmpty) {
-      await LegadoWebView.openBrowser(
+      await LegadoJs.openBrowserOnce(
         book.source,
         url,
         title: '${book.name} · ${c.title}',
+        isCancelled: () => !mounted,
+        baseUrl: c.url,
       );
-    } else if (content.trim().isNotEmpty) {
-      SmartDialog.showToast('已尝试打开，若未弹出播放页则是正文无播放地址');
     } else {
       SmartDialog.showToast('正文无播放地址');
     }
@@ -257,17 +271,23 @@ class _BookInfoPageState extends State<BookInfoPage> {
     await _ensureShelf();
     final c = _chapters[chapter];
     String? url;
+    var openedByScript = false;
     try {
-      final content = await LegadoBookService.fetchContent(
+      final (content, opens) =
+          await LegadoBookService.fetchContentWithOpens(
         book.source,
         book,
         c,
         chapter,
+        isCancelled: () => !mounted,
       );
+      openedByScript = opens.isNotEmpty;
       url = extractMediaUrl(content, type: 3);
     } catch (_) {
       url = null;
     }
+    // 脚本已打开下载页：不再把章地址/页面当文件重复下载
+    if (openedByScript && (url == null || url.isEmpty)) return;
     // 章地址本身带文件后缀才当直链兜底，普通网页地址不下
     if (url == null &&
         RegExp(

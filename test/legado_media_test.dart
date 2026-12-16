@@ -176,4 +176,69 @@ void main() {
       expect(src(null).type, 0);
     });
   });
+
+  group('downloadUrls 切分归一', () {
+    test('带选项地址不被逗号切碎', () {
+      expect(
+        splitDownloadUrls(
+          'https://a.com/b.zip,{"headers":{"Referer":"https://a.com/x,y"}}',
+        ),
+        [
+          'https://a.com/b.zip,{"headers":{"Referer":"https://a.com/x,y"}}',
+        ],
+      );
+    });
+
+    test('多地址逗号/换行分隔，查询串逗号保留', () {
+      expect(
+        splitDownloadUrls(
+          'https://a.com/1.zip?ids=1,2,https://a.com/2.zip\n'
+          'https://a.com/3.zip',
+        ),
+        [
+          'https://a.com/1.zip?ids=1,2',
+          'https://a.com/2.zip',
+          'https://a.com/3.zip',
+        ],
+      );
+    });
+
+    test('已切碎选项碎片拼回、编码假地址丢弃、去重', () {
+      expect(
+        normalizeDownloadUrls([
+          'https://a.com/b.zip',
+          '{"headers":{"Referer":"https://a.com/x',
+          'y"}}',
+          'https://a.com/b.zip',
+        ]),
+        [
+          'https://a.com/b.zip,{"headers":{"Referer":"https://a.com/x,y"}}',
+        ],
+      );
+      expect(
+        normalizeDownloadUrls([
+          'https://a.com/b.zip',
+          'https://a.com/%7B%22headers%22%3A%7B%7D%7D',
+        ]),
+        ['https://a.com/b.zip'],
+      );
+    });
+
+    test('LegadoBook 赋值统一归一', () {
+      final book = LegadoBook(
+        source: LegadoSource({'bookSourceType': 3}),
+        name: '书',
+        bookUrl: 'https://a.com/book',
+        downloadUrls: const [
+          'https://a.com/b.zip,{"headers":{"Referer":"https://a.com/"}}',
+        ],
+      );
+      expect(book.downloadUrls, hasLength(1));
+      book.downloadUrls = const [
+        'https://a.com/1.zip',
+        'https://a.com/1.zip',
+      ];
+      expect(book.downloadUrls, ['https://a.com/1.zip']);
+    });
+  });
 }

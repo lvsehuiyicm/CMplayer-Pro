@@ -3,5 +3,5 @@
 /// 下面的字面量仅作 PackageInfo 读取失败时的兜底，改版本号勿只改这里。
 abstract final class Constants {
   static const appName = 'CMplayer Pro';
-  static String appVersion = '0.0.48';
+  static String appVersion = '0.0.49';
 }

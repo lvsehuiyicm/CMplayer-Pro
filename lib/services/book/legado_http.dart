@@ -1,3 +1,4 @@
+import 'dart:async' show TimeoutException;
 import 'dart:convert' show utf8;
 import 'dart:typed_data' show Uint8List;
 
@@ -42,6 +43,7 @@ abstract final class LegadoHttp {
     String? referer,
     Duration timeout = const Duration(seconds: 20),
   }) async {
+    final deadline = DateTime.now().add(timeout);
     await _throttle(source);
     final (url, option) = splitOption(urlWithOption);
     // header 是 JS/带模板时先求值（签名头源），失败回落静态解析
@@ -100,13 +102,24 @@ abstract final class LegadoHttp {
           url,
           js: webJs.isEmpty ? null : webJs,
           headers: headers,
-          timeout: timeout,
+          timeout: Duration(
+              milliseconds:
+                  (deadline.difference(DateTime.now()).inMilliseconds * 0.7)
+                      .round()),
         );
       } catch (_) {
-        // 渲染超时/无内容：回落直连拉取兜底
+        // 渲染失败回落直连：刷新渲染新收的 cookie，
+        // 与渲染共用总预算（剩余时间）
+        final fresh = LegadoStateStore.cookieForUrl(source.key, url,
+            jarEnabled: source.cookieJar);
+        if (fresh.isNotEmpty) headers['Cookie'] = fresh;
       }
     }
 
+    final remaining = deadline.difference(DateTime.now());
+    if (remaining <= Duration.zero) {
+      throw TimeoutException('请求超时', timeout);
+    }
     final resp = await _dio
         .request<List<int>>(
           url,
@@ -115,11 +128,11 @@ abstract final class LegadoHttp {
             method: method,
             headers: headers,
             responseType: ResponseType.bytes,
-            sendTimeout: timeout,
-            receiveTimeout: timeout,
+            sendTimeout: remaining,
+            receiveTimeout: remaining,
           ),
         )
-        .timeout(timeout + const Duration(seconds: 5));
+        .timeout(remaining + const Duration(seconds: 2));
 
     final setCookie = resp.headers['set-cookie'];
     if (source.cookieJar && setCookie != null && setCookie.isNotEmpty) {

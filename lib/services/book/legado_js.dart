@@ -32,19 +32,51 @@ import 'package:flutter/services.dart' show rootBundle;
 /// cookie 下一轮 cookie.getCookie 就能拿到。重跑会重复执行
 /// 脚本副作用（ajax/put 等），源脚本一般幂等。
 /// java.startBrowser/openVideoPlayer 只记录，脚本跑完后依次
-/// 打开可见浏览器页，不阻塞结果返回。
+/// 打开可见浏览器页，不阻塞结果返回；记录经
+/// [evaluator] 的 onOpenRequests 回传调用方（正文层据此
+/// 知道播放页已打开，不再二次打开/误报失败）。
+/// [evaluator] 的 interactive=false 是批量抑制开关：校验/
+/// 搜书/换源/补封面等批量入口传 false，startBrowser 不弹
+/// 可见浏览器、startBrowserAwait 回落无头渲染，只有点
+/// 详情/章节这类用户单点动作才弹；isCancelled 在推页前
+/// 复查，调用方已退出/取消的排队打开直接丢弃。
 abstract final class LegadoJs {
   static const _marker = '__LEGADO_RESULT__';
   static const _softTimeout = Duration(seconds: 40);
+
+  /// 真 Web 请求（无头渲染/可见浏览器）单次求值上限：超过
+  /// 的请求给空正文让脚本自己判空继续，不再整段抛错把
+  /// 前面已拿到的结果一起打死（第 5 次请求旧行为）。
+  static const _maxRealWebRequests = 4;
+
+  /// 重跑轮次硬上限：防脚本死循环调 webView 无限重跑
+  /// （含指纹一直对不上的非确定性脚本），到顶才抛错。
+  static const _maxRounds = 64;
+
+  /// 可见浏览器全局短时去重窗口：同一源同一地址窗口内
+  /// 只真打开一次（多段规则/多页正文重复 startBrowser、
+  /// 正文层与详情页各开一次都只弹一页）。
+  static const _openDedupWindow = Duration(seconds: 10);
+  static final _recentOpens = <String, DateTime>{};
   static String? _cryptoJs;
   static String? _pakoJs;
   static final _remoteJsLib = <String, String>{};
 
   /// 构造可挂到 [RuleContext.jsEval] 的求值函数。
   /// [content] 为当前页原文（java.getString 预求值用）。
+  /// [interactive] false 时抑制可见浏览器（批量入口用）；
+  /// [isCancelled] 推页前复查；[onOpenRequests] 回传脚本
+  /// 记录的 startBrowser/openVideoPlayer 打开请求，每项
+  /// {url, title, headers, opened}，opened=false 表示被
+  /// 批量抑制/取消没真打开。headerEval 是 header 求值
+  /// 自身的内部标记（防递归求 header、永不弹浏览器）。
   static Future<Object?> Function(String, Object?, RuleContext) evaluator({
     required LegadoSource source,
     required Object? content,
+    bool interactive = true,
+    bool Function()? isCancelled,
+    void Function(List<Map<String, Object?>> opens)? onOpenRequests,
+    bool headerEval = false,
   }) {
     return (js, result, ctx) => _eval(
           source: source,
@@ -52,6 +84,10 @@ abstract final class LegadoJs {
           js: js,
           result: result,
           ctx: ctx,
+          interactive: interactive && !headerEval,
+          isCancelled: isCancelled,
+          onOpenRequests: onOpenRequests,
+          headerEval: headerEval,
         );
   }
 
@@ -61,6 +97,11 @@ abstract final class LegadoJs {
     required String js,
     required Object? result,
     required RuleContext ctx,
+    required bool interactive,
+    required bool Function()? isCancelled,
+    required void Function(List<Map<String, Object?>> opens)?
+        onOpenRequests,
+    required bool headerEval,
   }) async {
     // java.getString("规则") / java.getElements("规则") /
     // java.getElement("规则") 字面量预求值：同步 JS 里回调不了
@@ -134,11 +175,29 @@ abstract final class LegadoJs {
       ctx.vars = storeVars;
     }
 
+    // JS 形态源 header（签名头）：脚本里有网络出口时先求值
+    // 成表注入，垫片 httpRaw 垫底合并；静态 header 垫片
+    // 自己解析，不在这里重复。header 求值自身跳过防递归。
+    Map<String, String>? evaluatedHeaders;
+    if (!headerEval &&
+        RegExp(
+          r'ajax|connect|webView|startBrowser|openVideoPlayer|'
+          r'importScript|Jsoup|OkHttp|\.get\(|\.post\(|\.head\(',
+        ).hasMatch('$js\n$lib')) {
+      try {
+        evaluatedHeaders = await evalHeader(source);
+      } catch (_) {
+        evaluatedHeaders = null;
+      }
+    }
+
     // 两遍重跑循环：脚本调 java.webView/startBrowserAwait 时
-    // 垫片查 webCache，未命中抛标记回来，宿主真开 WebView/
-    // 浏览器执行后把结果按序号追加进 webCache 整段重跑。
-    // 最多 4 次 Web 请求，防脚本死循环开浏览器。
+    // 垫片查 webCache（序号+指纹都对上才命中），未命中抛
+    // 标记回来，宿主真开 WebView/浏览器执行后把结果按序号
+    // 追加进 webCache 整段重跑。真请求最多 4 次，超出的
+    // 给空正文降级不整段抛错；轮次硬上限防死循环重跑。
     final webCache = <Map<String, Object?>>[];
+    var realWebRequests = 0;
     for (var round = 0; ; round++) {
       // 每轮刷新快照：上一轮渲染收的 cookie、脚本写的变量，
       // 这一轮注入时都要在场
@@ -157,6 +216,7 @@ abstract final class LegadoJs {
         'sourceUrl': source.url,
         'sourceName': source.name,
         'sourceHeader': source.header,
+        if (evaluatedHeaders != null) 'sourceHeaders': evaluatedHeaders,
         'sourceLoginUrl': source.loginUrl,
         ...ctx.jsVars,
       };
@@ -214,18 +274,38 @@ abstract final class LegadoJs {
       }
       final webRequest = payload['webRequest'];
       if (webRequest is Map) {
-        if (round >= 4) {
+        if (round >= _maxRounds) {
           throw LegadoException('书源脚本 WebView 请求过多，已停止');
         }
         final req = Map<String, dynamic>.from(webRequest);
-        final entry = await _runWebRequest(source, req);
         final seq = (req['seq'] as num?)?.toInt() ?? webCache.length;
+        final Map<String, Object?> entry;
+        if (realWebRequests >= _maxRealWebRequests) {
+          // 第 5 次起降级：空正文回填（指纹照记，重跑命中
+          // 不再抛标记），脚本自己判空走别的路，前面已拿到
+          // 的结果不陪葬
+          entry = {
+            'body': '',
+            'url': req['url']?.toString() ?? '',
+            'fp': req['fp']?.toString() ?? '',
+          };
+        } else {
+          realWebRequests++;
+          entry = await _runWebRequest(
+            source,
+            req,
+            baseUrl: ctx.baseUrl,
+            interactive: interactive,
+            isCancelled: isCancelled,
+          );
+          entry['fp'] = req['fp']?.toString() ?? '';
+        }
         if (seq < webCache.length) {
-          // 脚本分支变了序号对不上：覆盖旧结果，以本次为准
+          // 指纹对不上/脚本分支变了：覆盖旧结果，以本次为准
           webCache[seq] = entry;
         } else {
           while (webCache.length < seq) {
-            webCache.add(const {'body': '', 'url': ''});
+            webCache.add(const {'body': '', 'url': '', 'fp': ''});
           }
           webCache.add(entry);
         }
@@ -237,24 +317,218 @@ abstract final class LegadoJs {
       // startBrowser/openVideoPlayer 记录的可见浏览器页：
       // 脚本正常跑完后依次打开，不阻塞结果返回（视频源靠
       // 它出播放页）。中间轮记录的不开，重跑那轮会重新记录。
+      // 批量抑制（interactive=false）或调用方已取消时不弹，
+      // 但照样经 onOpenRequests 回传，调用方知道脚本想开
+      // 播放页（校验判据/正文空不报失败靠它）。
       final opens = payload['openRequests'];
       if (opens is List && opens.isNotEmpty) {
-        unawaited(_openRequestedBrowsers(source, opens));
+        final cancelled = isCancelled?.call() ?? false;
+        final willOpen = interactive && !cancelled;
+        final normalized = <Map<String, Object?>>[
+          for (final item in opens)
+            if (item is Map &&
+                (item['url']?.toString() ?? '').startsWith('http'))
+              {
+                'url': item['url'].toString(),
+                'title': item['title']?.toString() ?? '',
+                'headers': item['headers'],
+                'opened': willOpen,
+              },
+        ];
+        if (normalized.isNotEmpty) {
+          onOpenRequests?.call(normalized);
+          if (willOpen) {
+            unawaited(_openRequestedBrowsers(
+              source,
+              normalized,
+              isCancelled: isCancelled,
+            ));
+          }
+        }
       }
       return payload['result'];
     }
   }
 
+  /// 剥地址尾部 ,{选项} 后缀并按 baseUrl 补全相对地址
+  /// （垫片已做一遍，这里兜脚本拼地址/旧缓存形态）。
+  /// 返回 (裸地址, 选项表)。
+  static (String, Map<String, dynamic>) _bareUrl(
+    LegadoSource source,
+    String raw,
+    String baseUrl,
+  ) {
+    var url = raw.trim();
+    var option = const <String, dynamic>{};
+    final idx = url.indexOf(',{');
+    if (idx >= 0) {
+      final parsed = JsonUtils.parse(url.substring(idx + 1));
+      if (parsed is Map) {
+        option = Map<String, dynamic>.from(parsed);
+        url = url.substring(0, idx);
+      }
+    }
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      final base = baseUrl.isNotEmpty ? baseUrl : source.url;
+      url = LegadoRule.resolveUrl(
+        base.endsWith('/') || base.contains('://') && base.split('/').length > 3
+            ? base
+            : '$base/',
+        url,
+      );
+    }
+    return (url, option);
+  }
+
+  static Map<String, String> _headerMap(Object? raw) => {
+        if (raw is Map)
+          for (final e in raw.entries)
+            e.key.toString(): e.value?.toString() ?? '',
+      };
+
+  /// Web 请求请求头：源 header（JS 形态求值、静态解析）
+  /// 垫底、登录头次之、地址选项/脚本显式头优先、cookie
+  /// 罐兜底，与 legado_http fetch 同口径。以前 webView/
+  /// 浏览器回落渲染裸奔无头，防盗链/登录态源直接被挡。
+  static Future<Map<String, String>> _requestHeaders(
+    LegadoSource source,
+    String url,
+    Map<String, String> extra,
+  ) async {
+    Map<String, String> sourceHeaders;
+    try {
+      sourceHeaders = await evalHeader(source) ?? _staticHeaders(source);
+    } catch (_) {
+      sourceHeaders = _staticHeaders(source);
+    }
+    final headers = <String, String>{
+      ...sourceHeaders,
+      ...LegadoStateStore.loginHeaders(source.key),
+      ...extra,
+    };
+    if (!headers.keys.any((k) => k.toLowerCase() == 'cookie')) {
+      final cookie = LegadoStateStore.cookieForUrl(
+        source.key,
+        url,
+        jarEnabled: source.cookieJar,
+      );
+      if (cookie.isNotEmpty) headers['Cookie'] = cookie;
+    }
+    return headers;
+  }
+
+  static Map<String, String> _staticHeaders(LegadoSource source) {
+    final raw = source.header.trim();
+    if (raw.isEmpty) return const {};
+    final parsed = JsonUtils.parse(raw);
+    if (parsed is Map) {
+      return {
+        for (final e in parsed.entries)
+          e.key.toString(): e.value.toString(),
+      };
+    }
+    final out = <String, String>{};
+    for (final line in raw.split(RegExp(r'[\n;]'))) {
+      final i = line.indexOf(':');
+      if (i > 0) {
+        out[line.substring(0, i).trim()] = line.substring(i + 1).trim();
+      }
+    }
+    return out;
+  }
+
+  /// 显式 Cookie 头种进罐：可见浏览器页加载只认 cookie
+  /// 罐，脚本地址选项里带的 Cookie 不种就丢了。
+  static void _seedCookieHeader(
+    LegadoSource source,
+    String url,
+    Map<String, String> headers,
+  ) {
+    for (final e in headers.entries) {
+      if (e.key.toLowerCase() == 'cookie' && e.value.isNotEmpty) {
+        LegadoStateStore.setCookie(source.key, url, e.value);
+      }
+    }
+  }
+
+  /// 打开可见浏览器页（全局短时去重）：同源同地址窗口内
+  /// 已打开过返回 false 不再弹，调用方据此跳过二次打开；
+  /// [isCancelled] 推页前复查，取消了不弹。详情页自己开
+  /// 播放页也走这里，与脚本 startBrowser 共用去重表。
+  static Future<bool> openBrowserOnce(
+    LegadoSource source,
+    String rawUrl, {
+    String title = '',
+    Map<String, String> headers = const {},
+    bool Function()? isCancelled,
+    String baseUrl = '',
+  }) async {
+    final (url, option) = _bareUrl(source, rawUrl, baseUrl);
+    if (!url.startsWith('http')) return false;
+    if (isCancelled?.call() ?? false) return false;
+    final key = '${source.key}|$url';
+    final now = DateTime.now();
+    _recentOpens.removeWhere(
+        (_, t) => now.difference(t) > _openDedupWindow);
+    if (_recentOpens.containsKey(key)) return false;
+    _recentOpens[key] = now;
+    _seedCookieHeader(source, url, {
+      ..._headerMap(option['headers']),
+      ...headers,
+    });
+    try {
+      await LegadoWebView.openBrowser(source, url, title: title);
+      return true;
+    } catch (_) {
+      _recentOpens.remove(key);
+      return false;
+    }
+  }
+
   /// 执行一轮 Web 请求（垫片抛回的标记）：webView 走无头
   /// 渲染，browser 走可见浏览器页。返回缓存条目 body/url，
-  /// 下一轮脚本按序号命中直接拿。
+  /// 下一轮脚本按序号+指纹命中直接拿。批量抑制/已取消时
+  /// browser 不弹页，直接回落无头渲染（带头/带 webJs）。
   static Future<Map<String, Object?>> _runWebRequest(
     LegadoSource source,
-    Map<String, dynamic> req,
-  ) async {
+    Map<String, dynamic> req, {
+    required String baseUrl,
+    required bool interactive,
+    required bool Function()? isCancelled,
+  }) async {
     final kind = req['kind']?.toString() ?? 'webView';
-    final url = req['url']?.toString() ?? '';
+    final (url, option) =
+        _bareUrl(source, req['url']?.toString() ?? '', baseUrl);
+    final extraHeaders = <String, String>{
+      ..._headerMap(option['headers']),
+      ..._headerMap(req['headers']),
+    };
+    final script = req['js']?.toString() ??
+        (option['webJs'] ?? option['js'])?.toString();
+    Future<Map<String, Object?>> renderFallback() async {
+      try {
+        final (text, finalUrl) = await LegadoWebView.render(
+          source,
+          url,
+          js: script == null || script.isEmpty ? null : script,
+          headers: await _requestHeaders(source, url, extraHeaders),
+        );
+        return {'body': text, 'url': finalUrl};
+      } catch (_) {
+        return {'body': '', 'url': url};
+      }
+    }
+
     if (kind == 'browser') {
+      if (!interactive || (isCancelled?.call() ?? false)) {
+        // 批量校验/搜书/换源/补封面逐个弹浏览器会把用户
+        // 拦死，抑制后无头渲染拿正文，cookie 照样收进罐
+        return renderFallback();
+      }
+      _seedCookieHeader(source, url, extraHeaders);
+      // 记进全局去重表：随后脚本/详情页再 startBrowser
+      // 同一地址不重复弹
+      _recentOpens['${source.key}|$url'] = DateTime.now();
       String? body;
       try {
         body = await LegadoWebView.openBrowser(
@@ -267,36 +541,27 @@ abstract final class LegadoJs {
       }
       if (body == null) {
         // 用户直接返回/没有导航上下文：回落无头渲染拿正文，
-        // cookie 照样收进罐，脚本不至于整段失败
-        try {
-          final (text, finalUrl) =
-              await LegadoWebView.render(source, url);
-          return {'body': text, 'url': finalUrl};
-        } catch (_) {
-          return {'body': '', 'url': url};
-        }
+        // 脚本不至于整段失败
+        return renderFallback();
       }
       if (req['refetch'] == true) {
         // startBrowserAwait 第三个参数：过完验证再真加载一遍
         // 拿最新正文（浏览器页停留的可能还是验证中间页）
-        try {
-          final (text, finalUrl) =
-              await LegadoWebView.render(source, url);
-          if (text.isNotEmpty) return {'body': text, 'url': finalUrl};
-        } catch (_) {
-          // 重拉失败就用浏览器页的正文
+        final refetched = await renderFallback();
+        if ((refetched['body']?.toString() ?? '').isNotEmpty) {
+          return refetched;
         }
       }
       return {'body': body, 'url': url};
     }
     final html = req['html']?.toString();
-    final script = req['js']?.toString();
     try {
       final (text, finalUrl) = await LegadoWebView.render(
         source,
         url,
         html: html == null || html.isEmpty ? null : html,
         js: script == null || script.isEmpty ? null : script,
+        headers: await _requestHeaders(source, url, extraHeaders),
       );
       return {'body': text, 'url': finalUrl};
     } catch (_) {
@@ -306,26 +571,23 @@ abstract final class LegadoJs {
     }
   }
 
-  /// 依次打开脚本记录的可见浏览器页（startBrowser 去重已在
-  /// 垫片做，这里再按地址兜一层）。
+  /// 依次打开脚本记录的可见浏览器页：单次求值内垫片已
+  /// 去重，这里走全局短时去重再兜一层，推每一页前复查
+  /// 取消（排队期间用户已退出就不再弹）。
   static Future<void> _openRequestedBrowsers(
     LegadoSource source,
-    List<dynamic> opens,
-  ) async {
-    final seen = <String>{};
+    List<Map<String, Object?>> opens, {
+    required bool Function()? isCancelled,
+  }) async {
     for (final item in opens) {
-      if (item is! Map) continue;
-      final url = item['url']?.toString() ?? '';
-      if (!url.startsWith('http') || !seen.add(url)) continue;
-      try {
-        await LegadoWebView.openBrowser(
-          source,
-          url,
-          title: item['title']?.toString() ?? '',
-        );
-      } catch (_) {
-        // 打开失败不影响脚本结果，下一个照开
-      }
+      if (isCancelled?.call() ?? false) return;
+      await openBrowserOnce(
+        source,
+        item['url']?.toString() ?? '',
+        title: item['title']?.toString() ?? '',
+        headers: _headerMap(item['headers']),
+        isCancelled: isCancelled,
+      );
     }
   }
 
@@ -365,7 +627,14 @@ abstract final class LegadoJs {
     final ctx = RuleContext(
       baseUrl: source.url,
       vars: LegadoStateStore.varsFor(source.key),
-    )..jsEval = evaluator(source: source, content: '');
+    )..jsEval = evaluator(
+        source: source,
+        content: '',
+        // header 求值是网络层内部动作，永不弹可见浏览器，
+        // 批量 fetch 也不会被 header 脚本逐个拦
+        interactive: false,
+        headerEval: true,
+      );
     final text = (await LegadoRule.getString('', raw, ctx)).trim();
     if (text.isEmpty) return const {};
     final parsed = JsonUtils.parse(text);

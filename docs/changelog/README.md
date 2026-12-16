@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.49](v0.0.49.md) | 2026-12-16 | **CMplayer Pro 审计修复** | Pro 分支；产物 `cmplayer-pro-0.0.49-arm64.apk` |
 | [v0.0.48](v0.0.48.md) | 2026-12-16 | **CMplayer Pro 搜索全选生效+Node 兜底**：指定搜索源全选/勾选自动关只搜默认源；QuickJS 报错的 js 源自动换 Node 重跑并记住 | Pro 分支；产物 `cmplayer-pro-0.0.48-arm64.apk` |
 | [v0.0.47](v0.0.47.md) | 2026-12-16 | **CMplayer Pro 书源大件**：真 WebView 渲染、startBrowser 真浏览器、漫画/音频/文件/视频类型源 | Pro 分支；产物 `cmplayer-pro-0.0.47-arm64.apk` |
 | [v0.0.46](v0.0.46.md) | 2026-12-16 | **CMplayer Pro 书源登录**：loginUi 表单、浏览器登录取 cookie、loginCheckJs、验证码 | Pro 分支；产物 `cmplayer-pro-0.0.46-arm64.apk` |

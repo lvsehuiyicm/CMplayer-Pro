@@ -7,11 +7,13 @@ import 'package:ds_player/models/common/play_repeat_mode.dart';
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
+import 'package:ds_player/services/book/legado_http.dart';
 import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/image_cache.dart';
+import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/site/local_source_limits.dart';
 import 'package:ds_player/services/music/media_notif.dart';
 import 'package:ds_player/services/music/music_core.dart';
@@ -487,6 +489,12 @@ class MusicController extends GetxService {
       try {
         MusicUserLibraryService.to.recordPlayed(track);
       } catch (_) {}
+      // 书源音频连播进度：详情页只记了起播章，连播/切章
+      // 后书架「听到第几章」与阅读记录排序要跟上实际
+      // 播放章（审计小修），失败不连累起播
+      try {
+        _recordLegadoProgress(track);
+      } catch (_) {}
       // 歌词默认加载（xu 2026-12-15）：不管洛雪轨/本地轨/历史轨，
       // 起播即后台补词——音源 lyric → 平台 id 歌词 → 歌名歌手
       // 搜平台兜底；缓存命中直接回填
@@ -582,6 +590,31 @@ class MusicController extends GetxService {
     }
   }
 
+  /// 书源音频实际播放章回写书架进度（连播/手动切章都走
+  /// 起播汇聚点）：按 resolveUrl 里的 sourceUrl/bookUrl
+  /// 找到书架条目，推进 lastReadChapter/lastReadAt，
+  /// 续听与阅读记录排序才跟得上连播。
+  void _recordLegadoProgress(MusicTrack track) {
+    if (track.siteKey != 'legado') return;
+    final meta = JsonUtils.parseMap(track.resolveUrl ?? '');
+    if (meta == null) return;
+    final sourceUrl = meta['sourceUrl']?.toString() ?? '';
+    final bookUrl = meta['bookUrl']?.toString() ?? '';
+    final index =
+        (meta['index'] as num?)?.toInt() ?? track.episodeIndex;
+    if (sourceUrl.isEmpty || bookUrl.isEmpty || index == null) return;
+    if (index < 0) return;
+    for (final item in NovelDownloadService.to.items.values) {
+      if (item.kind != ShelfKind.legado) continue;
+      if (item.site['sourceUrl']?.toString() != sourceUrl) continue;
+      if ((item.site['bookUrl']?.toString() ?? item.vodId) != bookUrl) {
+        continue;
+      }
+      NovelDownloadService.to.updateReadProgress(item.key, index, 0);
+      return;
+    }
+  }
+
   /// 书源音频占位轨懒解析：resolveUrl 是入队时存的 JSON
   /// （sourceUrl/bookUrl/tocUrl/chapterUrl/title/index），
   /// 按 sourceUrl 找源、抓该章正文、提取音频直链回填。
@@ -618,12 +651,31 @@ class MusicController extends GetxService {
         index,
       );
       if (seq != _resolveSeq) return null;
-      final media = extractMediaUrl(content, type: 1);
+      // 裸地址带 ,{...} 选项时先拆选项，选项头别被
+      // extractMediaUrl 的清洗丢掉
+      final (bareUrl, bareOption) =
+          LegadoHttp.splitOption(content.trim());
+      final media = bareOption.isNotEmpty
+          ? extractMediaUrl(bareUrl, type: 1)
+          : extractMediaUrl(content, type: 1);
       if (media == null || media.isEmpty) return null;
       final url = LegadoRule.resolveUrl(chapterUrl, media);
+      // 媒体请求带源头：源 header/登录头/cookie + 章页
+      // Referer（与文件下载同一口径），只带 Referer 时
+      // 防盗链/登录态音频站直接 403（审计小修）
+      final headers = await LegadoBookService.downloadHeaders(
+        source,
+        url,
+        referer: chapterUrl,
+      );
+      final optHeaders = bareOption['headers'];
+      if (optHeaders is Map) {
+        optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
+      }
+      if (seq != _resolveSeq) return null;
       return track.resolved(
         url: url,
-        headers: {'Referer': chapterUrl},
+        headers: headers,
         audioExt: musicAudioExtOf(url) ?? '',
       );
     } catch (e) {

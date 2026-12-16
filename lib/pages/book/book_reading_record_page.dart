@@ -1,38 +1,36 @@
-import 'package:ds_player/common/widgets/instant_route.dart';
+import 'dart:async' show unawaited;
+
+import 'package:ds_player/pages/book/book_shelf_open.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
-import 'package:ds_player/pages/reader/novel_reader_page.dart';
-import 'package:ds_player/pages/reader/original_reader_page.dart';
-import 'package:ds_player/pages/reader/pdf_reader_page.dart';
-import 'package:ds_player/pages/reader/reader_controller.dart';
-import 'package:ds_player/router/app_pages.dart';
+import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 阅读记录页（xu 2026-12-15：从书籍设置挪到书架筛选行下边
 /// 一行入口，点进来是这个页面）：书架里读过的书（非纯在线
-/// 条目）按入架时间倒序，点一本直接续读。
+/// 条目）按最近阅读时间倒序，点一本直接续读。打开走与
+/// 书架共用的类型分发（openShelfBook）：音频/文件/视频
+/// 回详情听/下载/看，不进小说阅读器污染章节缓存。
 class BookReadingRecordPage extends StatelessWidget {
   const BookReadingRecordPage({super.key});
 
-  void _openBook(NovelShelfItem item) {
-    if (item.format == 'pdf') {
-      goInstant(() => PdfReaderPage(item: item));
-      return;
-    }
-    if ((item.format == 'epub' ||
-            item.format == 'mobi' ||
-            item.format == 'azw3') &&
-        (NovelDownloadService.hasOriginal(item.key) ||
-            item.localPath.isNotEmpty)) {
-      goInstant(() => OriginalReaderPage(item: item));
-      return;
-    }
-    if (!Get.isRegistered<ReaderController>()) {
-      Get.put(ReaderController());
-    }
-    Get.find<ReaderController>().enterOffline(item);
-    goInstant<void>(() => const NovelReaderPage(), name: Routes.reader);
+  /// 副行文案：按类型写听到/看到/读到，文件书只写作者。
+  String _subtitle(NovelShelfItem item) {
+    if (item.chapterTotal == 0) return item.author;
+    final type = item.kind == ShelfKind.legado
+        ? LegadoBookService.shelfSourceType(item)
+        : 0;
+    final progress =
+        '${item.lastReadChapter + 1}/${item.chapterTotal} '
+        '${item.format == 'pdf' ? '页' : '章'}';
+    return switch (type) {
+      1 => '音频 · 听到 $progress',
+      3 => '文件 · ${item.author}',
+      4 => '视频 · 看到 $progress',
+      2 => '漫画 · 看到 $progress',
+      _ => '读到 $progress${item.format == 'pdf' ? '' : ' · 本章${(item.lastReadRatio * 100).clamp(0, 100).toStringAsFixed(0)}%'}',
+    };
   }
 
   @override
@@ -70,15 +68,13 @@ class BookReadingRecordPage extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                item.chapterTotal == 0
-                    ? item.author
-                    : '读到 ${item.lastReadChapter + 1}/${item.chapterTotal} '
-                          '${item.format == 'pdf' ? '页' : '章'}'
-                          '${item.format == 'pdf' ? '' : ' · 本章${(item.lastReadRatio * 100).clamp(0, 100).toStringAsFixed(0)}%'}',
+                _subtitle(item),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              onTap: () => _openBook(item),
+              onTap: () => unawaited(
+                openShelfBook(item, isMounted: () => context.mounted),
+              ),
             );
           },
         );

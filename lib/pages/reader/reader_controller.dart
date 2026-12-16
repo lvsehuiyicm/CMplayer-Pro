@@ -1,10 +1,13 @@
 import 'dart:async' show Timer, TimeoutException, unawaited;
 import 'dart:convert' show jsonEncode;
+import 'dart:io' show File;
 
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_media.dart';
+import 'package:ds_player/services/book/legado_rule.dart';
+import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/history_service.dart';
 import 'package:ds_player/services/site/local_source_limits.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
@@ -270,6 +273,9 @@ class ReaderController extends GetxController {
   /// 当前离线书条目（书源在线书缺章抓取用）
   NovelShelfItem? offlineItem;
 
+  /// 离线翻章序号：连点下一章时旧章异步结果不覆盖新章
+  int _offlineOpenSeq = 0;
+
   bool get isOffline => offlineKey.value.isNotEmpty;
 
   /// 离线条目是否漫画：site.sourceType==2 优先，
@@ -508,6 +514,53 @@ class ReaderController extends GetxController {
     }
   }
 
+  /// 漫画章图片请求头 + 章页地址（Referer/相对地址补全
+  /// 基准）：章地址在 legado_chapters.json 的 urls 里，
+  /// 读不到回落书地址；源还在时带源 header/登录 cookie
+  /// （与文件下载同一口径），源已删只带 Referer。
+  /// 失败/超时不拦看图，返回仅 Referer 的头。
+  Future<(Map<String, String>, String)> _comicHeaders(
+    NovelShelfItem? item,
+    int index,
+    String firstImage,
+  ) async {
+    if (item == null) return (const {}, '');
+    var referer = item.site['bookUrl']?.toString() ?? '';
+    try {
+      final file = File(
+        '${NovelDownloadService.bookDir(item.key).path}'
+        '/legado_chapters.json',
+      );
+      if (file.existsSync()) {
+        final meta = JsonUtils.parseMap(await file.readAsString());
+        final urls = meta?['urls'];
+        if (urls is List && index >= 0 && index < urls.length) {
+          final chapterUrl = urls[index].toString();
+          if (chapterUrl.isNotEmpty) referer = chapterUrl;
+        }
+      }
+    } catch (_) {
+      // 章表读不到就用书地址当 Referer
+    }
+    final fallback = <String, String>{
+      if (referer.isNotEmpty) 'Referer': referer,
+    };
+    try {
+      await LegadoSourceService.to.ensureLoaded();
+      final source = LegadoSourceService.to
+          .byUrl(item.site['sourceUrl']?.toString() ?? '');
+      if (source == null) return (fallback, referer);
+      final headers = await LegadoBookService.downloadHeaders(
+        source,
+        firstImage,
+        referer: referer,
+      ).timeout(const Duration(seconds: 5));
+      return (headers, referer);
+    } catch (_) {
+      return (fallback, referer);
+    }
+  }
+
   /// 翻章：在线取集地址重新 resolve（最终裁判仍是 play 解析——解析出
   /// 视频内容则交回详情播放器，防源名不规范 §二#4）；离线读本地文件
   Future<void> openChapter(int index) async {
@@ -516,6 +569,7 @@ class ReaderController extends GetxController {
         SmartDialog.showToast(index <= 0 ? '已经是第一章了' : '已是最后一章');
         return;
       }
+      final seq = ++_offlineOpenSeq;
       loading.value = true;
       error.value = '';
       String? content;
@@ -538,8 +592,9 @@ class ReaderController extends GetxController {
         SmartDialog.showToast('该章节未下载，去下载管理续传');
         return;
       }
-      loading.value = false;
+      if (seq != _offlineOpenSeq) return;
       if (content == null) {
+        loading.value = false;
         error.value = '章节文件读取失败';
         return;
       }
@@ -547,18 +602,34 @@ class ReaderController extends GetxController {
       novelScrollRatio = 0;
       offlineChapter.value = index;
       // 漫画离线章：正文占位行/裸地址提取图片走 pics 渲染，
-      // 无图（公告章/规则失效）回落小说模式看文字
+      // 无图（公告章/规则失效）回落小说模式看文字。图片
+      // 请求带源头（源 header/登录 cookie/章页 Referer），
+      // 裸请求防盗链图床直接 403（审计小修）；相对地址
+      // 按章页补全。
       final images =
           _isComicItem(offlineItem) ? extractImageUrls(content) : const <String>[];
       if (images.isNotEmpty) {
+        final (headers, referer) =
+            await _comicHeaders(offlineItem, index, images.first);
+        if (seq != _offlineOpenSeq) return;
+        loading.value = false;
         comicPage = 0;
         kind.value = PlayType.pics;
         novel.value = null;
         comic.value = ComicChapterImages(
           title: offlineTitles[index],
-          images: [for (final u in images) ComicImage(url: u)],
+          images: [
+            for (final u in images)
+              ComicImage(
+                url: referer.isEmpty
+                    ? u
+                    : LegadoRule.resolveUrl(referer, u),
+                headers: headers,
+              ),
+          ],
         );
       } else {
+        loading.value = false;
         kind.value = PlayType.novel;
         comic.value = null;
         novel.value = NovelChapterContent(

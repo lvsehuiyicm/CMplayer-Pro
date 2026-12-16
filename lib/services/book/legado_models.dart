@@ -1,3 +1,6 @@
+import 'package:ds_player/services/book/legado_media.dart'
+    show normalizeDownloadUrls;
+
 /// 「阅读」(legado) 书源模型：用户自己导入的书源包解析产物。
 /// 原始 JSON 整份保留在 [LegadoSource.raw]，规则字段按需取，
 /// 导入/导出不丢源作者的任何字段。
@@ -98,9 +101,9 @@ class LegadoBook {
     this.wordCount = '',
     required this.bookUrl,
     this.tocUrl = '',
-    this.downloadUrls = const [],
+    List<String> downloadUrls = const [],
     this.canReName = false,
-  });
+  }) : _downloadUrls = normalizeDownloadUrls(downloadUrls);
 
   final LegadoSource source;
   String name;
@@ -113,8 +116,14 @@ class LegadoBook {
   String bookUrl;
   String tocUrl;
 
-  /// ruleBookInfo.downloadUrls：文件类源的下载地址（详情页展示/复制）
-  List<String> downloadUrls;
+  /// ruleBookInfo.downloadUrls：文件类源的下载地址（详情页展示/复制）。
+  /// 赋值统一归一：带 `,{...}` 选项的地址不被逗号切碎、
+  /// 已切碎的选项碎片拼回/丢弃（见 normalizeDownloadUrls），
+  /// 详情拉取、书架存量、校验探活拿到同一口径。
+  List<String> _downloadUrls;
+  List<String> get downloadUrls => _downloadUrls;
+  set downloadUrls(List<String> urls) =>
+      _downloadUrls = normalizeDownloadUrls(urls);
 
   /// ruleBookInfo.canReName：入书架后允许改名
   bool canReName;

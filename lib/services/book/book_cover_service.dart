@@ -107,7 +107,9 @@ while (!enough() && DateTime.now().isBefore(deadline)) {
 final i = next++;
 if (i >= sources.length) return;
 try {
-final books = await LegadoBookService.searchOne(sources[i], name)
+// 补封面批量搜抑制可见浏览器
+final books = await LegadoBookService.searchOne(sources[i], name,
+interactive: false)
 .timeout(const Duration(seconds: 15));
 for (final book in books) {
 final cover = book.coverUrl.trim();

@@ -300,3 +300,141 @@ int _imagesFromJson(Object? node, void Function(String) add) {
   }
   return 0;
 }
+
+/// downloadUrls 文本切分（纯函数，单测覆盖）：多地址以换行、
+/// 双与号或逗号分隔，但地址尾部的选项段 `url,{...}` 里的
+/// 逗号不是分隔符——旧实现按逗号硬切把带 headers 选项的
+/// 地址切碎、选项头全丢（审计小修）。逗号仅当其后紧跟的
+/// 一段像新地址（http/https/magnet/ed2k 或相对路径）且不
+/// 在选项大括号内时才算分隔；地址查询串里的逗号
+/// （`?ids=1,2`）后段不像新地址，原样保留。
+List<String> splitDownloadUrls(String text) {
+  final out = <String>[];
+  for (final chunk in text.split(RegExp(r'\n|&&'))) {
+    var rest = chunk.trim();
+    while (rest.isNotEmpty) {
+      final cut = _downloadCommaCut(rest);
+      if (cut < 0) {
+        out.add(rest);
+        break;
+      }
+      final head = rest.substring(0, cut).trim();
+      if (head.isNotEmpty) out.add(head);
+      rest = rest.substring(cut + 1).trim();
+    }
+  }
+  return out;
+}
+
+/// [s] 里第一个可作分隔符的逗号下标，无则 -1：跳过选项
+/// 大括号/引号内的逗号，后段须像新地址才切。
+int _downloadCommaCut(String s) {
+  var depth = 0;
+  var inQuote = false;
+  for (var i = 0; i < s.length; i++) {
+    final c = s[i];
+    if (inQuote) {
+      if (c == r'\') i++;
+      if (c == '"') inQuote = false;
+      continue;
+    }
+    if (c == '"') {
+      inQuote = true;
+    } else if (c == '{') {
+      depth++;
+    } else if (c == '}') {
+      if (depth > 0) depth--;
+    } else if (c == ',' && depth == 0) {
+      final tail = s.substring(i + 1).trimLeft();
+      if (tail.startsWith('http://') ||
+          tail.startsWith('https://') ||
+          tail.startsWith('magnet:') ||
+          tail.startsWith('ed2k://') ||
+          tail.startsWith('//') ||
+          tail.startsWith('/') ||
+          tail.startsWith('./') ||
+          tail.startsWith('../')) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/// 大括号是否配平（选项段被切碎时后段拼回的判据，
+/// 引号内的大括号不算）。
+bool _bracesBalanced(String s) {
+  var depth = 0;
+  var inQuote = false;
+  for (var i = 0; i < s.length; i++) {
+    final c = s[i];
+    if (inQuote) {
+      if (c == r'\') i++;
+      if (c == '"') inQuote = false;
+      continue;
+    }
+    if (c == '"') {
+      inQuote = true;
+    } else if (c == '{') {
+      depth++;
+    } else if (c == '}') {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth == 0 && !inQuote;
+}
+
+/// downloadUrls 列表归一（纯函数，单测覆盖）：每项再按
+/// [splitDownloadUrls] 切一遍；已被旧版按逗号切碎的选项
+/// 碎片（以 `{`/`"` 开头、或上一项大括号未配平）拼回
+/// 上一项；JSON 数组串展开；去空去重保序。书源详情赋值、
+/// 书架存量条目、校验探活共用这一口径，带选项地址不再
+/// 以碎片形态进下载/探活。
+List<String> normalizeDownloadUrls(Iterable<String> raw) {
+  final out = <String>[];
+  void push(String piece) {
+    final t = piece.trim();
+    if (t.isEmpty) return;
+    // 旧版切碎的选项碎片还被 resolveUrl 编码成假地址
+    // （路径里 %7B…headers / %22%7D），拼不回原文，
+    // 丢弃免得详情页多出点不开的假下载行；真地址本体
+    // 在它前一项，选项头丢失只能等详情拉取侧修切分。
+    final pathPart = t.split('?').first.toLowerCase();
+    if (out.isNotEmpty &&
+        ((pathPart.contains('%7b') && pathPart.contains('headers')) ||
+            (pathPart.contains('%22') && pathPart.contains('%7d')))) {
+      return;
+    }
+    final isFragment = t.startsWith('{') ||
+        t.startsWith('"') ||
+        (out.isNotEmpty && !_bracesBalanced(out.last));
+    if (isFragment && out.isNotEmpty) {
+      out[out.length - 1] = '${out.last},$t';
+      return;
+    }
+    if (!out.contains(t)) out.add(t);
+  }
+
+  for (final entry in raw) {
+    final t = entry.trim();
+    if (t.isEmpty) continue;
+    if (t.startsWith('[')) {
+      final parsed = JsonUtils.parse(t);
+      if (parsed is List) {
+        for (final e in parsed) {
+          for (final piece in splitDownloadUrls(e.toString())) {
+            push(piece);
+          }
+        }
+        continue;
+      }
+    }
+    for (final piece in splitDownloadUrls(t)) {
+      push(piece);
+    }
+  }
+  // 拼回后可能与已有项重复，再去一次重
+  final seen = <String>{};
+  return [for (final u in out) if (seen.add(u)) u];
+}

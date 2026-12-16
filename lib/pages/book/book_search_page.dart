@@ -71,6 +71,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
     try {
       await LegadoBookService.searchAll(
         kw,
+        // 批量搜书抑制可见浏览器，逐源弹页会拦死搜索
+        interactive: false,
         isCancelled: () => _cancelled || run != _runId,
         onProgress: (done, total) {
           if (run == _runId) {

@@ -13,12 +13,9 @@ import 'package:ds_player/pages/detail/detail_controller.dart' show DetailArgs;
 import 'package:ds_player/pages/book/book_cover_page.dart';
 import 'package:ds_player/pages/book/book_info_page.dart';
 import 'package:ds_player/pages/book/book_reading_record_page.dart';
+import 'package:ds_player/pages/book/book_shelf_open.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
-import 'package:ds_player/pages/reader/novel_reader_page.dart';
-import 'package:ds_player/pages/reader/original_reader_page.dart';
 import 'package:ds_player/pages/book/book_search_page.dart';
-import 'package:ds_player/pages/reader/pdf_reader_page.dart';
-import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/services/book/epub_import.dart';
 import 'package:ds_player/services/book/mobi_import.dart';
 import 'package:ds_player/router/app_pages.dart';
@@ -27,8 +24,6 @@ import 'package:ds_player/services/infra/storage_permission.dart';
 import 'package:ds_player/services/media/image_cache.dart';
 import 'package:ds_player/services/book/book_cover_service.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
-import 'package:ds_player/services/book/legado_models.dart';
-import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/media/txt_export.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
@@ -1224,13 +1219,11 @@ class _ShelfPageState extends State<ShelfPage> {
   /// 「去下载（选章）」=false（去详情是为了选章下载，不是阅读）
   void _openBook(NovelShelfItem item, {bool autoReader = true}) {
     // 书源音频/视频/文件条目：回详情页听/看/下载，
-    // 小说/漫画走阅读器（离线章漫画判定在阅读控制器）
-    if (item.kind == ShelfKind.legado) {
-      final type = LegadoBookService.shelfSourceType(item);
-      if (type == 1 || type == 3 || type == 4) {
-        unawaited(_openLegadoInfo(item));
-        return;
-      }
+    // 小说/漫画走阅读器（共用分发，含防重入/mounted）
+    if (shelfBookOpenTarget(item) ==
+        ShelfBookOpenTarget.legadoInfo) {
+      unawaited(openShelfBook(item, isMounted: () => mounted));
+      return;
     }
     if (item.kind == ShelfKind.online && item.doneCount == 0) {
       final siteKey = item.site['key']?.toString() ?? '';
@@ -1254,33 +1247,6 @@ class _ShelfPageState extends State<ShelfPage> {
       return;
     }
     _openOffline(item);
-  }
-
-  /// 书源非小说条目打开：按 site 里的 sourceUrl/bookUrl
-  /// 重建书籍跳详情页；原书源已删则提示，不进死页。
-  Future<void> _openLegadoInfo(NovelShelfItem item) async {
-    await LegadoSourceService.to.ensureLoaded();
-    if (!mounted) return;
-    final sourceUrl = item.site['sourceUrl']?.toString() ?? '';
-    final source = LegadoSourceService.to.byUrl(sourceUrl);
-    if (source == null) {
-      SmartDialog.showToast('原书源已被删除，请重新导入书源或换源');
-      return;
-    }
-    final book = LegadoBook(
-      source: source,
-      name: item.vodName,
-      author: item.author,
-      coverUrl: item.vodPic,
-      bookUrl: item.site['bookUrl']?.toString() ?? item.vodId,
-      tocUrl: item.site['tocUrl']?.toString() ?? '',
-      downloadUrls: (item.site['downloadUrls'] as List?)
-              ?.map((e) => e.toString())
-              .toList() ??
-          const [],
-      canReName: item.site['canReName'] == true,
-    );
-    goInstant(() => BookInfoPage(book: book));
   }
 
   /// 长按菜单（按条目类型分组动作）
@@ -1366,28 +1332,10 @@ class _ShelfPageState extends State<ShelfPage> {
     }
   }
 
-  /// 离线阅读：PDF 走逐页渲染页；其余无 T4 请求，章节表来自
-  /// novelShelf meta + 已下文件
+  /// 离线阅读：与阅读记录共用分发（pdf/epub/mobi/azw3
+  /// 原版页、其余纯文本阅读器；类型截流在分发内再查一遍）
   void _openOffline(NovelShelfItem item) {
-    if (item.format == 'pdf') {
-      goInstant(() => PdfReaderPage(item: item));
-      return;
-    }
-    // epub/mobi/azw3 原版排版阅读（旧导入无原版数据且源文件
-    // 不在时回落纯文本阅读器）
-    if ((item.format == 'epub' ||
-            item.format == 'mobi' ||
-            item.format == 'azw3') &&
-        (NovelDownloadService.hasOriginal(item.key) ||
-            item.localPath.isNotEmpty)) {
-      goInstant(() => OriginalReaderPage(item: item));
-      return;
-    }
-    if (!Get.isRegistered<ReaderController>()) {
-      Get.put(ReaderController());
-    }
-    Get.find<ReaderController>().enterOffline(item);
-    goInstant<void>(() => const NovelReaderPage(), name: Routes.reader);
+    unawaited(openShelfBook(item, isMounted: () => mounted));
   }
 
   /// 自化验收入口：打开第一个可在线阅读的书（书架→详情→自动全屏链路）
