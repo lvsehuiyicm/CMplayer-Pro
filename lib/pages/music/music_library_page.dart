@@ -297,7 +297,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
             ),
           ),
           _actionRow(tracks.length),
-          if (shown.isEmpty)
+          if (tracks.isEmpty)
             const Expanded(
               child: Center(child: Text('没有找到匹配的本地歌曲')),
             )
