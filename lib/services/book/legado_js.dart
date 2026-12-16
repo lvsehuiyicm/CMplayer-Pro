@@ -6,6 +6,7 @@ import 'package:dio/dio.dart' show Dio, Options, ResponseType;
 import 'package:ds_player/services/book/legado_js_prelude.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
+import 'package:ds_player/services/book/legado_state_store.dart';
 import 'package:ds_player/services/qjs_plugin/qjs_runner_pool.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -15,7 +16,9 @@ import 'package:flutter/services.dart' show rootBundle;
 /// ajax/get/post/connect/head/ajaxAll（StrResponse，字符串用法兼容）、
 /// base64/hex、md5/HMac/digest、AES/DES 对称加密、put/get 变量、
 /// getString/getElements（字面量规则由 Dart 侧预求值注入）、
-/// t2s/s2t/toNumChapter/randomUUID/androidId/UA/cookie、cache/login 存根、
+/// t2s/s2t/toNumChapter/randomUUID/androidId/UA/cookie、cache/login
+/// （变量/cache/登录头/cookie 经 LegadoStateStore 按源落盘，
+/// 与 legado_http 的 cookie 罐/登录头注入打通）、
 /// JavaImporter/Packages 常用类（Cipher/SecretKeySpec/Base64/UUID/
 /// LinkedHashMap/TextUtils/Build/ZipUtil/OkHttp 最小版）、
 /// org.jsoup Jsoup.parse/connect 子集、startBrowser/webView 最小版、
@@ -51,27 +54,45 @@ abstract final class LegadoJs {
     required Object? result,
     required RuleContext ctx,
   }) async {
-    // java.getString("规则") / java.getElements("规则") 字面量预求值：
-    // 同步 JS 里回调不了 Dart，先在 Dart 侧算好注入缓存表。
+    // java.getString("规则") / java.getElements("规则") /
+    // java.getElement("规则") 字面量预求值：同步 JS 里回调不了
+    // Dart，先在 Dart 侧算好注入缓存表。三类结果分表存，
+    // 同一规则既取字符串又取元素不互相冲掉。元素给 outerHtml，
+    // 垫片包成带 select/text/attr/html/ownText 的元素对象。
     final ruleCache = <String, Object?>{};
+    final elementsCache = <String, Object?>{};
+    final stringListCache = <String, Object?>{};
     final ruleCall = RegExp(
-      r'''java\.(getString|getElements|getStringList)\(\s*(?:"([^"]*)"|'([^']*)')''',
+      r'''java\.(getString|getElements|getElement|getStringList)\(\s*(?:"([^"]*)"|'([^']*)')''',
     );
     for (final m in ruleCall.allMatches(js)) {
       final rule = m.group(2) ?? m.group(3) ?? '';
-      if (rule.isEmpty || ruleCache.containsKey(rule)) continue;
+      if (rule.isEmpty) continue;
+      final kind = m.group(1)!;
       try {
-        if (m.group(1) == 'getElements') {
+        if (kind == 'getElements' || kind == 'getElement') {
+          if (elementsCache.containsKey(rule)) continue;
           final els = await LegadoRule.getElements(content, rule, ctx);
-          ruleCache[rule] = [
-            for (final e in els) e?.toString() ?? '',
+          elementsCache[rule] = [
+            for (final e in els) LegadoRule.elementToHtml(e),
           ];
+        } else if (kind == 'getStringList') {
+          if (stringListCache.containsKey(rule)) continue;
+          stringListCache[rule] =
+              await LegadoRule.getStringList(content, rule, ctx);
         } else {
+          if (ruleCache.containsKey(rule)) continue;
           ruleCache[rule] =
               await LegadoRule.getString(content, rule, ctx);
         }
       } catch (_) {
-        ruleCache[rule] = m.group(1) == 'getElements' ? const [] : '';
+        if (kind == 'getElements' || kind == 'getElement') {
+          elementsCache[rule] = const [];
+        } else if (kind == 'getStringList') {
+          stringListCache[rule] = const [];
+        } else {
+          ruleCache[rule] = '';
+        }
       }
     }
 
@@ -94,11 +115,24 @@ abstract final class LegadoJs {
           await rootBundle.loadString('assets/qjs/catlib/pako.min.js');
       buf.writeln(_pakoJs);
     }
+    // vars 规范表 = 按源落盘表：调用方传了临时表先并入（临时值优先），
+    // 之后 ctx.vars 换成规范表，@put/java.put 写同一份跨阶段共享
+    final storeVars = LegadoStateStore.varsFor(source.key);
+    if (!identical(ctx.vars, storeVars)) {
+      ctx.vars.forEach((k, v) => storeVars[k] = v);
+      ctx.vars = storeVars;
+    }
+    final sentVarKeys = storeVars.keys.toSet();
+    final cookieSnapshot = LegadoStateStore.cookiesSnapshot(source.key);
     final inject = <String, Object?>{
       'result': result,
       'baseUrl': ctx.baseUrl,
-      'vars': ctx.vars,
+      'vars': Map<String, String>.of(storeVars),
+      'cookies': cookieSnapshot,
+      'cookieJar': source.cookieJar,
       'ruleCache': ruleCache,
+      'elementsCache': elementsCache,
+      'stringListCache': stringListCache,
       'sourceUrl': source.url,
       'sourceName': source.name,
       'sourceHeader': source.header,
@@ -136,10 +170,26 @@ abstract final class LegadoJs {
       throw LegadoException(
           err != null && err.isNotEmpty ? '书源脚本失败：$err' : '书源脚本无响应');
     }
-    // java.put 的变量回写共享表
+    // java.put 的变量回写落盘表（含 cache.delete 的删除：
+    // 只删本次注入时在场、返回时消失的键，并发求值新写的键不冲）
     final vars = payload['vars'];
     if (vars is Map) {
-      vars.forEach((k, v) => ctx.vars[k.toString()] = v?.toString() ?? '');
+      final returned = <String, String>{
+        for (final e in vars.entries)
+          e.key.toString(): e.value?.toString() ?? '',
+      };
+      returned.forEach((k, v) => storeVars[k] = v);
+      for (final k in sentVarKeys) {
+        if (!returned.containsKey(k)) storeVars.remove(k);
+      }
+    }
+    final cookies = payload['cookies'];
+    if (cookies is Map) {
+      LegadoStateStore.applyCookiesFromJs(
+        source.key,
+        cookieSnapshot,
+        Map<String, dynamic>.from(cookies),
+      );
     }
     if (payload['ok'] != true) {
       throw LegadoException(payload['error']?.toString() ?? '书源脚本失败');
@@ -180,8 +230,10 @@ abstract final class LegadoJs {
     final lower = raw.toLowerCase();
     final isJs = lower.startsWith('@js:') || raw.contains('<js>');
     if (!isJs && !raw.contains('{{')) return null;
-    final ctx = RuleContext(baseUrl: source.url)
-      ..jsEval = evaluator(source: source, content: '');
+    final ctx = RuleContext(
+      baseUrl: source.url,
+      vars: LegadoStateStore.varsFor(source.key),
+    )..jsEval = evaluator(source: source, content: '');
     final text = (await LegadoRule.getString('', raw, ctx)).trim();
     if (text.isEmpty) return const {};
     final parsed = JsonUtils.parse(text);

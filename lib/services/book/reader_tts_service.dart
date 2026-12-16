@@ -1,6 +1,7 @@
 import 'dart:async' show unawaited;
 
 import 'package:ds_player/pages/reader/reader_controller.dart';
+import 'package:ds_player/services/book/legado_content_image.dart';
 import 'package:ds_player/utils/storage.dart';
 import 'package:ds_player/utils/storage_key.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -172,7 +173,9 @@ class ReaderTtsService {
     final chunks = <String>[];
     if (title.trim().isNotEmpty) chunks.add(title.trim());
     final sentenceRe = RegExp(r'[^。！？；…\n]+[。！？；…]*');
-    for (final para in content.split(RegExp(r'\n+'))) {
+    // 正文插图占位不朗读
+    for (final para
+        in LegadoContentImage.strip(content).split(RegExp(r'\n+'))) {
       final buffer = StringBuffer();
       for (final m in sentenceRe.allMatches(para)) {
         final sentence = m.group(0)!.trim();

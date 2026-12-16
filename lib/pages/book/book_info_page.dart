@@ -1,4 +1,7 @@
 import 'dart:async' show unawaited;
+
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
@@ -36,6 +39,17 @@ class _BookInfoPageState extends State<BookInfoPage> {
   NovelShelfItem? _shelfItem;
 
   LegadoBook get book => widget.book;
+
+  Widget _badge(String label) => Container(
+        margin: const EdgeInsets.only(left: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(
+          border: Border.all(color: BookTheme.text3),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(label,
+            style: TextStyle(fontSize: 10, color: BookTheme.text3)),
+      );
 
   @override
   void initState() {
@@ -100,6 +114,44 @@ class _BookInfoPageState extends State<BookInfoPage> {
           widget.switchFrom != null ? '换源完成' : '已加入书架');
       setState(() {});
     }
+  }
+
+  /// canReName 透传：源允许改名时详情页可改，书架条目同步。
+  Future<void> _rename() async {
+    final controller = TextEditingController(text: book.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('修改书名'),
+        content: ClearableTextField(
+          controller: controller,
+          autofocus: true,
+          onSubmitted: (v) => Get.back<String>(result: v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Get.back<String>(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Get.back<String>(result: controller.text.trim()),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty || name == book.name) return;
+    book.name = name;
+    final item = _shelfItem;
+    if (item != null) {
+      final renamed = NovelShelfItem.fromJson(
+        item.toJson()..['vodName'] = name,
+      );
+      NovelDownloadService.to.upsertShelfItem(renamed);
+      _shelfItem = renamed;
+    }
+    if (mounted) setState(() {});
   }
 
   void _switchSource() {
@@ -191,11 +243,25 @@ class _BookInfoPageState extends State<BookInfoPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(book.name,
-                            style: TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w600,
-                                color: BookTheme.text1)),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(book.name,
+                                  style: TextStyle(
+                                      fontSize: 19,
+                                      fontWeight: FontWeight.w600,
+                                      color: BookTheme.text1)),
+                            ),
+                            if (book.canReName)
+                              IconButton(
+                                icon: const Icon(Icons.edit_outlined,
+                                    size: 18),
+                                tooltip: '修改书名',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: _rename,
+                              ),
+                          ],
+                        ),
                         const SizedBox(height: 6),
                         Text(
                           [
@@ -236,6 +302,37 @@ class _BookInfoPageState extends State<BookInfoPage> {
                       fontSize: 13, height: 1.5, color: BookTheme.text2),
                 ),
               ),
+            // downloadUrls 透传：文件类源下载地址，点按复制
+            if (book.downloadUrls.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('下载地址',
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: BookTheme.text1)),
+                    for (final url in book.downloadUrls)
+                      InkWell(
+                        onTap: () async {
+                          await Clipboard.setData(
+                              ClipboardData(text: url));
+                          SmartDialog.showToast('已复制下载地址');
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Text(url,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 12, color: BookTheme.text3)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: Row(
@@ -274,20 +371,36 @@ class _BookInfoPageState extends State<BookInfoPage> {
             for (var i = 0; i < chapters.length; i++)
               ListTile(
                 dense: true,
-                title: Text(
-                  chapters[i].title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: chapters[i].isVolume
-                        ? BookTheme.text3
-                        : BookTheme.text1,
-                    fontWeight: chapters[i].isVolume
-                        ? FontWeight.w600
-                        : FontWeight.w400,
-                  ),
+                title: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        chapters[i].title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: chapters[i].isVolume
+                              ? BookTheme.text3
+                              : BookTheme.text1,
+                          fontWeight: chapters[i].isVolume
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    // isVip/isPay 徽标透传
+                    if (chapters[i].isVip) _badge('VIP'),
+                    if (chapters[i].isPay) _badge('付费'),
+                  ],
                 ),
+                subtitle: chapters[i].updateTime.isEmpty
+                    ? null
+                    : Text(chapters[i].updateTime,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11, color: BookTheme.text3)),
                 onTap: chapters[i].isVolume ? null : () => _openReader(i),
               ),
             const SizedBox(height: 24),

@@ -1,5 +1,6 @@
 import 'package:ds_player/pages/reader/page_compositor.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
+import 'package:ds_player/services/book/legado_content_image.dart';
 import 'package:ds_player/utils/reader_theme.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -86,9 +87,15 @@ Widget buildReaderPageContent({
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (final line in page.lines)
-          line.isBlank
-              ? SizedBox(height: line.height)
-              : SelectableText(
+          line.isImage
+              ? ReaderContentImage(
+                  url: line.imageUrl,
+                  style: line.imageStyle,
+                  height: line.height,
+                )
+              : line.isBlank
+                  ? SizedBox(height: line.height)
+                  : SelectableText(
                   line.text,
                   style: style.textStyle(
                     color: textColor,
@@ -170,5 +177,63 @@ class _PinnedPage extends StatelessWidget {
       },
       child: child,
     );
+  }
+}
+
+/// 正文插图（在线书 imageStyle）：FULL 满版心宽、TEXT 行内小图、
+/// 默认居中限宽；翻页模式传排版预留高，滚动模式自适应比例。
+/// 加载失败显示占位框不塌版。
+class ReaderContentImage extends StatelessWidget {
+  const ReaderContentImage({
+    super.key,
+    required this.url,
+    required this.style,
+    this.height,
+  });
+
+  final String url;
+  final LegadoImageStyle style;
+  final double? height;
+
+  @override
+  Widget build(BuildContext context) {
+    final image = Image.network(
+      url,
+      fit: BoxFit.contain,
+      headers: const {
+        'User-Agent':
+            'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
+      },
+      loadingBuilder: (_, child, progress) => progress == null
+          ? child
+          : const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+      errorBuilder: (_, _, _) => const Center(
+        child: Padding(
+          padding: EdgeInsets.all(16),
+          child: Icon(Icons.broken_image_outlined, size: 28),
+        ),
+      ),
+    );
+    final boxed = switch (style) {
+      LegadoImageStyle.full => SizedBox(width: double.infinity, child: image),
+      LegadoImageStyle.text => Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 160),
+            child: image,
+          ),
+        ),
+      LegadoImageStyle.standard => Center(
+          child: FractionallySizedBox(widthFactor: 0.85, child: image),
+        ),
+    };
+    return height == null
+        ? boxed
+        : SizedBox(height: height, width: double.infinity, child: boxed);
   }
 }

@@ -130,11 +130,17 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     LegadoSource source,
     void Function(String) setStage,
   ) async {
-    // 1 搜书：都市无果换修仙；不可搜索走发现首分类
+    // 1 搜书：先用源自带校验关键词 checkKeyWord（精确书名，
+    // 可能直达详情），无果换都市/修仙；不可搜索走发现首分类
     setStage('搜索');
     var books = <LegadoBook>[];
     if (source.searchable) {
-      for (final kw in _keywords) {
+      final keywords = <String>{
+        if (source.checkKeyWord.trim().isNotEmpty)
+          source.checkKeyWord.trim(),
+        ..._keywords,
+      };
+      for (final kw in keywords) {
         books = await LegadoBookService.searchOne(source, kw)
             .timeout(_stageTimeout);
         if (books.isNotEmpty) break;

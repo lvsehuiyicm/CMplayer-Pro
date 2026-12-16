@@ -1,3 +1,4 @@
+import 'package:ds_player/services/book/legado_content_image.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
@@ -100,7 +101,15 @@ abstract final class LegadoRule {
   }
 
   /// HTML 正文转纯文本：块级标签换行、去标签、实体还原。
-  static String htmlToText(String html) {
+  /// [keepImages] 时 <img> 保留成整行图片占位（imageStyle 样式，
+  /// 地址按 [baseUrl] 补全，懒加载 data-src 优先），阅读器渲染；
+  /// 不传则照旧丢弃（简介等纯文本场景）。
+  static String htmlToText(
+    String html, {
+    bool keepImages = false,
+    LegadoImageStyle imageStyle = LegadoImageStyle.standard,
+    String baseUrl = '',
+  }) {
     if (!html.contains('<')) return html.trim();
     final frag = html_parser.parseFragment(html);
     final buf = StringBuffer();
@@ -116,6 +125,18 @@ abstract final class LegadoRule {
           return;
         }
         if (tag == 'script' || tag == 'style') return;
+        if (tag == 'img' && keepImages) {
+          final src = (n.attributes['data-src'] ??
+                  n.attributes['data-original'] ??
+                  n.attributes['src'] ??
+                  '')
+              .trim();
+          if (src.isNotEmpty && !src.startsWith('data:image/gif')) {
+            final url = baseUrl.isEmpty ? src : resolveUrl(baseUrl, src);
+            buf.write('\n${LegadoContentImage.encode(url, imageStyle)}\n');
+          }
+          return;
+        }
         for (final c in n.nodes) {
           walk(c);
         }
@@ -229,11 +250,16 @@ abstract final class LegadoRule {
         if (ctx.jsEval == null) return wantList ? const [] : '';
         current = await ctx.jsEval!(text, _jsResult(current), ctx);
       } else {
+        // 选择器段后接 JS 且无提取器：result 应是元素集
+        // （result.select/text/attr），不是首元素文本
+        final nextIsJs =
+            i + 1 < segments.length && segments[i + 1].$1;
         current = await _evalSelector(
           current,
           text,
           ctx,
-          wantList: wantList && last,
+          wantList: (wantList && last) ||
+              (nextIsJs && _selectorReturnsElements(text)),
         );
       }
     }
@@ -528,11 +554,50 @@ abstract final class LegadoRule {
     return v.toString();
   }
 
-  /// 传给 JS 的 result：元素给 outerHtml，JSON 原样，字符串原样。
+  /// 传给 JS 的 result：元素打标记（垫片包成带 select/text/attr/
+  /// html/ownText 的元素对象，String(result) 仍是 outerHtml），
+  /// JSON/字符串原样，字符串列表不误包。
   static Object? _jsResult(Object? v) {
-    if (v is dom.Element) return v.outerHtml;
+    if (v is dom.Element) return {'__legadoElement': v.outerHtml};
     if (v is List) return [for (final e in v) _jsResult(e)];
     return v;
+  }
+
+  /// 元素序列化为 HTML（java.getElements 预求值注入用）；
+  /// JSON 元素给 JSON 文本，其余给字符串本身。
+  static String elementToHtml(Object? v) {
+    if (v is dom.Element) return v.outerHtml;
+    if (v is Map || v is List) return JsonUtils.encode(v);
+    return v?.toString() ?? '';
+  }
+
+  /// 选择器段是否返回元素集（无提取器尾巴）。
+  static bool _selectorReturnsElements(String segment) {
+    var seg = segment.trim();
+    if (seg.isEmpty || seg.contains('##')) return false;
+    final lower = seg.toLowerCase();
+    if (lower.startsWith('@xpath:')) seg = seg.substring(7).trim();
+    if (seg.startsWith('//') || seg.startsWith('/')) {
+      return !RegExp(r'(?://|/)(text\(\)|html\(\)|@[\w-]+)$')
+          .hasMatch(seg) &&
+          !_hasExtractorTail(seg);
+    }
+    if (lower.startsWith('@css:')) seg = seg.substring(5).trim();
+    if (seg.startsWith(r'$.') || seg.startsWith(r'$[') || seg == r'$') {
+      return false;
+    }
+    if (lower.startsWith('@json:') ||
+        seg.contains('{{') ||
+        seg.startsWith('@get:')) {
+      return false;
+    }
+    return !_hasExtractorTail(seg);
+  }
+
+  static bool _hasExtractorTail(String seg) {
+    final parts = _splitAt(seg);
+    if (parts.length == 1) return _isExtractor(parts.first.trim());
+    return _isExtractor(parts.last.trim());
   }
 
   /// 自身直接文本（不含子元素），text.词 / text()='词' 用：
@@ -710,8 +775,42 @@ abstract final class LegadoRule {
     return out;
   }
 
-  /// 一段选择器：空格后代、> 子级、+ 相邻兄弟串联。
+  /// 一段选择器：逗号并集，空格后代、> 子级、+ 相邻、~ 后续兄弟。
+  /// 默认段与 @css: 共用同一引擎，伪类口径统一（jsoup 子集）。
   static List<dom.Element> _selectSegment(
+    List<dom.Element> roots,
+    String segment,
+  ) {
+    final groups = _splitTop(segment, ',')
+        .map((g) => g.trim())
+        .where((g) => g.isNotEmpty)
+        .toList();
+    if (groups.length <= 1) {
+      return _selectSteps(roots, segment);
+    }
+    final out = <dom.Element>[];
+    for (final g in groups) {
+      out.addAll(_selectSteps(roots, g));
+    }
+    final deduped = _dedupe(out);
+    // 并集按文档序排（jsoup 口径），拿不到文档序就保持组序
+    if (roots.isNotEmpty && deduped.length > 1) {
+      var top = roots.first;
+      while (top.parent != null) {
+        top = top.parent!;
+      }
+      final order = <dom.Element, int>{top: -1};
+      final all = top.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) {
+        order[all[i]] = i;
+      }
+      deduped.sort(
+          (a, b) => (order[a] ?? 1 << 30).compareTo(order[b] ?? 1 << 30));
+    }
+    return deduped;
+  }
+
+  static List<dom.Element> _selectSteps(
     List<dom.Element> roots,
     String segment,
   ) {
@@ -740,6 +839,7 @@ abstract final class LegadoRule {
       if (simple.isNotEmpty) out.add((combinator, simple));
     }
 
+    bool isComb(String c) => c == '>' || c == '+' || c == '~';
     while (i < segment.length) {
       final c = segment[i];
       if (quote.isNotEmpty) {
@@ -753,19 +853,19 @@ abstract final class LegadoRule {
         depth++;
       } else if (c == ']' || c == ')') {
         depth--;
-      } else if (depth == 0 && (c == '>' || c == '+')) {
+      } else if (depth == 0 && isComb(c)) {
         push(i);
         combinator = c;
         i++;
         start = i;
         continue;
       } else if (depth == 0 && c == ' ') {
-        // 空格后跟 >/+ 时不单独成步
+        // 空格后跟 >/+/~ 时不单独成步
         var j = i;
         while (j < segment.length && segment[j] == ' ') {
           j++;
         }
-        if (j < segment.length && (segment[j] == '>' || segment[j] == '+')) {
+        if (j < segment.length && isComb(segment[j])) {
           i = j;
           continue;
         }
@@ -781,151 +881,503 @@ abstract final class LegadoRule {
     return out;
   }
 
-  /// 简单选择器：[tag|class|id|text].name[.index] / .cls / #id /
-  /// tag.cls / [attr=val] / children，尾随索引 .N / [N] / [a:b] / [!N]。
-  static List<dom.Element> _selectSimple(
-    dom.Element root,
-    String simple,
-    String combinator,
-  ) {
-    var s = simple.trim();
-    if (s.isEmpty) return const [];
-    if (s == 'children') return root.children.toList();
+  // ===== 伪类（默认段 / @css: / :not / :has 共用） =====
 
-    // 索引后缀
-    List<int>? indexSpec;
-    var exclude = false;
+  static const _pseudoNames = {
+    'first', 'last', 'eq', 'lt', 'gt', 'even', 'odd',
+    'nth-child', 'nth-last-child', 'nth-of-type', 'nth-last-of-type',
+    'first-child', 'last-child', 'only-child',
+    'first-of-type', 'last-of-type', 'only-of-type',
+    'empty', 'parent', 'root', 'link',
+    'contains', 'containsown', 'containsdata',
+    'matches', 'matchesown', 'has', 'hasown', 'not',
+    'is', 'where', 'any',
+    // 状态类伪类静态页无从判定，按命中处理不误杀
+    'hover', 'visited', 'active', 'focus', 'checked', 'disabled',
+    'enabled', 'required', 'optional', 'read-only', 'read-write',
+    'before', 'after', 'first-line', 'first-letter', 'selection',
+    'lang', 'dir',
+  };
+
+  static const _setPseudos = {'first', 'last', 'eq', 'lt', 'gt', 'even', 'odd'};
+
+  /// 摘出顶层伪类（括号/属性/引号内的冒号不算），返回
+  /// (剩余选择器, [(伪类名, 参数)...])，顺序保留。
+  static (String, List<(String, String)>) _extractPseudos(String s) {
+    final out = StringBuffer();
+    final pseudos = <(String, String)>[];
+    var bracket = 0;
+    var quote = '';
+    var i = 0;
+    while (i < s.length) {
+      final c = s[i];
+      if (quote.isNotEmpty) {
+        out.write(c);
+        if (c == quote) quote = '';
+        i++;
+        continue;
+      }
+      if (c == '"' || c == "'") {
+        quote = c;
+        out.write(c);
+        i++;
+        continue;
+      }
+      if (c == '[') bracket++;
+      if (c == ']') bracket--;
+      if (c == ':' && bracket == 0) {
+        var j = i + 1;
+        if (j < s.length && s[j] == ':') j++;
+        final nameMatch =
+            RegExp(r'[a-zA-Z][a-zA-Z-]*').matchAsPrefix(s, j);
+        if (nameMatch != null) {
+          final name = nameMatch.group(0)!.toLowerCase();
+          if (_pseudoNames.contains(name)) {
+            var k = nameMatch.end;
+            var arg = '';
+            if (k < s.length && s[k] == '(') {
+              var depth = 0;
+              var q = '';
+              final argStart = k + 1;
+              while (k < s.length) {
+                final ch = s[k];
+                if (q.isNotEmpty) {
+                  if (ch == q) q = '';
+                } else if (ch == '"' || ch == "'") {
+                  q = ch;
+                } else if (ch == '(') {
+                  depth++;
+                } else if (ch == ')') {
+                  depth--;
+                  if (depth == 0) break;
+                }
+                k++;
+              }
+              arg = s.substring(argStart, k.clamp(argStart, s.length));
+              if (k < s.length) k++;
+            }
+            pseudos.add((name, _unquote(arg.trim())));
+            i = k;
+            continue;
+          }
+        }
+      }
+      out.write(c);
+      i++;
+    }
+    return (out.toString(), pseudos);
+  }
+
+  static String _unquote(String s) {
+    if (s.length >= 2 &&
+        ((s.startsWith('"') && s.endsWith('"')) ||
+            (s.startsWith("'") && s.endsWith("'")))) {
+      return s.substring(1, s.length - 1);
+    }
+    return s;
+  }
+
+  /// 按序施加伪类：集合类（eq/lt/gt/first/last/even/odd）切结果集，
+  /// 其余逐元素判定。
+  static List<dom.Element> _applyPseudos(
+    List<dom.Element> pool,
+    List<(String, String)> pseudos,
+  ) {
+    var cur = pool;
+    for (final (name, arg) in pseudos) {
+      if (cur.isEmpty) break;
+      switch (name) {
+        case 'first':
+          cur = cur.take(1).toList();
+        case 'last':
+          cur = [cur.last];
+        case 'even':
+          cur = [
+            for (var i = 0; i < cur.length; i++)
+              if (i.isEven) cur[i],
+          ];
+        case 'odd':
+          cur = [
+            for (var i = 0; i < cur.length; i++)
+              if (i.isOdd) cur[i],
+          ];
+        case 'eq' || 'lt' || 'gt':
+          final n = int.tryParse(arg.trim()) ?? 0;
+          final idx = n < 0 ? cur.length + n : n;
+          if (name == 'eq') {
+            cur = idx >= 0 && idx < cur.length ? [cur[idx]] : const [];
+          } else if (name == 'lt') {
+            cur = cur.take(idx.clamp(0, cur.length)).toList();
+          } else {
+            cur = cur.skip((idx + 1).clamp(0, cur.length)).toList();
+          }
+        default:
+          cur = cur.where((el) => _pseudoMatches(el, name, arg)).toList();
+      }
+    }
+    return cur;
+  }
+
+  static List<dom.Element> _siblingsOf(dom.Element el, {bool ofType = false}) {
+    final parent = el.parent;
+    if (parent == null) return [el];
+    final sibs = parent.children;
+    return ofType
+        ? sibs.where((e) => e.localName == el.localName).toList()
+        : sibs;
+  }
+
+  /// nth 公式 an+b（含 odd/even/整数/-n+3/n+2），pos 为 1 基位置。
+  static bool _nthMatches(String arg, int pos) {
+    final a = arg.trim().toLowerCase().replaceAll(' ', '');
+    if (a == 'odd') return pos.isOdd;
+    if (a == 'even') return pos.isEven;
+    final plain = int.tryParse(a);
+    if (plain != null) return pos == plain;
+    final m = RegExp(r'^([+-]?\d*)n([+-]\d+)?$').firstMatch(a);
+    if (m == null) return false;
+    final coefRaw = m.group(1)!;
+    final coef = coefRaw.isEmpty || coefRaw == '+'
+        ? 1
+        : coefRaw == '-'
+            ? -1
+            : int.parse(coefRaw);
+    final offset = int.tryParse(m.group(2) ?? '0') ?? 0;
+    if (coef == 0) return pos == offset;
+    final diff = pos - offset;
+    return diff % coef == 0 && diff ~/ coef >= 0;
+  }
+
+  static bool _pseudoMatches(dom.Element el, String name, String arg) {
+    switch (name) {
+      case 'nth-child':
+        return _nthMatches(arg, _siblingsOf(el).indexOf(el) + 1);
+      case 'nth-last-child':
+        final sibs = _siblingsOf(el);
+        return _nthMatches(arg, sibs.length - sibs.indexOf(el));
+      case 'nth-of-type':
+        return _nthMatches(
+            arg, _siblingsOf(el, ofType: true).indexOf(el) + 1);
+      case 'nth-last-of-type':
+        final sibs = _siblingsOf(el, ofType: true);
+        return _nthMatches(arg, sibs.length - sibs.indexOf(el));
+      case 'first-child':
+        return _siblingsOf(el).first == el;
+      case 'last-child':
+        return _siblingsOf(el).last == el;
+      case 'only-child':
+        return _siblingsOf(el).length == 1;
+      case 'first-of-type':
+        return _siblingsOf(el, ofType: true).first == el;
+      case 'last-of-type':
+        return _siblingsOf(el, ofType: true).last == el;
+      case 'only-of-type':
+        return _siblingsOf(el, ofType: true).length == 1;
+      case 'empty':
+        return el.children.isEmpty && _elementText(el).isEmpty;
+      case 'parent':
+        return el.children.isNotEmpty || _elementText(el).isNotEmpty;
+      case 'root':
+        return el.parent == null;
+      case 'link':
+        return el.localName == 'a' && el.attributes.containsKey('href');
+      case 'contains' || 'containsdata':
+        return _elementText(el).contains(arg);
+      case 'containsown':
+        return _ownText(el).contains(arg);
+      case 'matches':
+        try {
+          return _javaRegExp(arg).hasMatch(_elementText(el));
+        } catch (_) {
+          return false;
+        }
+      case 'matchesown':
+        try {
+          return _javaRegExp(arg).hasMatch(_ownText(el));
+        } catch (_) {
+          return false;
+        }
+      case 'has':
+        return _selectSegment([el], arg).isNotEmpty;
+      case 'hasown':
+        return el.children.any((c) => _matchesSelector(c, arg));
+      case 'not':
+        return !_matchesSelector(el, arg);
+      case 'is' || 'where' || 'any':
+        return _matchesSelector(el, arg);
+      default:
+        return true;
+    }
+  }
+
+  /// 元素是否命中一个选择器（:not/:is 参数，支持逗号与组合符链）。
+  static bool _matchesSelector(dom.Element el, String selector) {
+    for (final group in _splitTop(selector, ',')) {
+      final steps = _splitCombinators(group.trim());
+      if (steps.isNotEmpty && _matchesChain(el, steps, steps.length - 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _matchesChain(
+    dom.Element el,
+    List<(String, String)> steps,
+    int idx,
+  ) {
+    final spec = _parseSimple(steps[idx].$2);
+    if (!_matchesSpec(el, spec)) return false;
+    final perElement = [
+      for (final p in spec.pseudos)
+        if (!_setPseudos.contains(p.$1)) p,
+    ];
+    if (_applyPseudos([el], perElement).isEmpty) return false;
+    if (idx == 0) return true;
+    final combinator = steps[idx].$1;
+    switch (combinator) {
+      case '>':
+        final parent = el.parent;
+        return parent != null && _matchesChain(parent, steps, idx - 1);
+      case '+':
+        final sibs = _siblingsOf(el);
+        final i = sibs.indexOf(el);
+        return i > 0 && _matchesChain(sibs[i - 1], steps, idx - 1);
+      case '~':
+        final sibs = _siblingsOf(el);
+        final i = sibs.indexOf(el);
+        for (var j = 0; j < i; j++) {
+          if (_matchesChain(sibs[j], steps, idx - 1)) return true;
+        }
+        return false;
+      default:
+        var parent = el.parent;
+        while (parent != null) {
+          if (_matchesChain(parent, steps, idx - 1)) return true;
+          parent = parent.parent;
+        }
+        return false;
+    }
+  }
+
+  // ===== 简单选择器解析 =====
+
+  static _SimpleSpec _parseSimple(String simple) {
+    var (s, pseudos) = _extractPseudos(simple.trim());
+    s = s.trim();
+    final spec = _SimpleSpec(pseudos: pseudos);
+    if (s == 'children') {
+      spec.isChildren = true;
+      return spec;
+    }
+
+    // 索引后缀 [N] / [!N] / [a:b] / [a,b]
     final bracketIdx = RegExp(r'\[(!?-?\d+(?::[-\d]*)?(?:,[-\d]+)*)\]$')
         .firstMatch(s);
-    if (bracketIdx != null && !s.contains('=')) {
+    if (bracketIdx != null) {
       final body = bracketIdx.group(1)!;
       s = s.substring(0, bracketIdx.start);
       if (body.startsWith('!')) {
-        exclude = true;
-        indexSpec = [int.parse(body.substring(1))];
+        spec.exclude = true;
+        spec.indexSpec = [int.parse(body.substring(1))];
       } else if (body.contains(':')) {
         final ab = body.split(':');
-        indexSpec = [
+        spec.indexSpec = [
           int.tryParse(ab[0]) ?? 0,
           ab.length > 1 && ab[1].isNotEmpty ? int.parse(ab[1]) : 1 << 30,
         ];
       } else {
-        indexSpec = body.split(',').map(int.parse).toList();
+        spec.indexSpec = body.split(',').map(int.parse).toList();
       }
     }
 
     // legado 段形态：class.name / tag.name / id.name / text.词，尾 .index
-    String? tag;
-    String? cls;
-    String? id;
-    String? textContains;
-    final attrFilters = <(String, String, String)>[]; // name, op, value
-
     final legadoHead = RegExp(r'^(class|tag|id|text)\.(.+)$').firstMatch(s);
     if (legadoHead != null) {
       final kind = legadoHead.group(1)!;
       var rest = legadoHead.group(2)!;
       final idxMatch = RegExp(r'\.(-?\d+)$').firstMatch(rest);
-      if (idxMatch != null && indexSpec == null) {
-        indexSpec = [int.parse(idxMatch.group(1)!)];
+      if (idxMatch != null && spec.indexSpec == null) {
+        spec.indexSpec = [int.parse(idxMatch.group(1)!)];
         rest = rest.substring(0, idxMatch.start);
       }
       switch (kind) {
         case 'class':
-          cls = rest;
+          spec.cls = rest;
         case 'tag':
-          tag = rest.toLowerCase();
+          spec.tag = rest.toLowerCase();
         case 'id':
-          id = rest;
+          spec.id = rest;
         case 'text':
-          textContains = rest;
+          spec.textContains = rest;
       }
-    } else {
-      // CSS 式简单选择器
-      var rest = s;
-      // 属性过滤 [attr] [attr=v] [attr$=v] [attr^=v] [attr*=v]
-      rest = rest.replaceAllMapped(
-        RegExp(r'''\[([\w-]+)\s*([*$^]?=)?\s*(?:"([^"]*)"|'([^']*)'|([^\]]*))?\]'''),
-        (m) {
-          attrFilters.add((
-            m.group(1)!,
-            m.group(2) ?? '',
-            (m.group(3) ?? m.group(4) ?? m.group(5) ?? '').trim(),
-          ));
-          return '';
-        },
-      );
-      // 尾随 .index（p.0 / a.-1 / .cls.2）
-      final idxMatch = RegExp(r'\.(-?\d+)$').firstMatch(rest);
-      if (idxMatch != null && indexSpec == null) {
-        indexSpec = [int.parse(idxMatch.group(1)!)];
-        rest = rest.substring(0, idxMatch.start);
-      }
-      final idMatch = RegExp(r'#([\w-]+)').firstMatch(rest);
-      if (idMatch != null) {
-        id = idMatch.group(1);
-        rest = rest.replaceFirst(idMatch.group(0)!, '');
-      }
-      final classes = RegExp(r'\.([\w-]+)').allMatches(rest).toList();
-      if (classes.isNotEmpty) {
-        cls = classes.map((m) => m.group(1)!).join(' ');
-        rest = rest.replaceAll(RegExp(r'\.[\w-]+'), '');
-      }
-      rest = rest.trim();
-      if (rest.isNotEmpty && rest != '*') tag = rest.toLowerCase();
+      return spec;
     }
 
-    bool matches(dom.Element el) {
-      if (tag != null && el.localName != tag) return false;
-      if (id != null && el.id != id) return false;
-      if (cls != null) {
-        for (final c in cls.split(' ')) {
-          if (!el.classes.contains(c)) return false;
+    // CSS 式简单选择器
+    var rest = s;
+    // 属性过滤 [attr] [attr=v/$=/^=/*=/~=正则/!=/|=/=词]；
+    // 手动扫括号，~= 正则值里带 [23] 字符类不被 ] 截断
+    final attrRe = RegExp(
+        r'''^([\w:-]+)\s*([~|^$*!]?=)?\s*(?:"([^"]*)"|'([^']*)'|(.*?))?\s*[isIS]?$''',
+        dotAll: true);
+    final buf = StringBuffer();
+    var i = 0;
+    while (i < rest.length) {
+      if (rest[i] == '[') {
+        var depth = 0;
+        var quote = '';
+        var j = i;
+        while (j < rest.length) {
+          final ch = rest[j];
+          if (quote.isNotEmpty) {
+            if (ch == quote) quote = '';
+          } else if (ch == '"' || ch == "'") {
+            quote = ch;
+          } else if (ch == '[') {
+            depth++;
+          } else if (ch == ']') {
+            depth--;
+            if (depth == 0) break;
+          }
+          j++;
+        }
+        if (j < rest.length) {
+          final m = attrRe.firstMatch(rest.substring(i + 1, j));
+          if (m != null) {
+            spec.attrFilters.add((
+              m.group(1)!,
+              m.group(2) ?? '',
+              (m.group(3) ?? m.group(4) ?? m.group(5) ?? '').trim(),
+            ));
+            i = j + 1;
+            continue;
+          }
         }
       }
-      if (textContains != null && !_ownText(el).contains(textContains)) {
-        return false;
+      buf.write(rest[i]);
+      i++;
+    }
+    rest = buf.toString();
+    // 尾随 .index（p.0 / a.-1 / .cls.2）
+    final idxMatch = RegExp(r'\.(-?\d+)$').firstMatch(rest);
+    if (idxMatch != null && spec.indexSpec == null) {
+      spec.indexSpec = [int.parse(idxMatch.group(1)!)];
+      rest = rest.substring(0, idxMatch.start);
+    }
+    final idMatch = RegExp(r'#([\w-]+)').firstMatch(rest);
+    if (idMatch != null) {
+      spec.id = idMatch.group(1);
+      rest = rest.replaceFirst(idMatch.group(0)!, '');
+    }
+    final classes = RegExp(r'\.([\w-]+)').allMatches(rest).toList();
+    if (classes.isNotEmpty) {
+      spec.cls = classes.map((m) => m.group(1)!).join(' ');
+      rest = rest.replaceAll(RegExp(r'\.[\w-]+'), '');
+    }
+    rest = rest.trim();
+    if (rest.isNotEmpty && rest != '*') spec.tag = rest.toLowerCase();
+    return spec;
+  }
+
+  static bool _matchesSpec(dom.Element el, _SimpleSpec spec) {
+    if (spec.tag != null && el.localName != spec.tag) return false;
+    if (spec.id != null && el.id != spec.id) return false;
+    if (spec.cls != null) {
+      for (final c in spec.cls!.split(' ')) {
+        if (!el.classes.contains(c)) return false;
       }
-      for (final (name, op, value) in attrFilters) {
-        final actual = el.attributes[name] ?? el.attributes[name.toLowerCase()];
-        if (actual == null) return false;
-        switch (op) {
-          case '=':
-            if (actual != value) return false;
-          case r'$=':
-            if (!actual.endsWith(value)) return false;
-          case '^=':
-            if (!actual.startsWith(value)) return false;
-          case '*=':
-            if (!actual.contains(value)) return false;
-        }
+    }
+    if (spec.textContains != null &&
+        !_ownText(el).contains(spec.textContains!)) {
+      return false;
+    }
+    for (final (name, op, value) in spec.attrFilters) {
+      final actual =
+          el.attributes[name] ?? el.attributes[name.toLowerCase()];
+      if (op == '!=') {
+        if (actual == value) return false;
+        continue;
       }
-      return true;
+      if (actual == null) return false;
+      switch (op) {
+        case '=':
+          if (actual != value) return false;
+        case r'$=':
+          if (!actual.endsWith(value)) return false;
+        case '^=':
+          if (!actual.startsWith(value)) return false;
+        case '*=':
+          if (!actual.contains(value)) return false;
+        case '~=':
+          // jsoup 口径：~= 是正则匹配（[href~=book2]）
+          var ok = false;
+          try {
+            ok = _javaRegExp(value).hasMatch(actual);
+          } catch (_) {
+            ok = actual.contains(value);
+          }
+          if (!ok) return false;
+        case '|=':
+          if (actual != value && !actual.startsWith('$value-')) {
+            return false;
+          }
+      }
+    }
+    return true;
+  }
+
+  /// 简单选择器：[tag|class|id|text].name[.index] / .cls / #id /
+  /// tag.cls / [attr=val] / children / 伪类，尾随索引同旧。
+  static List<dom.Element> _selectSimple(
+    dom.Element root,
+    String simple,
+    String combinator,
+  ) {
+    if (simple.trim().isEmpty) return const [];
+    final spec = _parseSimple(simple);
+    if (spec.isChildren) {
+      return _applyIndex(
+        _applyPseudos(root.children.toList(), spec.pseudos),
+        spec.indexSpec,
+        spec.exclude,
+      );
     }
 
     List<dom.Element> pool;
     switch (combinator) {
       case '>':
-        pool = root.children.where(matches).toList();
+        pool = root.children.where((el) => _matchesSpec(el, spec)).toList();
       case '+':
-        final parent = root.parent;
-        if (parent == null) return const [];
-        final siblings = parent.children;
-        final idx = siblings.indexOf(root);
+        final sibs = _siblingsOf(root);
+        final idx = sibs.indexOf(root);
         pool = [
-          if (idx >= 0 && idx + 1 < siblings.length && matches(siblings[idx + 1]))
-            siblings[idx + 1],
+          if (idx >= 0 &&
+              idx + 1 < sibs.length &&
+              _matchesSpec(sibs[idx + 1], spec))
+            sibs[idx + 1],
+        ];
+      case '~':
+        final sibs = _siblingsOf(root);
+        final idx = sibs.indexOf(root);
+        pool = [
+          for (var i = idx + 1; i < sibs.length; i++)
+            if (_matchesSpec(sibs[i], spec)) sibs[i],
         ];
       default:
-        pool = root.querySelectorAll('*').where(matches).toList();
-        // 根自身也可能命中（段首 class.x 时根是整页不命中；子段根是
-        // 上一段元素，如 li@a 中 a 是子级，根不命中；text.下一页
-        // 根自身文本含词时应命中自身）
-        if (textContains != null && matches(root)) {
+        pool = root
+            .querySelectorAll('*')
+            .where((el) => _matchesSpec(el, spec))
+            .toList();
+        // 根自身也可能命中（text.下一页 根自身文本含词、:root）
+        final rootItself = spec.textContains != null ||
+            spec.pseudos.any((p) => p.$1 == 'root');
+        if (rootItself && _matchesSpec(root, spec)) {
           pool = [root, ...pool];
         }
     }
-    return _applyIndex(pool, indexSpec, exclude);
+    pool = _applyPseudos(pool, spec.pseudos);
+    return _applyIndex(pool, spec.indexSpec, spec.exclude);
   }
 
   static List<dom.Element> _applyIndex(
@@ -962,7 +1414,7 @@ abstract final class LegadoRule {
     return [for (final e in list) if (seen.add(e)) e];
   }
 
-  // ===== @css: =====
+  // ===== @css:（与默认段同一选择器引擎，伪类口径统一） =====
 
   static Object? _evalCss(Object? content, String seg, bool wantList) {
     final root = _asElement(content);
@@ -974,46 +1426,8 @@ abstract final class LegadoRule {
       extractor = parts.last.trim();
       selector = parts.sublist(0, parts.length - 1).join('@').trim();
     }
-    // jQuery 伪类子集：:eq(n) :lt(n) :gt(n) :contains(词)
-    int? eq;
-    int? lt;
-    int? gt;
-    String? contains;
-    selector = selector.replaceAllMapped(
-      RegExp(r':(eq|lt|gt)\((-?\d+)\)'),
-      (m) {
-        final n = int.parse(m.group(2)!);
-        if (m.group(1) == 'eq') eq = n;
-        if (m.group(1) == 'lt') lt = n;
-        if (m.group(1) == 'gt') gt = n;
-        return '';
-      },
-    );
-    selector = selector.replaceAllMapped(
-      RegExp(r''':contains\((?:"([^"]*)"|'([^']*)'|([^)]*))\)'''),
-      (m) {
-        contains = m.group(1) ?? m.group(2) ?? m.group(3);
-        return '';
-      },
-    );
     if (selector.isEmpty) selector = '*';
-    List<dom.Element> found;
-    try {
-      found = root.querySelectorAll(selector);
-    } catch (_) {
-      return wantList ? const [] : '';
-    }
-    if (contains != null) {
-      found = found
-          .where((e) => _elementText(e).contains(contains!))
-          .toList();
-    }
-    if (eq != null) {
-      final i = eq! < 0 ? found.length + eq! : eq!;
-      found = i >= 0 && i < found.length ? [found[i]] : const [];
-    }
-    if (lt != null) found = found.take(lt!).toList();
-    if (gt != null) found = found.skip(gt! + 1).toList();
+    final found = _selectSegment([root], selector);
     if (extractor != null) {
       final values = [for (final el in found) _extract(el, extractor)];
       return wantList
@@ -1024,4 +1438,19 @@ abstract final class LegadoRule {
         ? found
         : (found.isEmpty ? '' : _elementText(found.first));
   }
+}
+
+/// 简单选择器解析产物（_parseSimple）。
+class _SimpleSpec {
+  _SimpleSpec({required this.pseudos});
+
+  final List<(String, String)> pseudos;
+  final List<(String, String, String)> attrFilters = [];
+  String? tag;
+  String? cls;
+  String? id;
+  String? textContains;
+  List<int>? indexSpec;
+  bool exclude = false;
+  bool isChildren = false;
 }

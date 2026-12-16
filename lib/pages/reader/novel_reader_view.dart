@@ -14,6 +14,7 @@ import 'package:ds_player/pages/reader/widgets/reader_footer.dart';
 import 'package:ds_player/pages/reader/widgets/reader_settings_sheet.dart';
 import 'package:ds_player/pages/reader/widgets/reader_top_bar.dart';
 import 'package:ds_player/pages/reader/widgets/tts_bar.dart';
+import 'package:ds_player/services/book/legado_content_image.dart';
 import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/book/reader_tts_service.dart';
 import 'package:ds_player/services/book/volume_key_service.dart';
@@ -937,6 +938,8 @@ class _NovelReaderViewState extends State<NovelReaderView>
     if (settings.firstLineIndent) {
       text = text.split('\n').map((line) {
         final t = line.trimLeft();
+        // 图片占位行不加缩进（整行标记须保持可识别）
+        if (LegadoContentImage.isImageLine(t)) return t;
         return t.isEmpty || t.startsWith('　') ? line : '　　$t';
       }).join('\n');
     }
@@ -1497,7 +1500,16 @@ class _ChapterBodyState extends State<_ChapterBody> {
                             ),
                             child: para.trim().isEmpty
                                 ? SizedBox(height: s.fontSize * s.lineHeight)
-                                : SelectableText.rich(
+                                : LegadoContentImage.decodeLine(para) != null
+                                    ? ReaderContentImage(
+                                        url: LegadoContentImage
+                                            .decodeLine(para)!
+                                            .$1,
+                                        style: LegadoContentImage
+                                            .decodeLine(para)!
+                                            .$2,
+                                      )
+                                    : SelectableText.rich(
                                     _highlightSpan(para, bodyStyle),
                                     onSelectionChanged: (selection, _) =>
                                         widget.onSelectionChanged?.call(

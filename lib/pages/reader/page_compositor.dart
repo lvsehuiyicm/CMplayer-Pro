@@ -1,3 +1,4 @@
+import 'package:ds_player/services/book/legado_content_image.dart';
 import 'package:flutter/widgets.dart'
     show
         Color,
@@ -18,16 +19,27 @@ import 'package:flutter/widgets.dart'
 /// 真机实测拖滑条卡帧再迁 compute isolate，compose 接口签名不变可平移）。
 
 /// 行盒：单行文本（isBlank=false）或空占位盒（空行/段间距，isBlank=true）
+/// 或正文插图盒（imageUrl 非空，imageStyle 定宽高语义）
 class ReaderLineBox {
-  /// 行文本；isBlank 时为 ''
+  /// 行文本；isBlank/图片盒时为 ''
   final String text;
 
   /// 盒高（文本行 = TextPainter lineMetrics.height；占位盒 = 显式高度）
   final double height;
 
   final bool isBlank;
+  final String imageUrl;
+  final LegadoImageStyle imageStyle;
 
-  const ReaderLineBox(this.text, this.height, {this.isBlank = false});
+  const ReaderLineBox(
+    this.text,
+    this.height, {
+    this.isBlank = false,
+    this.imageUrl = '',
+    this.imageStyle = LegadoImageStyle.standard,
+  });
+
+  bool get isImage => imageUrl.isNotEmpty;
 }
 
 /// 一页 = 行盒列表（自上而下依次渲染）
@@ -136,6 +148,30 @@ abstract final class PageCompositor {
       // 空行 = 一个行高的占位（与滚动模式渲染语义一致，不受 paraSpacing 影响）
       if (trimmed.isEmpty) {
         addBlank(style.fontSize * style.lineHeight);
+        continue;
+      }
+      // 正文插图占位：按 imageStyle 预留盒高（真实比例未知，
+      // 渲染 contain 装进盒内不溢出）；放不下整盒换页
+      final image = LegadoContentImage.decodeLine(trimmed);
+      if (image != null) {
+        final (url, imageStyle) = image;
+        var h = switch (imageStyle) {
+          LegadoImageStyle.full => viewport.width * 0.75,
+          LegadoImageStyle.text => style.fontSize * style.lineHeight * 3,
+          LegadoImageStyle.standard => viewport.width * 0.6,
+        };
+        if (h > viewport.height) h = viewport.height;
+        if (y + h > viewport.height && current.isNotEmpty) newPage();
+        current.add(ReaderLineBox(
+          '',
+          h,
+          imageUrl: url,
+          imageStyle: imageStyle,
+        ));
+        y += h;
+        if (paraSpacing > 0 && y + paraSpacing <= viewport.height) {
+          addBlank(paraSpacing);
+        }
         continue;
       }
       tp

@@ -5,11 +5,14 @@ import 'package:charset/charset.dart' show gbk;
 import 'package:dio/dio.dart';
 import 'package:ds_player/services/book/legado_js.dart';
 import 'package:ds_player/services/book/legado_models.dart';
+import 'package:ds_player/services/book/legado_state_store.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/txt_codec.dart';
 
 /// 书源网络层：地址后可带 ,{选项JSON}（method/body/headers/charset），
-/// 源 header 注入，按 host 存 cookie（enabledCookieJar 的源回带）。
+/// 源 header + putLoginHeader 登录头注入，cookie 走
+/// [LegadoStateStore] 按源落盘的罐（与 JS cookie.* 同一罐：
+/// enabledCookieJar 的源自动收/带，JS 显式 set 的恒带）。
 abstract final class LegadoHttp {
   static final _dio = Dio(
     BaseOptions(
@@ -21,8 +24,6 @@ abstract final class LegadoHttp {
       validateStatus: (s) => s != null && s < 500,
     ),
   );
-
-  static final _cookies = <String, String>{};
 
   /// concurrentRate 节流状态：每源上次放行时刻 + 串行链
   static final _rateLast = <String, DateTime>{};
@@ -55,14 +56,21 @@ abstract final class LegadoHttp {
           'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
       if (referer != null && referer.isNotEmpty) 'Referer': referer,
       ...sourceHeaders,
+      // putLoginHeader 存的登录头（登录后 token 等），
+      // 优先级高于源 header、低于地址选项显式头
+      ...LegadoStateStore.loginHeaders(source.key),
     };
     final optHeaders = option['headers'];
     if (optHeaders is Map) {
       optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
     }
-    final host = Uri.tryParse(url)?.host ?? '';
-    if (source.cookieJar && _cookies.containsKey(host)) {
-      headers['Cookie'] = _cookies[host]!;
+    if (!headers.keys.any((k) => k.toLowerCase() == 'cookie')) {
+      final cookie = LegadoStateStore.cookieForUrl(
+        source.key,
+        url,
+        jarEnabled: source.cookieJar,
+      );
+      if (cookie.isNotEmpty) headers['Cookie'] = cookie;
     }
     final method = (option['method']?.toString() ?? 'GET').toUpperCase();
     Object? body = option['body'];
@@ -92,19 +100,11 @@ abstract final class LegadoHttp {
 
     final setCookie = resp.headers['set-cookie'];
     if (source.cookieJar && setCookie != null && setCookie.isNotEmpty) {
-      final pairs = <String>[];
-      final existing = _cookies[host];
-      if (existing != null) pairs.addAll(existing.split('; '));
-      for (final c in setCookie) {
-        final pair = c.split(';').first.trim();
-        if (pair.contains('=')) {
-          pairs
-            ..removeWhere(
-                (p) => p.split('=').first == pair.split('=').first)
-            ..add(pair);
-        }
-      }
-      _cookies[host] = pairs.join('; ');
+      LegadoStateStore.absorbSetCookie(
+        source.key,
+        resp.realUri.toString(),
+        setCookie,
+      );
     }
 
     final bytes = Uint8List.fromList(resp.data ?? const []);

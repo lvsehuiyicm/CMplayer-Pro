@@ -28,8 +28,8 @@ import 'package:material_ui/material_ui.dart';
 /// showAppSheetBox 路径无基座 DsFocusScope，自行包一层（§8.1）；
 /// tab 行/段选「焦点移动即切换」radio 语义。
 /// 阅读设置实时预览（Pro 0.0.25，xu：调滑条时设置面板盖住正文
-/// 看不到效果）：面板顶部固定一段预览，按当前字体/字号/行距/
-/// 段距/页边距/主题/亮度渲染，滑条一动即时变样。原版与 txt
+/// 看不到效果）：面板顶部固定一段预览，按当前字体/字号/字距/
+/// 行距/段距/页边距/主题/亮度渲染，滑条一动即时变样。原版与 txt
 /// 两阅读器共用；原版按书字体经 [fontFamily] 传入。
 class ReaderSettingsPreview extends StatelessWidget {
   const ReaderSettingsPreview({
@@ -336,6 +336,19 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _stepRow(reader, s),
+        // 字距紧跟字号下（排版 tab 行距之上）：0–2.0 逻辑像素、
+        // 步进 0.1、默认 0 不改变现有排版；预览与正文共用
+        // NovelReaderSettings.letterSpacing 即时生效
+        _SliderRow(
+          label: '字距',
+          value: s.letterSpacing,
+          min: 0,
+          max: 2.0,
+          step: 0.1,
+          display: s.letterSpacing.toStringAsFixed(1),
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(letterSpacing: v)),
+        ),
         _SwitchRow(
           label: '加粗',
           value: s.bold,
@@ -438,16 +451,6 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
           display: s.lineHeight.toStringAsFixed(1),
           onChanged: (v) =>
               update2(reader, (n) => n.copyWith(lineHeight: v)),
-        ),
-        _SliderRow(
-          label: '字间距',
-          value: s.letterSpacing,
-          min: 0,
-          max: 2.0,
-          step: 0.1,
-          display: s.letterSpacing.toStringAsFixed(1),
-          onChanged: (v) =>
-              update2(reader, (n) => n.copyWith(letterSpacing: v)),
         ),
         _SliderRow(
           label: '段间距',

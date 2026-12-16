@@ -216,7 +216,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
   static String _cssColor(Color c) =>
       '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
-  /// 注入 CSS：原版排版保留，只覆盖字号/行距/边距/底字色，
+  /// 注入 CSS：原版排版保留，只覆盖字号/字距/行距/边距/底字色，
   /// 选了字体时 @font-face 指向字体库文件并全章套用
   /// 纸纹背景（自绘 CSS 渐变，无外部素材）：护眼主题带细纹，
   /// 跟随/纯色主题不加
@@ -318,6 +318,14 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     // html 根字号 + 正文元素 1em 全 !important，标题按比例放大；
     // -webkit-text-size-adjust 关掉 WebView 自动缩放字号
     final fs = _settings.fontSize;
+    // 字距（与 txt 阅读共用 letterSpacing，0–2.0px）：为 0 时
+    // 整条不注入，保留原书自带字距、现有排版不变；大于 0 才
+    // !important 压过原书 CSS（body 继承 + 正文元素/标题直压，
+    // 同字号/行距的覆盖面）。分页测量走真实布局，自动跟随重排
+    final lsRule = _settings.letterSpacing > 0
+        ? 'letter-spacing:'
+            '${_settings.letterSpacing.toStringAsFixed(2)}px !important;'
+        : '';
     return '$_embeddedFontCss$face'
         'html{background:${_cssColor(palette.background)} !important;'
         'font-size:${fs}px !important;'
@@ -329,7 +337,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
         'color:${_cssColor(palette.text)} !important;'
         'font-size:${fs}px !important;'
         '-webkit-text-size-adjust:none !important;'
-        'line-height:${_settings.lineHeight} !important;'
+        'line-height:${_settings.lineHeight} !important;$lsRule'
         'margin:0 !important;padding:0 !important;'
         'box-sizing:border-box !important;'
         'word-break:break-word;}'
@@ -342,11 +350,11 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
         'body p,body div,body span,body li,body td,body th,'
         'body blockquote,body section,body article,body a,'
         'body font{font-size:1em !important;'
-        'line-height:${_settings.lineHeight} !important;}'
-        'body h1{font-size:1.7em !important;}'
-        'body h2{font-size:1.45em !important;}'
-        'body h3{font-size:1.25em !important;}'
-        'body h4,body h5,body h6{font-size:1.1em !important;}'
+        'line-height:${_settings.lineHeight} !important;$lsRule}'
+        'body h1{font-size:1.7em !important;$lsRule}'
+        'body h2{font-size:1.45em !important;$lsRule}'
+        'body h3{font-size:1.25em !important;$lsRule}'
+        'body h4,body h5,body h6{font-size:1.1em !important;$lsRule}'
         'mark.cm-hl{background:#ffe58a;color:inherit;'
         'border-radius:2px;padding:0 1px;}'
         'p{margin-bottom:${_settings.paraSpacing}em !important;'
@@ -1125,7 +1133,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     }
   }
 
-  // ===== 设置（字号/行距/边距，与纯文本阅读共用一份）=====
+  // ===== 设置（字号/字距/行距/边距，与纯文本阅读共用一份）=====
 
   void _updateSettings(NovelReaderSettings next) {
     setState(() => _settings = next);
@@ -1202,6 +1210,11 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                   const Divider(),
                   _sliderRow('字号', _settings.fontSize, 14, 48,
                       (v) => update(_settings.copyWith(fontSize: v))),
+                  // 字距放字号下、行距上：0–2.0px 步进 0.1
+                  // （_sliderRow 范围≤3 自动 0.1 步进），默认 0；
+                  // update 即持久化 + 重注入 CSS + 预览跟变
+                  _sliderRow('字距', _settings.letterSpacing, 0, 2,
+                      (v) => update(_settings.copyWith(letterSpacing: v))),
                   _sliderRow('行距', _settings.lineHeight, 1.2, 2.6,
                       (v) => update(_settings.copyWith(lineHeight: v))),
                   _sliderRow('段距', _settings.paraSpacing, 0, 3,

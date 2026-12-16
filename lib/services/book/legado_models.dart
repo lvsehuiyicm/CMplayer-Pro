@@ -21,6 +21,10 @@ class LegadoSource {
   String get header => _s('header');
   String get loginUrl => _s('loginUrl');
   String get bookUrlPattern => _s('bookUrlPattern');
+
+  /// 校验关键词（ruleSearch.checkKeyWord，336 源）：源作者给的
+  /// 精确书名，书源校验时优先拿它搜（精确命中常直达详情页）。
+  String get checkKeyWord => _rule('ruleSearch', 'checkKeyWord');
   String get jsLib => _s('jsLib');
   String get concurrentRate => _s('concurrentRate');
 
@@ -59,6 +63,8 @@ class LegadoBook {
     this.wordCount = '',
     required this.bookUrl,
     this.tocUrl = '',
+    this.downloadUrls = const [],
+    this.canReName = false,
   });
 
   final LegadoSource source;
@@ -72,6 +78,12 @@ class LegadoBook {
   String bookUrl;
   String tocUrl;
 
+  /// ruleBookInfo.downloadUrls：文件类源的下载地址（详情页展示/复制）
+  List<String> downloadUrls;
+
+  /// ruleBookInfo.canReName：入书架后允许改名
+  bool canReName;
+
   String get sourceName => source.name;
 }
 
@@ -81,11 +93,38 @@ class LegadoChapter {
     required this.title,
     required this.url,
     this.isVolume = false,
+    this.isVip = false,
+    this.isPay = false,
+    this.updateTime = '',
   });
 
   final String title;
   final String url;
   final bool isVolume;
+
+  /// ruleToc.isVip / isPay：VIP/付费章标记（目录徽标展示）
+  final bool isVip;
+  final bool isPay;
+
+  /// ruleToc.updateTime：章节更新时间原文（目录副行展示）
+  final String updateTime;
+
+  LegadoChapter copyWith({
+    String? title,
+    String? url,
+    bool? isVolume,
+    bool? isVip,
+    bool? isPay,
+    String? updateTime,
+  }) =>
+      LegadoChapter(
+        title: title ?? this.title,
+        url: url ?? this.url,
+        isVolume: isVolume ?? this.isVolume,
+        isVip: isVip ?? this.isVip,
+        isPay: isPay ?? this.isPay,
+        updateTime: updateTime ?? this.updateTime,
+      );
 }
 
 /// 发现分类一项。

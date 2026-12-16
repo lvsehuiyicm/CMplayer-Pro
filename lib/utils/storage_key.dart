@@ -83,6 +83,8 @@ abstract final class SettingBoxKey {
   static const String readerFontFolder = 'readerFontFolder';
   /// 搜书记录（Pro 0.0.30，xu：搜书没有搜索记录）：JSON 数组，最近在前
   static const String bookSearchHistory = 'bookSearchHistory';
+  /// 书源运行时状态（变量/cache/登录头/cookie 按源落盘，JSON）
+  static const String legadoSourceState = 'legadoSourceState';
   /// 音乐搜索记录（同上）
   static const String musicSearchHistory = 'musicSearchHistory';
   /// 书籍下载目录（Pro 0.0.31 下载地址管理）：'' = 默认应用目录 novels，

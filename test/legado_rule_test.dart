@@ -184,6 +184,133 @@ void main() {
       expect(all.isNotEmpty, isTrue);
     });
 
+  group('CSS 伪类统一（默认段 + @css:）', () {
+    const page = '<html><body>'
+        '<ul class="list">'
+        '<li><a href="/c/1.html">第一章</a><span>注</span></li>'
+        '<li class="hot"><a href="/c/2.html">第二章</a></li>'
+        '<li><a href="/c/3.html">第三章</a></li>'
+        '</ul>'
+        '<div class="box"><p>甲</p><p>乙</p><span>丙</span></div>'
+        '<h1>题</h1><p class="a">一</p><span>隔</span><p>二</p><i></i>'
+        '</body></html>';
+
+    test('默认段 nth-child/nth-of-type/last-child', () async {
+      expect(
+          await LegadoRule.getString(
+              page, 'class.list@li:nth-child(2)@a@text', ctx()),
+          '第二章');
+      expect(
+          await LegadoRule.getString(
+              page, 'class.box@p:nth-of-type(2)@text', ctx()),
+          '乙');
+      expect(
+          await LegadoRule.getString(
+              page, 'class.list@li:last-child@a@href', ctx()),
+          '/c/3.html');
+      expect(
+          await LegadoRule.getString(
+              page, 'class.list@li:nth-child(odd)@a@text', ctx()),
+          '第一章');
+      final odds = await LegadoRule.getStringList(
+          page, 'class.list@li:nth-child(2n+1)@a@text', ctx());
+      expect(odds, ['第一章', '第三章']);
+    });
+
+    test('@css: eq/lt/gt/first/last/only-child/empty', () async {
+      expect(
+          await LegadoRule.getString(
+              page, '@css:.list li:eq(1) a@text', ctx()),
+          '第二章');
+      expect(
+          await LegadoRule.getString(
+              page, '@css:.list li:eq(-1) a@text', ctx()),
+          '第三章');
+      final lt = await LegadoRule.getElements(
+          page, '@css:.list li:lt(2)', ctx());
+      expect(lt.length, 2);
+      final gt = await LegadoRule.getElements(
+          page, '@css:.list li:gt(0)', ctx());
+      expect(gt.length, 2);
+      expect(
+          await LegadoRule.getString(
+              page, '@css:.list li:first a@text', ctx()),
+          '第一章');
+      expect(
+          await LegadoRule.getString(
+              page, '@css:.list li:last a@text', ctx()),
+          '第三章');
+      expect(
+          await LegadoRule.getString(
+              page, '@css:.box span:only-of-type@text', ctx()),
+          '丙');
+      final empty =
+          await LegadoRule.getElements(page, '@css:i:empty', ctx());
+      expect(empty.length, 1);
+    });
+
+    test('not/has/contains/matches 与兄弟/并集', () async {
+      final notHot = await LegadoRule.getElements(
+          page, 'class.list@li:not(.hot)', ctx());
+      expect(notHot.length, 2);
+      final hasSpan = await LegadoRule.getElements(
+          page, '@css:.list li:has(span)', ctx());
+      expect(hasSpan.length, 1);
+      final notHas = await LegadoRule.getElements(
+          page, 'class.list@li:not(:has(span))', ctx());
+      expect(notHas.length, 2);
+      expect(
+          await LegadoRule.getString(
+              page, '@css:a:contains(第二)@href', ctx()),
+          '/c/2.html');
+      expect(
+          await LegadoRule.getString(
+              page, 'a:matches(第.章)@href', ctx()),
+          '/c/1.html');
+      expect(
+          await LegadoRule.getString(page, 'h1+p@text', ctx()), '一');
+      final sib = await LegadoRule.getElements(page, 'h1~p', ctx());
+      expect(sib.length, 2);
+      final union =
+          await LegadoRule.getElements(page, '@css:h1, .box span', ctx());
+      expect(union.length, 2);
+    });
+
+    test('属性 ~= 正则（jsoup 口径）', () async {
+      expect(
+          await LegadoRule.getString(
+              page, r'a[href~=/c/[23]\.html]@text', ctx()),
+          '第二章');
+    });
+  });
+
+  group('元素对象 result 标记', () {
+    test('选择器段后接 JS 给元素集，提取器段给字符串', () async {
+      Object? seen;
+      final c = RuleContext(baseUrl: 'https://example.com/')
+        ..jsEval = (js, result, ctx) async {
+          seen = result;
+          return 'ok';
+        };
+      await LegadoRule.getString(
+          html, 'class.bookbox<js>result</js>', c);
+      expect(seen, isA<List>());
+      final first = (seen as List).first;
+      expect(first, isA<Map>());
+      expect((first as Map)['__legadoElement'].toString(),
+          contains('斗破苍穹'));
+      await LegadoRule.getString(
+          html, 'class.title@text<js>result</js>', c);
+      expect(seen, '斗破苍穹');
+    });
+
+    test('elementToHtml 保 outerHtml', () async {
+      final els = await LegadoRule.getElements(html, 'class.bookbox', ctx());
+      expect(LegadoRule.elementToHtml(els.first), contains('bookbox'));
+      expect(LegadoRule.elementToHtml('纯文本'), '纯文本');
+    });
+  });
+
   group('模板与变量', () {
     test('@put/@get', () async {
       final c = ctx();
