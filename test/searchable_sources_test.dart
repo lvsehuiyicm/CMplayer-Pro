@@ -90,22 +90,24 @@ void main() {
       expect(searchController.onlyDefault.value, isFalse);
       expect(GStorage.getSearchOnlyDefault(), isFalse);
 
-      searchController.setOnlyDefault(true);
-      searchController.setSiteSelected(sites[1], true);
+      searchController
+        ..setOnlyDefault(true)
+        ..setSiteSelected(sites[1], true);
       expect(searchController.onlyDefault.value, isFalse);
       expect(GStorage.getSearchOnlyDefault(), isFalse);
 
-      searchController.setOnlyDefault(true);
-      searchController.deselectAllSites();
+      searchController
+        ..setOnlyDefault(true)
+        ..deselectAllSites();
       expect(searchController.onlyDefault.value, isFalse);
       expect(GStorage.getSearchOnlyDefault(), isFalse);
     });
 
     test('仅打开面板同步勾选不关只搜默认源', () {
       SiteController.to.sites.assignAll(twoSites());
-      searchController.setOnlyDefault(true);
-
-      searchController.syncSelectionForSheet();
+      searchController
+        ..setOnlyDefault(true)
+        ..syncSelectionForSheet();
 
       expect(searchController.onlyDefault.value, isTrue);
       expect(GStorage.getSearchOnlyDefault(), isTrue);

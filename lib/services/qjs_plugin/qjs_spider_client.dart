@@ -71,7 +71,7 @@ class QjsSpiderClient {
           if (!isEmpty(result)) NodeEngineChoice.forget(site);
           return result;
         } catch (qjsError) {
-          if (nodeError is NodeUnavailable) throw qjsError;
+          if (nodeError is NodeUnavailable) rethrow;
           throw nodeError;
         }
       }

@@ -131,7 +131,7 @@ class NodeSpiderClient {
 
   Future<void> open() async {
     if (!NodeEngineChoice.isRemembered(site) && inFailCooldown(site.key)) {
-      throw NodeUnavailable('Node 兜底冷却中（该源刚失败过）');
+      throw const NodeUnavailable('Node 兜底冷却中（该源刚失败过）');
     }
     try {
       await _openInner();
@@ -278,6 +278,7 @@ abstract final class _NodeEngineProcess {
   static const _hooksAsset = 'assets/node/spider_hooks.mjs';
 
   static Socket? _socket;
+  // ignore: cancel_subscriptions —— 静态进程管理无 dispose，_teardown 里取消
   static StreamSubscription<String>? _sub;
   static Future<void>? _starting;
   static int _nextId = 0;
@@ -314,7 +315,7 @@ abstract final class _NodeEngineProcess {
   }) async {
     await _ensureStarted();
     final socket = _socket;
-    if (socket == null) throw NodeUnavailable('Node 进程未就绪');
+    if (socket == null) throw const NodeUnavailable('Node 进程未就绪');
     final id = ++_nextId;
     final completer = Completer<Map<String, dynamic>>();
     _pending[id] = completer;
@@ -345,7 +346,7 @@ abstract final class _NodeEngineProcess {
 
   static Future<void> _ensureStarted() async {
     if (!Platform.isAndroid) {
-      throw NodeUnavailable('Node 兜底仅 Android（arm64 libnode）');
+      throw const NodeUnavailable('Node 兜底仅 Android（arm64 libnode）');
     }
     if (_socket != null) return;
     final cd = _cooldownUntil;
@@ -357,7 +358,7 @@ abstract final class _NodeEngineProcess {
     if (starting != null) {
       await starting;
       if (_socket != null) return;
-      throw NodeUnavailable('Node 进程启动失败');
+      throw const NodeUnavailable('Node 进程启动失败');
     }
     final fut = _startInner();
     _starting = fut;
