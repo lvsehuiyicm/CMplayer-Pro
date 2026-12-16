@@ -9,7 +9,37 @@ class LegadoSource {
   String get name => _s('bookSourceName');
   String get url => _s('bookSourceUrl');
   String get group => _s('bookSourceGroup');
-  int get type => (raw['bookSourceType'] as num?)?.toInt() ?? 0;
+  /// 书源类型：0 小说 / 1 音频 / 2 漫画 / 3 文件 / 4 视频。
+  /// 原始值可能是字符串数字，统一容错转 int，未知值按小说处理。
+  int get type {
+    final v = raw['bookSourceType'];
+    final n = v is num ? v.toInt() : int.tryParse(v?.toString() ?? '');
+    return (n != null && n >= 0 && n <= 4) ? n : 0;
+  }
+
+  bool get isNovel => type == 0;
+  bool get isAudio => type == 1;
+  bool get isComic => type == 2;
+  bool get isFile => type == 3;
+  bool get isVideo => type == 4;
+
+  /// 类型中文名（徽标/校验文案用）。
+  String get typeLabel => switch (type) {
+        1 => '音频',
+        2 => '漫画',
+        3 => '文件',
+        4 => '视频',
+        _ => '小说',
+      };
+
+  /// 入书架时写进 NovelShelfItem.sourceKind 的形态键。
+  String get sourceKindKey => switch (type) {
+        1 => 'audio',
+        2 => 'comic',
+        3 => 'file',
+        4 => 'video',
+        _ => 'novel',
+      };
   int get weight => (raw['weight'] as num?)?.toInt() ?? 0;
   int get customOrder => (raw['customOrder'] as num?)?.toInt() ?? 0;
   bool get enabled => raw['enabled'] != false;
@@ -90,6 +120,14 @@ class LegadoBook {
   bool canReName;
 
   String get sourceName => source.name;
+
+  /// 书的类型即源的类型（详情/搜索徽标与分发共用）。
+  int get type => source.type;
+  String get typeLabel => source.typeLabel;
+  bool get isAudio => source.isAudio;
+  bool get isComic => source.isComic;
+  bool get isFile => source.isFile;
+  bool get isVideo => source.isVideo;
 }
 
 /// 目录里的一章。

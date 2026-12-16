@@ -4,6 +4,7 @@ import 'dart:convert' show jsonEncode;
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
+import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/history_service.dart';
 import 'package:ds_player/services/site/local_source_limits.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
@@ -271,6 +272,15 @@ class ReaderController extends GetxController {
 
   bool get isOffline => offlineKey.value.isNotEmpty;
 
+  /// 离线条目是否漫画：site.sourceType==2 优先，
+  /// 旧数据按 sourceKind 形态键认。
+  static bool _isComicItem(NovelShelfItem? item) {
+    if (item == null) return false;
+    final raw = item.site['sourceType'];
+    final n = raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+    return n == 2 || (n == null && item.sourceKind == 'comic');
+  }
+
   /// 离线入口（书架点开）：填充本地章节表后由调用方 Get.toNamed(Routes.reader)
   void enterOffline(NovelShelfItem item) {
     // 匿名统计埋点（DISCLAIMER.md §9.1）：离线阅读不经详情页，此处搭车
@@ -281,7 +291,11 @@ class ReaderController extends GetxController {
     offlineChapter.value =
         item.lastReadChapter.clamp(0, offlineTitles.isEmpty ? 0 : offlineTitles.length - 1);
     novelScrollRatio = item.lastReadRatio;
-    kind.value = PlayType.novel;
+    // 清上一本书的章内容，免得新书首章加载中闪旧内容
+    novel.value = null;
+    comic.value = null;
+    // 漫画条目先按 pics 占位，首章无图时 openChapter 回落小说
+    kind.value = _isComicItem(item) ? PlayType.pics : PlayType.novel;
     // 首章内容由 view 首次 openChapter(current) 拉起；此处先同步读当前章
     unawaited(openChapter(offlineChapter.value));
     _ensureReadTicker();
@@ -532,11 +546,26 @@ class ReaderController extends GetxController {
       error.value = '';
       novelScrollRatio = 0;
       offlineChapter.value = index;
-      kind.value = PlayType.novel;
-      novel.value = NovelChapterContent(
-        title: offlineTitles[index],
-        content: content,
-      );
+      // 漫画离线章：正文占位行/裸地址提取图片走 pics 渲染，
+      // 无图（公告章/规则失效）回落小说模式看文字
+      final images =
+          _isComicItem(offlineItem) ? extractImageUrls(content) : const <String>[];
+      if (images.isNotEmpty) {
+        comicPage = 0;
+        kind.value = PlayType.pics;
+        novel.value = null;
+        comic.value = ComicChapterImages(
+          title: offlineTitles[index],
+          images: [for (final u in images) ComicImage(url: u)],
+        );
+      } else {
+        kind.value = PlayType.novel;
+        comic.value = null;
+        novel.value = NovelChapterContent(
+          title: offlineTitles[index],
+          content: content,
+        );
+      }
       NovelDownloadService.to.updateReadProgress(
           offlineKey.value, index, 0);
       return;

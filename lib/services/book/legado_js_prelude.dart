@@ -11,6 +11,56 @@ abstract final class LegadoJsPrelude {
   var ruleCache = inj.ruleCache || {};
   var elementsCache = inj.elementsCache || {};
   var stringListCache = inj.stringListCache || {};
+  // 真 WebView 两遍重跑（0.0.47）：同步脚本里调不了 Dart 异步，
+  // java.webView/startBrowserAwait 按调用序号查注入的 webCache，
+  // 命中直接返回缓存结果；未命中抛带标记的对象，Dart 侧真开
+  // WebView/浏览器拿到结果后追加进 webCache 整段脚本重跑。
+  // 注意重跑会重复执行脚本副作用（ajax/put 等），源脚本一般
+  // 幂等；cookie/vars 每轮刷新快照，渲染收的 cookie 下一轮
+  // cookie.getCookie 就能拿到。
+  var webCache = inj.webCache || [];
+  var webSeq = 0;
+  // java.startBrowser 记录待打开的可见浏览器页（去重），
+  // 脚本正常跑完后 Dart 侧依次打开，不阻塞脚本结果
+  var openRequests = [];
+  function webCall(kind, html, url, js, title, refetch) {
+    var seq = webSeq++;
+    if (seq < webCache.length && webCache[seq] != null) {
+      var hit = webCache[seq];
+      if (kind === 'browser') {
+        return strResponse(hit.url || url || '', {
+          content: hit.body == null ? '' : String(hit.body),
+          code: 200,
+          headers: {},
+        });
+      }
+      return hit.body == null ? '' : String(hit.body);
+    }
+    throw {
+      __legadoWeb: {
+        kind: kind,
+        seq: seq,
+        html: html == null ? null : String(html),
+        url: url == null ? '' : String(url),
+        js: js == null ? null : String(js),
+        title: title == null ? '' : String(title),
+        refetch: !!refetch,
+      },
+    };
+  }
+  function recordOpen(url, title) {
+    var sp = splitUrlOption(String(url == null ? '' : url));
+    var u = sp.url;
+    if (!/^https?:\/\//i.test(u)) return '';
+    var t = title == null ? '' : String(title);
+    for (var i = 0; i < openRequests.length; i++) {
+      if (openRequests[i].url === u) {
+        return strResponse(u, { content: '', code: 0, headers: {} });
+      }
+    }
+    openRequests.push({ url: u, title: t });
+    return strResponse(u, { content: '', code: 0, headers: {} });
+  }
   function cookieTagOf(tag) {
     var t = String(tag == null ? '' : tag).trim();
     if (!t) t = inj.sourceUrl || '';
@@ -1722,23 +1772,33 @@ abstract final class LegadoJsPrelude {
     },
     lang: function () { return 'zh'; },
     getVerificationCode: function () { return vars.__verificationCode || ''; },
-    startBrowser: function (url) {
-      // 最小版：直连拉取页面（登录类源拿不到真登录态，如实不假装）
-      try { return requestResponse(url, 'GET', null, null); }
-      catch (e) { return ''; }
+    startBrowser: function (url, title) {
+      // 打开可见浏览器页（视频/外链页）：只记录，脚本跑完后
+      // Dart 侧依次真打开，不阻塞脚本结果返回
+      return recordOpen(url, title);
     },
-    startBrowserAwait: function (url) {
-      try { return requestResponse(url, 'GET', null, null); }
-      catch (e) { return ''; }
+    startBrowserAwait: function (url, title, refetch) {
+      // 开可见浏览器等用户过验证/登录，回来拿渲染后正文
+      // （StrResponse，body()/url()/code() 都能用）；
+      // 两遍重跑机制见文件头 webCall 说明
+      var sp = splitUrlOption(String(url == null ? '' : url));
+      return webCall('browser', null, sp.url, null, title, refetch);
     },
-    startBrowserAwaitAwait: function (url) {
-      return globalThis.java.startBrowserAwait(url);
+    startBrowserAwaitAwait: function (url, title, refetch) {
+      return globalThis.java.startBrowserAwait(url, title, refetch);
     },
     webView: function (html, url, js) {
-      if (url) {
-        try { return httpSync(url, 'GET', null, null); } catch (e) { return ''; }
+      // 真 WebView 渲染：url 真加载、html 装进页面、js 页内
+      // 求值取返回值（如 document.cookie/result 变量）。
+      // 只有 html 没 url 没 js 时原样返回，免一次无谓重跑。
+      var sp = url ? splitUrlOption(String(url)) : { url: '', opt: {} };
+      var script = js == null || js === ''
+        ? (sp.opt.webJs || sp.opt.js || null)
+        : js;
+      if (!sp.url && !script) {
+        return html == null ? '' : String(html);
       }
-      return html == null ? '' : String(html);
+      return webCall('webView', html, sp.url, script, null, false);
     },
     webview: function (html, url, js) {
       return globalThis.java.webView(html, url, js);
@@ -1754,7 +1814,18 @@ abstract final class LegadoJsPrelude {
     },
     searchBook: function () { return []; },
     copyText: function () {},
-    openVideoPlayer: function () {},
+    openVideoPlayer: function () {
+      // 当 startBrowser 处理：参数里挑 http 地址当播放页打开，
+      // 其余字符串参数当标题（各源参数顺序不一）
+      var url = '', title = '';
+      for (var i = 0; i < arguments.length; i++) {
+        var a = String(arguments[i] == null ? '' : arguments[i]);
+        if (!url && /^https?:\/\//i.test(a)) url = a;
+        else if (!title && a) title = a;
+      }
+      if (url) return recordOpen(url, title);
+      return '';
+    },
     toast: function () {},
     log: function () {},
     longToast: function () {},
@@ -1772,7 +1843,18 @@ abstract final class LegadoJsPrelude {
     function out(obj) {
       obj.vars = vars;
       obj.cookies = cookies;
+      obj.openRequests = openRequests;
       try { console.log('__LEGADO_RESULT__' + JSON.stringify(obj)); } catch (e) {}
+    }
+    function outError(e) {
+      // WebView 请求标记：不是脚本错误，Dart 侧真开浏览器
+      // 拿结果后整段重跑（vars/cookies 照常回写不丢）
+      if (e && e.__legadoWeb) {
+        out({ ok: false, webRequest: e.__legadoWeb });
+      } else {
+        out({ ok: false,
+          error: String((e && e.message) || e || '脚本错误') });
+      }
     }
     try {
       var r = eval(js);
@@ -1780,16 +1862,14 @@ abstract final class LegadoJsPrelude {
         r.then(function (v) {
           out({ ok: true,
             result: v === undefined ? null : serializeResult(v) });
-        }).catch(function (e) {
-          out({ ok: false, error: String((e && e.message) || e) });
-        });
+        }).catch(outError);
       } else {
         out({ ok: true,
           result: serializeResult(
             r === undefined ? globalThis.result : r) });
       }
     } catch (e) {
-      out({ ok: false, error: String((e && e.message) || e || '脚本错误') });
+      outError(e);
     }
   };
 })();

@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.47](v0.0.47.md) | 2026-12-16 | **CMplayer Pro 书源大件**：真 WebView 渲染、startBrowser 真浏览器、漫画/音频/文件/视频类型源 | Pro 分支；产物 `cmplayer-pro-0.0.47-arm64.apk` |
 | [v0.0.46](v0.0.46.md) | 2026-12-16 | **CMplayer Pro 书源登录**：loginUi 表单、浏览器登录取 cookie、loginCheckJs、验证码 | Pro 分支；产物 `cmplayer-pro-0.0.46-arm64.apk` |
 | [v0.0.45](v0.0.45.md) | 2026-12-16 | **CMplayer Pro 字距+书源中件**：阅读字距滑条、精确搜索/伪类/元素对象/持久化/正文插图/字段透传 | Pro 分支；产物 `cmplayer-pro-0.0.45-arm64.apk` |
 | [v0.0.44](v0.0.44.md) | 2026-12-16 | **CMplayer Pro 封面直读+书架多选删除**：私有目录封面不再被网关拦、长按多选本地/在线分别删 | Pro 分支；产物 `cmplayer-pro-0.0.44-arm64.apk` |

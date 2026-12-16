@@ -6,13 +6,16 @@ import 'package:dio/dio.dart';
 import 'package:ds_player/services/book/legado_js.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_state_store.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/txt_codec.dart';
 
-/// 书源网络层：地址后可带 ,{选项JSON}（method/body/headers/charset），
-/// 源 header + putLoginHeader 登录头注入，cookie 走
-/// [LegadoStateStore] 按源落盘的罐（与 JS cookie.* 同一罐：
-/// enabledCookieJar 的源自动收/带，JS 显式 set 的恒带）。
+/// 书源网络层：地址后可带 ,{选项JSON}（method/body/headers/
+/// charset/webView/webJs），源 header + putLoginHeader 登录头
+/// 注入，cookie 走 [LegadoStateStore] 按源落盘的罐（与 JS
+/// cookie.* 同一罐：enabledCookieJar 的源自动收/带，JS 显式
+/// set 的恒带）。选项 webView:true 的地址改走真 WebView 渲染
+/// （[LegadoWebView.render]），渲染失败回落普通直连拉取。
 abstract final class LegadoHttp {
   static final _dio = Dio(
     BaseOptions(
@@ -29,9 +32,8 @@ abstract final class LegadoHttp {
   static final _rateLast = <String, DateTime>{};
   static final _rateChain = <String, Future<void>>{};
 
-  static const _ua =
-      'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+  // 与 WebView 渲染同一 UA，单一来源在 LegadoWebView
+  static const _ua = LegadoWebView.userAgent;
 
   /// 抓取并解码为文本。返回 (文本, 最终地址)。
   static Future<(String, String)> fetch(
@@ -83,6 +85,27 @@ abstract final class LegadoHttp {
           : 'application/x-www-form-urlencoded';
     }
     final charsetName = option['charset']?.toString().toLowerCase() ?? '';
+
+    // webView:true 的源（样本 188 个，含弯引号/单引号写法）：
+    // 页面靠 JS 渲染/过验证，直连拉到的只是空壳，改走真
+    // WebView 渲染，带已组装的头与选项 js/webJs。POST 带
+    // body 的没法靠加载页面复现，仍走直连。渲染失败回落
+    // 下边普通直连，不比以前差。
+    if (isWebViewOption(option) && method == 'GET') {
+      final webJs =
+          (option['webJs'] ?? option['js'])?.toString().trim() ?? '';
+      try {
+        return await LegadoWebView.render(
+          source,
+          url,
+          js: webJs.isEmpty ? null : webJs,
+          headers: headers,
+          timeout: timeout,
+        );
+      } catch (_) {
+        // 渲染超时/无内容：回落直连拉取兜底
+      }
+    }
 
     final resp = await _dio
         .request<List<int>>(
@@ -138,16 +161,49 @@ abstract final class LegadoHttp {
   }
 
   /// 切分地址尾部 ,{选项}（选项可为 JSON5 宽松写法）。
+  ///
+  /// 样本里有弯引号写法（如 webView 选项值用中文弯引号包
+  /// true）和单引号写法，单引号 JSON5 能解、弯引号解不了：
+  /// 先原样解析，失败才把选项段的弯引号归一成直引号重试。
+  /// 只在失败时归一，body 里合法的弯引号内容不被改动。
   static (String, Map<String, dynamic>) splitOption(String urlWithOption) {
     final s = urlWithOption.trim();
     final idx = s.indexOf(',{');
     if (idx < 0) return (s, const {});
     final optRaw = s.substring(idx + 1);
-    final parsed = JsonUtils.parse(optRaw);
+    var parsed = JsonUtils.parse(optRaw);
+    if (parsed is! Map) {
+      final normalized = _normalizeOptionQuotes(optRaw);
+      if (normalized != optRaw) parsed = JsonUtils.parse(normalized);
+    }
     if (parsed is Map) {
       return (s.substring(0, idx), Map<String, dynamic>.from(parsed));
     }
     return (s, const {});
+  }
+
+  /// 选项段弯引号归一：中文弯双引号/弯单引号换成直引号。
+  static String _normalizeOptionQuotes(String optRaw) => optRaw
+      .replaceAll('“', '"')
+      .replaceAll('”', '"')
+      .replaceAll('‘', "'")
+      .replaceAll('’', "'");
+
+  /// 地址选项是否要求 WebView 渲染：webView 为 true、字符串
+  /// true（大小写/弯引号/空格不计）或非零数字都算。
+  static bool isWebViewOption(Map<String, dynamic> option) {
+    final v = option['webView'];
+    if (v == true) return true;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = _normalizeOptionQuotes(v)
+          .replaceAll('"', '')
+          .replaceAll("'", '')
+          .trim()
+          .toLowerCase();
+      return s == 'true' || s == '1';
+    }
+    return false;
   }
 
   static Map<String, String> _sourceHeaders(LegadoSource source) {

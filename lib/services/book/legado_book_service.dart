@@ -6,8 +6,10 @@ import 'package:crypto/crypto.dart' show sha1;
 import 'package:ds_player/services/book/legado_content_image.dart';
 import 'package:ds_player/services/book/legado_http.dart';
 import 'package:ds_player/services/book/legado_js.dart';
+import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/services/book/legado_state_store.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
@@ -217,12 +219,12 @@ abstract final class LegadoBookService {
     return (done, sources.length);
   }
 
-  /// bookUrlPattern 认源：粘贴的书籍地址匹配哪些启用小说源。
-  /// pattern 是正则（Java 式），坏 pattern 跳过不拖垮整批。
+  /// bookUrlPattern 认源：粘贴的书籍地址匹配哪些启用源
+  /// （含漫画/音频/文件/视频）。pattern 是正则（Java 式），
+  /// 坏 pattern 跳过不拖垮整批。
   static List<LegadoBook> matchBookUrl(String url) {
     final out = <LegadoBook>[];
     for (final source in LegadoSourceService.to.enabled) {
-      if (source.type != 0) continue;
       final pattern = source.bookUrlPattern.trim();
       if (pattern.isEmpty) continue;
       try {
@@ -631,9 +633,33 @@ abstract final class LegadoBookService {
     final imageStyle = LegadoContentImage.parseStyle(
       source.rule('ruleContent', 'imageStyle'),
     );
+    // webJs（3 源）：正文要先在 WebView 里跑脚本解密/展开
+    // （如 getDecode 后取内容区 HTML），渲染结果再套正文规则；
+    // 渲染失败回落普通拉取，不把整章打死
+    final webJs = source.rule('ruleContent', 'webJs').trim();
     for (var page = 0; page < 20; page++) {
-      final (text, finalUrl) =
-          await LegadoHttp.fetch(source, url, timeout: _sourceTimeout);
+      var text = '';
+      var finalUrl = url;
+      var rendered = false;
+      if (webJs.isNotEmpty) {
+        try {
+          final (html, renderedUrl) =
+              await LegadoWebView.render(source, url, js: webJs);
+          if (html.trim().isNotEmpty) {
+            text = html;
+            finalUrl = renderedUrl.isNotEmpty ? renderedUrl : url;
+            rendered = true;
+          }
+        } catch (_) {
+          // 渲染失败走下面普通拉取
+        }
+      }
+      if (!rendered) {
+        final fetched =
+            await LegadoHttp.fetch(source, url, timeout: _sourceTimeout);
+        text = fetched.$1;
+        finalUrl = fetched.$2;
+      }
       final ctx = _ctx(source, finalUrl, text, jsVars: {
         'book': _bookJsVars(book),
         'chapter': {
@@ -646,30 +672,62 @@ abstract final class LegadoBookService {
         },
       });
       final rule = source.rule('ruleContent', 'content');
-      if (rule.isEmpty) throw LegadoException('书源没有正文规则');
-      // 正文规则常命中多段（如 //td[@id='text']/p[...] 一百多段），
-      // 全部拼接，只取第一段会只剩简介/标题（0.0.39 定罪修复）；
-      // 嵌套命中（外层容器含内层全文）只留最外层防重复
-      final rawList = await LegadoRule.getStringList(text, rule, ctx);
-      final maximal = rawList.length > 400
-          ? rawList
-          : [
-              for (final v in rawList)
-                if (!rawList.any(
-                    (o) => o.length > v.length && o.contains(v)))
-                  v,
-            ];
-      var content = LegadoRule.htmlToText(
-        maximal.join('\n'),
-        keepImages: true,
-        imageStyle: imageStyle,
-        baseUrl: finalUrl,
-      );
+      if (rule.isEmpty && !rendered) {
+        throw LegadoException('书源没有正文规则');
+      }
+      var content = '';
+      if (rule.isNotEmpty) {
+        // 正文规则常命中多段（如 //td[@id='text']/p[...] 一百多段），
+        // 全部拼接，只取第一段会只剩简介/标题（0.0.39 定罪修复）；
+        // 嵌套命中（外层容器含内层全文）只留最外层防重复
+        final rawList = await LegadoRule.getStringList(text, rule, ctx);
+        final maximal = rawList.length > 400
+            ? rawList
+            : [
+                for (final v in rawList)
+                  if (!rawList.any(
+                      (o) => o.length > v.length && o.contains(v)))
+                    v,
+              ];
+        final raw = maximal.join('\n');
+        // 音频/视频/文件：规则产物常是播放器标签、JSON 或直链，
+        // 先提取媒体地址（相对地址按本页补全），提取到就只留
+        // 地址本身，后续播放/下载不用再猜；提取不到保留原文
+        final media = source.isNovel || source.isComic
+            ? null
+            : extractMediaUrl(raw, type: source.type);
+        content = media != null
+            ? LegadoRule.resolveUrl(finalUrl, media)
+            : LegadoRule.htmlToText(
+                raw,
+                keepImages: true,
+                imageStyle: imageStyle,
+                baseUrl: finalUrl,
+              );
+      }
+      if (content.trim().isEmpty && rendered) {
+        // webJs 渲染后规则取空（或无正文规则）：直接拿
+        // 渲染结果作正文，媒体型同样先提取地址
+        final media = source.isNovel || source.isComic
+            ? null
+            : extractMediaUrl(text, type: source.type);
+        content = media != null
+            ? LegadoRule.resolveUrl(finalUrl, media)
+            : LegadoRule.htmlToText(
+                text,
+                keepImages: true,
+                imageStyle: imageStyle,
+                baseUrl: finalUrl,
+              );
+      }
       final replace = source.rule('ruleContent', 'replaceRegex');
       if (replace.isNotEmpty) {
         try {
           content = await LegadoRule.getString(content, replace, ctx);
         } catch (_) {}
+      }
+      if (source.isComic) {
+        content = _normalizeComicContent(content, imageStyle, finalUrl);
       }
       content =
           LegadoContentImage.normalizeTextImages(content, imageStyle);
@@ -692,6 +750,109 @@ abstract final class LegadoBookService {
       throw LegadoException('正文为空，书源规则可能已失效');
     }
     return joined;
+  }
+
+  /// 漫画正文图片补全：双与号分隔的 pics 列表拆行、整行裸
+  /// 图片地址（无扩展名也认）转图片占位、相对地址按本页补全。
+  /// JSON 图片数组整行同样展开。非图片行原样保留（无图时
+  /// 阅读器回落小说模式还能看文字）。
+  static String _normalizeComicContent(
+    String content,
+    LegadoImageStyle style,
+    String baseUrl,
+  ) {
+    final lines = <String>[];
+    for (final segment in content.split('&&')) {
+      for (final line in segment.split('\n')) {
+        final t = line.trim();
+        if (t.isEmpty || LegadoContentImage.isImageLine(t)) {
+          lines.add(line);
+          continue;
+        }
+        // JSON 数组/对象形态的图片列表整行展开
+        if (t.startsWith('[') || t.startsWith('{')) {
+          final images = extractImageUrls(t);
+          if (images.isNotEmpty) {
+            lines.addAll([
+              for (final u in images)
+                LegadoContentImage.encode(
+                  LegadoRule.resolveUrl(baseUrl, u),
+                  style,
+                ),
+            ]);
+            continue;
+          }
+        }
+        final isBareHttp =
+            (t.startsWith('http://') || t.startsWith('https://')) &&
+                !RegExp(r'\s').hasMatch(t);
+        final isBareRelative = !RegExp(r'\s').hasMatch(t) &&
+            t.contains('/') &&
+            RegExp(
+              r'\.(?:jpe?g|png|gif|webp|bmp|avif)(?:\?\S*)?$',
+              caseSensitive: false,
+            ).hasMatch(t);
+        if (isBareHttp || isBareRelative) {
+          lines.add(LegadoContentImage.encode(
+            LegadoRule.resolveUrl(baseUrl, t),
+            style,
+          ));
+        } else {
+          lines.add(line);
+        }
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /// 文件下载请求头：源 header（JS 形态先求值）+ 登录头 +
+  /// cookie 罐 + Referer，与正文拉取同口径，下载不被防盗链挡。
+  static Future<Map<String, String>> downloadHeaders(
+    LegadoSource source,
+    String url, {
+    String referer = '',
+  }) async {
+    Map<String, String> sourceHeaders;
+    try {
+      sourceHeaders =
+          await LegadoJs.evalHeader(source) ?? _staticHeaders(source);
+    } catch (_) {
+      sourceHeaders = _staticHeaders(source);
+    }
+    final headers = <String, String>{
+      if (referer.isNotEmpty) 'Referer': referer,
+      ...sourceHeaders,
+      ...LegadoStateStore.loginHeaders(source.key),
+    };
+    if (!headers.keys.any((k) => k.toLowerCase() == 'cookie')) {
+      final cookie = LegadoStateStore.cookieForUrl(
+        source.key,
+        url,
+        jarEnabled: source.cookieJar,
+      );
+      if (cookie.isNotEmpty) headers['Cookie'] = cookie;
+    }
+    return headers;
+  }
+
+  static Map<String, String> _staticHeaders(LegadoSource source) {
+    final raw = source.header.trim();
+    if (raw.isEmpty) return const {};
+    final parsed = JsonUtils.parse(raw);
+    if (parsed is Map) {
+      return {
+        for (final e in parsed.entries)
+          e.key.toString(): e.value.toString(),
+      };
+    }
+    final out = <String, String>{};
+    for (final line in raw.split(RegExp(r'[\n;]'))) {
+      final i = line.indexOf(':');
+      if (i > 0) {
+        out[line.substring(0, i).trim()] = line.substring(i + 1).trim();
+      }
+    }
+    return out;
   }
 
   // ===== 入书架 / 章节缓存 / 换源 =====
@@ -725,6 +886,7 @@ abstract final class LegadoBookService {
     await _chaptersFile(key).writeAsString(
       JsonUtils.encode({
         'sourceUrl': book.source.url,
+        'sourceType': book.source.type,
         'bookUrl': book.bookUrl,
         'tocUrl': book.tocUrl,
         'urls': [for (final c in chapters) c.url],
@@ -749,7 +911,11 @@ abstract final class LegadoBookService {
         'legado': true,
         'sourceUrl': book.source.url,
         'sourceName': book.source.name,
+        // 类型随条目落盘：书架打开分发（阅读/详情）与
+        // 阅读器漫画判定都靠它，源删了也知道原本是什么
+        'sourceType': book.source.type,
         'bookUrl': book.bookUrl,
+        'tocUrl': book.tocUrl,
         'downloadUrls': book.downloadUrls,
         'canReName': book.canReName,
       },
@@ -761,6 +927,7 @@ abstract final class LegadoBookService {
           : (existing?.vodPic ?? ''),
       author: book.author,
       kind: ShelfKind.legado,
+      sourceKind: book.source.sourceKindKey,
       chapterTotal: chapters.length,
       lineIndex: 0,
       chapterStatus: statuses,
@@ -851,13 +1018,30 @@ abstract final class LegadoBookService {
     return content;
   }
 
-  /// 换源候选：其它启用源搜同名书，作者相符优先。
+  /// 旧条目的书源类型：site.sourceType 优先，旧数据按
+  /// sourceKind 形态键回推，都没有按小说。
+  static int shelfSourceType(NovelShelfItem item) {
+    final raw = item.site['sourceType'];
+    final n = raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+    if (n != null && n >= 0 && n <= 4) return n;
+    return switch (item.sourceKind) {
+      'audio' => 1,
+      'comic' => 2,
+      'file' => 3,
+      'video' => 4,
+      _ => 0,
+    };
+  }
+
+  /// 换源候选：其它启用源搜同名书，只认同类型源
+  /// （漫画换漫画、音频换音频，不串形态），作者相符优先。
   static Future<List<LegadoBook>> switchCandidates(
     NovelShelfItem item, {
     required bool Function() isCancelled,
     required void Function(List<LegadoBook> books) onBatch,
   }) async {
     final currentSourceUrl = item.site['sourceUrl']?.toString() ?? '';
+    final wantType = shelfSourceType(item);
     final found = <LegadoBook>[];
     await searchAll(
       item.vodName,
@@ -865,6 +1049,7 @@ abstract final class LegadoBookService {
       onProgress: (_, _) {},
       onBatch: (books) {
         final matched = books.where((b) {
+          if (b.source.type != wantType) return false;
           if (b.source.url == currentSourceUrl) return false;
           if (b.name.trim() != item.vodName.trim()) return false;
           if (item.author.isEmpty || b.author.isEmpty) return true;
@@ -886,8 +1071,16 @@ abstract final class LegadoBookService {
     LegadoBook candidate,
   ) async {
     final book = await fetchInfo(candidate);
-    final chapters = await fetchToc(book);
-    final chapter = old.lastReadChapter.clamp(0, chapters.length - 1);
+    // 文件源可能无目录只有下载地址，目录拉不到不挡换源
+    var chapters = const <LegadoChapter>[];
+    try {
+      chapters = await fetchToc(book);
+    } catch (_) {
+      if (!(book.isFile && book.downloadUrls.isNotEmpty)) rethrow;
+    }
+    final chapter = chapters.isEmpty
+        ? 0
+        : old.lastReadChapter.clamp(0, chapters.length - 1);
     final item = await addToShelf(
       book,
       chapters,

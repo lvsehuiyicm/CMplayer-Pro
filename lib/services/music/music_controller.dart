@@ -6,6 +6,11 @@ import 'dart:ui' show Rect;
 import 'package:ds_player/models/common/play_repeat_mode.dart';
 import 'package:ds_player/models/t4/t4.dart';
 import 'package:ds_player/router/app_pages.dart';
+import 'package:ds_player/services/book/legado_book_service.dart';
+import 'package:ds_player/services/book/legado_media.dart';
+import 'package:ds_player/services/book/legado_models.dart';
+import 'package:ds_player/services/book/legado_rule.dart';
+import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/image_cache.dart';
 import 'package:ds_player/services/site/local_source_limits.dart';
 import 'package:ds_player/services/music/media_notif.dart';
@@ -23,6 +28,7 @@ import 'package:ds_player/services/music/music_widget_spec.dart';
 import 'package:ds_player/services/t4/play_resolver.dart';
 import 'package:ds_player/services/t4/t4_client.dart';
 import 'package:ds_player/services/media/traffic_stat.dart';
+import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart' show IconData, Icons;
@@ -433,9 +439,10 @@ class MusicController extends GetxService {
         final deadTrack = track.asDead;
         _q.tracks[_q.index] = deadTrack;
         queue[_q.index] = deadTrack;
-        SmartDialog.showToast(track.lxInfo != null
-            ? '「${track.title}」解析失败，已跳过'
-            : '「${track.title}」不是音频直链，已跳过');
+        SmartDialog.showToast(
+            track.lxInfo != null || track.siteKey == 'legado'
+                ? '「${track.title}」解析失败，已跳过'
+                : '「${track.title}」不是音频直链，已跳过');
         _errorStreak++;
         if (_errorStreak >= 3 || _errorStreak >= queue.length) {
           await _setStopped('连续 $_errorStreak 首播放失败，已停止播放');
@@ -503,6 +510,10 @@ class MusicController extends GetxService {
     // 顺序/循环/随机都作用在整列上）；失败返回 null 走置灰跳过
     final lx = track.lxInfo;
     if (lx != null) return _resolveLxPending(track, lx, seq);
+    // 书源音频占位轨：播到本轨才按章地址抓正文提取直链
+    if (track.siteKey == 'legado') {
+      return _resolveLegadoPending(track, seq);
+    }
     try {
       final site = T4Site(
         key: track.siteKey ?? '',
@@ -567,6 +578,56 @@ class MusicController extends GetxService {
       return null;
     } catch (e) {
       debugPrint('[DSDEBUG] music resolve error: $e');
+      return null;
+    }
+  }
+
+  /// 书源音频占位轨懒解析：resolveUrl 是入队时存的 JSON
+  /// （sourceUrl/bookUrl/tocUrl/chapterUrl/title/index），
+  /// 按 sourceUrl 找源、抓该章正文、提取音频直链回填。
+  /// 找不到源/取不到直链返回 null，走置灰跳过逻辑。
+  Future<MusicTrack?> _resolveLegadoPending(
+      MusicTrack track, int seq) async {
+    try {
+      final meta = JsonUtils.parseMap(track.resolveUrl ?? '');
+      if (meta == null) return null;
+      final sourceUrl = meta['sourceUrl']?.toString() ?? '';
+      final chapterUrl = meta['chapterUrl']?.toString() ?? '';
+      if (sourceUrl.isEmpty || chapterUrl.isEmpty) return null;
+      await LegadoSourceService.to.ensureLoaded();
+      final source = LegadoSourceService.to.byUrl(sourceUrl);
+      if (source == null) return null;
+      final book = LegadoBook(
+        source: source,
+        name: track.vodName ?? '',
+        coverUrl: track.cover ?? '',
+        bookUrl: meta['bookUrl']?.toString() ?? '',
+        tocUrl: meta['tocUrl']?.toString() ?? '',
+      );
+      final chapter = LegadoChapter(
+        title: meta['title']?.toString() ?? track.title,
+        url: chapterUrl,
+      );
+      final index = (meta['index'] as num?)?.toInt() ??
+          track.episodeIndex ??
+          0;
+      final content = await LegadoBookService.fetchContent(
+        source,
+        book,
+        chapter,
+        index,
+      );
+      if (seq != _resolveSeq) return null;
+      final media = extractMediaUrl(content, type: 1);
+      if (media == null || media.isEmpty) return null;
+      final url = LegadoRule.resolveUrl(chapterUrl, media);
+      return track.resolved(
+        url: url,
+        headers: {'Referer': chapterUrl},
+        audioExt: musicAudioExtOf(url) ?? '',
+      );
+    } catch (e) {
+      debugPrint('[DSDEBUG] legado music resolve error: $e');
       return null;
     }
   }

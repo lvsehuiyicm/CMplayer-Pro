@@ -4,6 +4,8 @@ import 'package:collection/collection.dart' show IterableExtension;
 import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
+import 'package:ds_player/services/book/legado_content_image.dart';
+import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
@@ -23,8 +25,11 @@ class _CheckResult {
 
 /// 书源校验（xu 2026-12-15 定、12-16 升级全链路）：把全部
 /// 书源逐个真测一遍——搜书（都市无果换修仙）/发现首分类
-/// → 第一本详情 → 目录至少 3 章 → 正文至少 200 字，全通
-/// 才算可用（能搜不能读的源也测出来）。并发限流 + 单源
+/// → 第一本详情 → 目录（小说至少 3 章、其余至少 1 章，
+/// 文件源无目录但有下载地址也算过）→ 正文按类型判定
+/// （小说至少 200 字、漫画至少 1 张图、音频/视频提取到
+/// 媒体地址或正文非空、文件有下载地址或正文非空），
+/// 全通才算可用（能搜不能读的源也测出来）。并发限流 + 单源
 /// 总超时，进度实时显示。测完列出不可用源，删除与否由
 /// 用户点选（删选中 / 删全部不可用 / 保留），不自动删。
 class BookSourceCheckPage extends StatefulWidget {
@@ -103,8 +108,8 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     });
   }
 
-  /// 真测一个源（全链路）：搜书/发现 → 详情 → 目录 ≥3 章
-  /// → 正文 ≥200 字，全通才可用。原因按阶段写清（搜索/
+  /// 真测一个源（全链路）：搜书/发现 → 详情 → 目录 →
+  /// 正文按类型判定，全通才可用。原因按阶段写清（搜索/
   /// 发现/详情/目录/正文哪一步断的），供用户判断删不删。
   Future<_CheckResult> _checkOne(LegadoSource source) async {
     final watch = Stopwatch()..start();
@@ -112,7 +117,6 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
         _CheckResult(source, ok, reason, watch.elapsedMilliseconds);
     var stage = '搜索';
     try {
-      if (source.type != 0) return done(false, '非小说源');
       return await _checkChain(source, (v) => stage = v)
           .timeout(_totalTimeout)
           .then((reason) => done(reason == null, reason ?? '全链路通'))
@@ -166,16 +170,26 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     // 2 详情
     setStage('详情');
     await LegadoBookService.fetchInfo(book).timeout(_stageTimeout);
-    // 3 目录至少 3 章（卷不算）
+    // 3 目录：小说至少 3 章、其余类型至少 1 章（卷不算）；
+    // 文件源无目录但详情有下载地址，直接算全链路通
     setStage('目录');
-    final chapters =
-        await LegadoBookService.fetchToc(book).timeout(_stageTimeout);
-    final readable = chapters.where((c) => !c.isVolume).toList();
-    if (readable.length < 3) {
+    var readable = const <LegadoChapter>[];
+    try {
+      final chapters =
+          await LegadoBookService.fetchToc(book).timeout(_stageTimeout);
+      readable = chapters.where((c) => !c.isVolume).toList();
+    } catch (_) {
+      if (source.isFile && book.downloadUrls.isNotEmpty) return null;
+      rethrow;
+    }
+    final minChapters = source.isNovel ? 3 : 1;
+    if (readable.length < minChapters) {
+      if (source.isFile && book.downloadUrls.isNotEmpty) return null;
       return '目录只有 ${readable.length} 章';
     }
-    // 4 正文：试多章（首章常是公告/序章），任一章 ≥200 字
+    // 4 正文按类型判定：试多章（首章常是公告/序章），任一章过
     setStage('正文');
+    if (source.isFile && book.downloadUrls.isNotEmpty) return null;
     final tries = <int>{
       0,
       1,
@@ -183,6 +197,7 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
       readable.length ~/ 2,
     }.where((i) => i < readable.length);
     var best = 0;
+    var sawContent = false;
     for (final i in tries) {
       try {
         final text = await LegadoBookService.fetchContent(
@@ -191,13 +206,34 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
           readable[i],
           i,
         ).timeout(_stageTimeout);
-        final len = text.replaceAll(RegExp(r'\s'), '').length;
-        if (len > best) best = len;
-        if (len >= 200) return null;
+        if (text.trim().isNotEmpty) sawContent = true;
+        if (source.isComic) {
+          if (extractImageUrls(text).isNotEmpty) return null;
+        } else if (source.isAudio || source.isVideo) {
+          // 提取到媒体地址算通；正文非空也算（脚本打开播放
+          // 页那类正文里没有直链，不能误判不可用）
+          if (extractMediaUrl(text, type: source.type) != null ||
+              LegadoContentImage.strip(text).trim().isNotEmpty) {
+            return null;
+          }
+        } else if (source.isFile) {
+          if (extractMediaUrl(text, type: source.type) != null ||
+              text.trim().isNotEmpty) {
+            return null;
+          }
+        } else {
+          final len = LegadoContentImage.strip(text)
+              .replaceAll(RegExp(r'\s'), '')
+              .length;
+          if (len > best) best = len;
+          if (len >= 200) return null;
+        }
       } catch (_) {
         // 这章拉不到换下一章试，全试完再判
       }
     }
+    if (source.isComic) return sawContent ? '正文无图片' : '正文为空';
+    if (!source.isNovel) return sawContent ? '正文无媒体地址' : '正文为空';
     return best == 0 ? '正文为空' : '正文太短（最长 $best 字）';
   }
 

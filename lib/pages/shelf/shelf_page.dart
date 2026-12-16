@@ -26,6 +26,9 @@ import 'package:ds_player/services/infra/path_picker.dart';
 import 'package:ds_player/services/infra/storage_permission.dart';
 import 'package:ds_player/services/media/image_cache.dart';
 import 'package:ds_player/services/book/book_cover_service.dart';
+import 'package:ds_player/services/book/legado_book_service.dart';
+import 'package:ds_player/services/book/legado_models.dart';
+import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/media/txt_export.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
@@ -1184,7 +1187,15 @@ class _ShelfPageState extends State<ShelfPage> {
       return '$fmt · ${item.chapterTotal} 章';
     }
     if (item.kind == ShelfKind.legado) {
-      return '${item.site['sourceName'] ?? '书源'} · ${item.chapterTotal} 章';
+      final type = LegadoBookService.shelfSourceType(item);
+      final label = switch (type) {
+        1 => '音频 · ',
+        2 => '漫画 · ',
+        3 => '文件 · ',
+        4 => '视频 · ',
+        _ => '',
+      };
+      return '$label${item.site['sourceName'] ?? '书源'} · ${item.chapterTotal} 章';
     }
     return '已下 ${item.doneCount}/${item.chapterTotal}';
   }
@@ -1212,6 +1223,15 @@ class _ShelfPageState extends State<ShelfPage> {
   /// [autoReader]：直接点击=true（解析完成后自动跳全屏阅读）；长按菜单
   /// 「去下载（选章）」=false（去详情是为了选章下载，不是阅读）
   void _openBook(NovelShelfItem item, {bool autoReader = true}) {
+    // 书源音频/视频/文件条目：回详情页听/看/下载，
+    // 小说/漫画走阅读器（离线章漫画判定在阅读控制器）
+    if (item.kind == ShelfKind.legado) {
+      final type = LegadoBookService.shelfSourceType(item);
+      if (type == 1 || type == 3 || type == 4) {
+        unawaited(_openLegadoInfo(item));
+        return;
+      }
+    }
     if (item.kind == ShelfKind.online && item.doneCount == 0) {
       final siteKey = item.site['key']?.toString() ?? '';
       if (siteKey.isEmpty) {
@@ -1234,6 +1254,33 @@ class _ShelfPageState extends State<ShelfPage> {
       return;
     }
     _openOffline(item);
+  }
+
+  /// 书源非小说条目打开：按 site 里的 sourceUrl/bookUrl
+  /// 重建书籍跳详情页；原书源已删则提示，不进死页。
+  Future<void> _openLegadoInfo(NovelShelfItem item) async {
+    await LegadoSourceService.to.ensureLoaded();
+    if (!mounted) return;
+    final sourceUrl = item.site['sourceUrl']?.toString() ?? '';
+    final source = LegadoSourceService.to.byUrl(sourceUrl);
+    if (source == null) {
+      SmartDialog.showToast('原书源已被删除，请重新导入书源或换源');
+      return;
+    }
+    final book = LegadoBook(
+      source: source,
+      name: item.vodName,
+      author: item.author,
+      coverUrl: item.vodPic,
+      bookUrl: item.site['bookUrl']?.toString() ?? item.vodId,
+      tocUrl: item.site['tocUrl']?.toString() ?? '',
+      downloadUrls: (item.site['downloadUrls'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      canReName: item.site['canReName'] == true,
+    );
+    goInstant(() => BookInfoPage(book: book));
   }
 
   /// 长按菜单（按条目类型分组动作）

@@ -48,8 +48,9 @@ class LegadoSourceService extends GetxService {
   List<LegadoSource> get enabled =>
       sources.where((s) => s.enabled).toList();
 
+  /// 可搜索源（含小说/音频/漫画/文件/视频全部类型，排序不变）
   List<LegadoSource> get searchable =>
-      enabled.where((s) => s.searchable && s.type == 0).toList()
+      enabled.where((s) => s.searchable).toList()
         ..sort((a, b) {
           final w = b.weight.compareTo(a.weight);
           return w != 0 ? w : a.customOrder.compareTo(b.customOrder);

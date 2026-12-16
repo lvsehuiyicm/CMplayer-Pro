@@ -1,0 +1,179 @@
+import 'package:ds_player/services/book/legado_content_image.dart';
+import 'package:ds_player/services/book/legado_media.dart';
+import 'package:ds_player/services/book/legado_models.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('extractMediaUrl 音频', () {
+    test('裸直链（无扩展名也认）', () {
+      expect(
+        extractMediaUrl('https://cdn.example.com/play?id=42', type: 1),
+        'https://cdn.example.com/play?id=42',
+      );
+    });
+
+    test('JSON 字段 url/path/src', () {
+      expect(
+        extractMediaUrl('{"url":"https://a.com/1.mp3","title":"x"}',
+            type: 1),
+        'https://a.com/1.mp3',
+      );
+      expect(
+        extractMediaUrl('{"data":{"path":"/audio/2.m4a"}}', type: 1),
+        '/audio/2.m4a',
+      );
+      expect(
+        extractMediaUrl('{"src":"https://a.com/stream"}', type: 1),
+        'https://a.com/stream',
+      );
+    });
+
+    test('文本中首个音频后缀地址，图片占位不误认', () {
+      final placeholder = LegadoContentImage.encode(
+        'https://a.com/cover.jpg',
+        LegadoImageStyle.standard,
+      );
+      expect(
+        extractMediaUrl(
+          '$placeholder\n播放地址 https://a.com/x.flac?sign=1 请收听',
+          type: 1,
+        ),
+        'https://a.com/x.flac?sign=1',
+      );
+    });
+
+    test('播放器标签 src', () {
+      expect(
+        extractMediaUrl(
+          '<audio controls src="https://a.com/live"></audio>',
+          type: 1,
+        ),
+        'https://a.com/live',
+      );
+    });
+
+    test('无地址返回 null', () {
+      expect(extractMediaUrl('本章暂无音频', type: 1), isNull);
+      expect(extractMediaUrl('', type: 1), isNull);
+    });
+  });
+
+  group('extractMediaUrl 视频/文件', () {
+    test('视频 m3u8/mp4 埋在脚本片段里', () {
+      expect(
+        extractMediaUrl(
+          "var player = {url: 'https://a.com/v/index.m3u8'};",
+          type: 4,
+        ),
+        'https://a.com/v/index.m3u8',
+      );
+      expect(
+        extractMediaUrl('{"playUrl":"https://a.com/v.mp4"}', type: 4),
+        'https://a.com/v.mp4',
+      );
+    });
+
+    test('文件下载地址与相对路径', () {
+      expect(
+        extractMediaUrl('下载：https://a.com/book.epub', type: 3),
+        'https://a.com/book.epub',
+      );
+      expect(
+        extractMediaUrl('{"downloadUrls":["/files/a.zip"]}', type: 3),
+        '/files/a.zip',
+      );
+      expect(
+        extractMediaUrl('https://a.com/get?id=9', type: 3),
+        'https://a.com/get?id=9',
+      );
+    });
+
+    test('音频类型不认视频后缀文本', () {
+      expect(
+        extractMediaUrl('预告 https://a.com/v.mp4', type: 1),
+        isNull,
+      );
+    });
+  });
+
+  group('extractImageUrls 漫画', () {
+    test('占位行', () {
+      final a = LegadoContentImage.encode(
+        'https://a.com/1.jpg',
+        LegadoImageStyle.full,
+      );
+      final b = LegadoContentImage.encode(
+        'https://a.com/2',
+        LegadoImageStyle.full,
+      );
+      expect(extractImageUrls('$a\n$b'), [
+        'https://a.com/1.jpg',
+        'https://a.com/2',
+      ]);
+    });
+
+    test('图片标签懒加载属性优先', () {
+      expect(
+        extractImageUrls(
+          '<p><img src="https://a.com/loading.gif" '
+          'data-src="https://a.com/1.jpg"></p>'
+          '<img src="https://a.com/2.png">',
+        ),
+        ['https://a.com/1.jpg', 'https://a.com/2.png'],
+      );
+    });
+
+    test('双与号分隔与裸地址行（无扩展名也认）', () {
+      expect(
+        extractImageUrls(
+          'https://a.com/p1&&https://a.com/p2.jpg&&https://a.com/p1',
+        ),
+        ['https://a.com/p1', 'https://a.com/p2.jpg'],
+      );
+      expect(
+        extractImageUrls('https://a.com/x\nhttps://a.com/y.webp'),
+        ['https://a.com/x', 'https://a.com/y.webp'],
+      );
+    });
+
+    test('JSON 数组与 pics 字段', () {
+      expect(
+        extractImageUrls('["https://a.com/1.jpg","https://a.com/2"]'),
+        ['https://a.com/1.jpg', 'https://a.com/2'],
+      );
+      expect(
+        extractImageUrls(
+          '{"pics":["https://a.com/1.jpg"],"cover":"https://a.com/c.jpg"}',
+        ),
+        ['https://a.com/1.jpg'],
+      );
+    });
+
+    test('纯文本无图返回空', () {
+      expect(extractImageUrls('这一话暂未更新'), isEmpty);
+    });
+  });
+
+  group('LegadoSource 类型', () {
+    LegadoSource src(Object? type) => LegadoSource({
+          'bookSourceName': '源',
+          'bookSourceUrl': 'https://a.com',
+          if (type != null) 'bookSourceType': type,
+        });
+
+    test('五种类型标签与形态键', () {
+      expect(src(0).typeLabel, '小说');
+      expect(src(1).isAudio, isTrue);
+      expect(src(2).typeLabel, '漫画');
+      expect(src(2).sourceKindKey, 'comic');
+      expect(src(3).isFile, isTrue);
+      expect(src(4).sourceKindKey, 'video');
+    });
+
+    test('字符串数字与未知值容错', () {
+      expect(src('2').type, 2);
+      expect(src(9).type, 0);
+      expect(src(null).type, 0);
+    });
+  });
+}

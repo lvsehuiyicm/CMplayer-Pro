@@ -138,11 +138,18 @@ class BookResultTile extends StatelessWidget {
           child: BookCover(coverUrl: book.coverUrl, title: book.name),
         ),
       ),
-      title: Text(
-        book.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 15, color: BookTheme.text1),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              book.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15, color: BookTheme.text1),
+            ),
+          ),
+          BookTypeBadge(source: book.source),
+        ],
       ),
       subtitle: Text(
         book.intro.isNotEmpty ? '$sub\n${book.intro}' : sub,
@@ -152,6 +159,31 @@ class BookResultTile extends StatelessWidget {
       ),
       isThreeLine: book.intro.isNotEmpty,
       onTap: () => goInstant(() => BookInfoPage(book: book)),
+    );
+  }
+}
+
+/// 非小说类型徽标（漫画/音频/文件/视频）：小说不显示，
+/// 搜索/发现/详情共用，一眼分清点开是读、听、看还是下载。
+class BookTypeBadge extends StatelessWidget {
+  const BookTypeBadge({super.key, required this.source});
+
+  final LegadoSource source;
+
+  @override
+  Widget build(BuildContext context) {
+    if (source.isNovel) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.only(left: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        border: Border.all(color: BookTheme.text3),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        source.typeLabel,
+        style: TextStyle(fontSize: 10, color: BookTheme.text3),
+      ),
     );
   }
 }

@@ -404,6 +404,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                         maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text(
                       [
+                        if (!s.isNovel) s.typeLabel,
                         if (s.group.isNotEmpty) s.group,
                         if (s.hasLogin)
                           LegadoLoginService.hasLoginState(s)

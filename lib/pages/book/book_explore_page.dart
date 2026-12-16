@@ -32,9 +32,9 @@ class _BookExplorePageState extends State<BookExplorePage> {
   final _cache = <String, List<LegadoExploreItem>>{};
   final _searchCtrl = TextEditingController();
 
-  List<LegadoSource> get _explorable => LegadoSourceService.to.enabled
-      .where((s) => s.explorable && s.type == 0)
-      .toList();
+  // 发现含全部类型源（漫画/音频/文件/视频行带类型徽标）
+  List<LegadoSource> get _explorable =>
+      LegadoSourceService.to.enabled.where((s) => s.explorable).toList();
 
   @override
   void initState() {
@@ -269,14 +269,21 @@ class _BookExplorePageState extends State<BookExplorePage> {
                         return Column(
                           children: [
                             ListTile(
-                              title: Text(
-                                source.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  color: BookTheme.text1,
-                                ),
+                              title: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      source.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        color: BookTheme.text1,
+                                      ),
+                                    ),
+                                  ),
+                                  BookTypeBadge(source: source),
+                                ],
                               ),
                               subtitle: source.group.isEmpty
                                   ? null

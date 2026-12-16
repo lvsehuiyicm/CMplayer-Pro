@@ -1,5 +1,7 @@
 import 'dart:async' show unawaited;
+import 'dart:io' show Directory, File;
 
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
@@ -13,11 +15,18 @@ import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/book/book_cover_service.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
+import 'package:ds_player/services/book/legado_http.dart';
+import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
+import 'package:ds_player/services/music/music_controller.dart';
+import 'package:ds_player/services/music/music_track.dart';
+import 'package:ds_player/utils/json_utils.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 /// 书籍详情：信息 + 目录，加入书架/开始阅读/换源。
 class BookInfoPage extends StatefulWidget {
@@ -68,7 +77,14 @@ class _BookInfoPageState extends State<BookInfoPage> {
           if (url.isNotEmpty && mounted) setState(() {});
         }));
       }
-      final chapters = await LegadoBookService.fetchToc(book);
+      // 文件源可能无目录只有下载地址：目录拉不到不挡详情，
+      // 下载地址照常展示下载
+      var chapters = const <LegadoChapter>[];
+      try {
+        chapters = await LegadoBookService.fetchToc(book);
+      } catch (_) {
+        if (!(book.isFile && book.downloadUrls.isNotEmpty)) rethrow;
+      }
       _chapters.assignAll(chapters);
       _shelfItem =
           NovelDownloadService.to.items[LegadoBookService.shelfKeyOf(book)];
@@ -80,7 +96,11 @@ class _BookInfoPageState extends State<BookInfoPage> {
   }
 
   Future<NovelShelfItem?> _ensureShelf() async {
-    if (_chapters.isEmpty) return null;
+    // 文件源无目录但有下载地址也能入架（书架点开回详情下载）
+    if (_chapters.isEmpty &&
+        !(book.isFile && book.downloadUrls.isNotEmpty)) {
+      return null;
+    }
     if (widget.switchFrom != null) {
       final item =
           await LegadoBookService.switchSource(widget.switchFrom!, book);
@@ -89,6 +109,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
     }
     final item = await LegadoBookService.addToShelf(book, _chapters);
     _shelfItem = item;
+    if (mounted) setState(() {});
     return item;
   }
 
@@ -105,6 +126,247 @@ class _BookInfoPageState extends State<BookInfoPage> {
       () => const NovelReaderPage(),
       name: Routes.reader,
     );
+  }
+
+  /// 章节点按分发：小说/漫画进阅读器，音频建队列听，
+  /// 视频提取地址后浏览器打开播，文件提取地址下载。
+  Future<void> _openChapter(int chapter) async {
+    if (book.isAudio) {
+      await _openAudio(chapter);
+    } else if (book.isVideo) {
+      await _openVideo(chapter);
+    } else if (book.isFile) {
+      await _downloadChapter(chapter);
+    } else {
+      await _openReader(chapter);
+    }
+  }
+
+  /// 主按钮：按类型走对应入口；文件优先下载详情下载地址，
+  /// 没有下载地址才下当前章。
+  Future<void> _primaryAction() async {
+    if (book.isFile && book.downloadUrls.isNotEmpty) {
+      await _ensureShelf();
+      await _downloadFile(book.downloadUrls.first, book.name);
+      return;
+    }
+    if (_chapters.isEmpty) return;
+    final chapter =
+        (_shelfItem?.lastReadChapter ?? 0).clamp(0, _chapters.length - 1);
+    await _openChapter(chapter);
+  }
+
+  String get _primaryLabel {
+    final resume = _shelfItem != null;
+    return switch (book.type) {
+      1 => resume ? '继续听' : '开始听',
+      2 => resume ? '继续看' : '开始看',
+      3 => '下载文件',
+      4 => resume ? '继续看' : '开始看',
+      _ => resume ? '继续阅读' : '开始阅读',
+    };
+  }
+
+  bool get _primaryEnabled =>
+      _chapters.isNotEmpty ||
+      (book.isFile && book.downloadUrls.isNotEmpty);
+
+  /// 音频：全部章节建成懒解析队列，从点选章起播。
+  /// 播到哪章才抓哪章正文提取直链（MusicController
+  /// 的 legado 分支），整本入队不打请求风暴。
+  Future<void> _openAudio(int chapter) async {
+    final item = await _ensureShelf();
+    if (item == null || !mounted) return;
+    NovelDownloadService.to.updateReadProgress(item.key, chapter, 0);
+    final tracks = <MusicTrack>[];
+    var startIndex = 0;
+    for (var i = 0; i < _chapters.length; i++) {
+      final c = _chapters[i];
+      if (c.isVolume) continue;
+      if (i == chapter) startIndex = tracks.length;
+      tracks.add(MusicTrack(
+        id: musicTrackId('${book.bookUrl}|$i|${c.url}'),
+        url: c.url,
+        title: c.title,
+        artist: '${book.name} · ${book.sourceName}',
+        cover: book.coverUrl.isEmpty ? null : book.coverUrl,
+        episodeIndex: i,
+        siteKey: 'legado',
+        siteName: book.sourceName,
+        vodName: book.name,
+        resolveUrl: JsonUtils.encode({
+          'sourceUrl': book.source.url,
+          'bookUrl': book.bookUrl,
+          'tocUrl': book.tocUrl,
+          'chapterUrl': c.url,
+          'title': c.title,
+          'index': i,
+        }),
+        pending: PendingResolve(url: c.url),
+      ));
+    }
+    if (tracks.isEmpty) {
+      SmartDialog.showToast('目录里没有可播放的章节');
+      return;
+    }
+    SmartDialog.showToast('开始播放「${_chapters[chapter].title}」');
+    await MusicController.to.openFromTracks(
+      tracks,
+      startIndex: startIndex,
+    );
+  }
+
+  /// 视频：抓正文提取播放地址，浏览器打开播。
+  /// 脚本里 startBrowser 已由宿主打开的那类正文里没有
+  /// 直链，提取不到时只提示已尝试，不重复弹错。
+  Future<void> _openVideo(int chapter) async {
+    final item = await _ensureShelf();
+    if (item == null || !mounted) return;
+    NovelDownloadService.to.updateReadProgress(item.key, chapter, 0);
+    final c = _chapters[chapter];
+    SmartDialog.showToast('正在打开「${c.title}」…');
+    String content;
+    try {
+      content = await LegadoBookService.fetchContent(
+        book.source,
+        book,
+        c,
+        chapter,
+      );
+    } catch (e) {
+      SmartDialog.showToast('打开失败：$e');
+      return;
+    }
+    final url = extractMediaUrl(content, type: 4);
+    if (url != null && url.isNotEmpty) {
+      await LegadoWebView.openBrowser(
+        book.source,
+        url,
+        title: '${book.name} · ${c.title}',
+      );
+    } else if (content.trim().isNotEmpty) {
+      SmartDialog.showToast('已尝试打开，若未弹出播放页则是正文无播放地址');
+    } else {
+      SmartDialog.showToast('正文无播放地址');
+    }
+  }
+
+  /// 文件章：抓正文提取下载地址后下载；提取不到时
+  /// 章地址本身像文件直链就直接下章地址。
+  Future<void> _downloadChapter(int chapter) async {
+    await _ensureShelf();
+    final c = _chapters[chapter];
+    String? url;
+    try {
+      final content = await LegadoBookService.fetchContent(
+        book.source,
+        book,
+        c,
+        chapter,
+      );
+      url = extractMediaUrl(content, type: 3);
+    } catch (_) {
+      url = null;
+    }
+    // 章地址本身带文件后缀才当直链兜底，普通网页地址不下
+    if (url == null &&
+        RegExp(
+          r'\.(?:txt|epub|mobi|azw3|pdf|zip|rar|7z|cbz|cbr)(?:\?\S*)?$',
+          caseSensitive: false,
+        ).hasMatch(c.url.trim())) {
+      url = c.url.trim();
+    }
+    if (url == null || url.isEmpty) {
+      SmartDialog.showToast('正文无下载地址');
+      return;
+    }
+    await _downloadFile(url, c.title, referer: c.url);
+  }
+
+  final _downloading = <String>{};
+
+  /// 下载文件到书籍下载目录（Pref.bookDownloadDir 自选目录
+  /// 优先，未选走应用目录，NovelDownloadService 统一口径），
+  /// 带源 headers/cookie，进度与完成路径 toast 提示。
+  Future<void> _downloadFile(
+    String rawUrl,
+    String title, {
+    String referer = '',
+  }) async {
+    final (url, option) = LegadoHttp.splitOption(rawUrl);
+    if (!_downloading.add(url)) {
+      SmartDialog.showToast('正在下载中');
+      return;
+    }
+    try {
+      final dir = Directory(NovelDownloadService.downloadRootPath);
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final savePath = p.join(dir.path, _downloadFileName(url, title));
+      final headers = await LegadoBookService.downloadHeaders(
+        book.source,
+        url,
+        referer: referer.isNotEmpty ? referer : book.bookUrl,
+      );
+      final optHeaders = option['headers'];
+      if (optHeaders is Map) {
+        optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
+      }
+      SmartDialog.showToast('开始下载「$title」');
+      var lastBucket = -1;
+      await Dio().download(
+        url,
+        savePath,
+        options: Options(headers: headers),
+        onReceiveProgress: (received, total) {
+          if (total <= 0) return;
+          final bucket = received * 10 ~/ total;
+          if (bucket != lastBucket && bucket < 10) {
+            lastBucket = bucket;
+            SmartDialog.showToast('下载中 ${bucket * 10}%');
+          }
+        },
+      );
+      SmartDialog.showToast('下载完成：$savePath');
+    } catch (e) {
+      SmartDialog.showToast('下载失败：$e');
+    } finally {
+      _downloading.remove(url);
+    }
+  }
+
+  /// 下载文件名：地址尾段优先（带扩展名），没有就用
+  /// 书名/章名拼地址扩展名；非法字符清洗，重名加序号。
+  String _downloadFileName(String url, String title) {
+    String clean(String s) =>
+        s.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+    var name = '';
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.pathSegments.isNotEmpty) {
+      try {
+        name = clean(Uri.decodeComponent(uri.pathSegments.last));
+      } catch (_) {
+        name = clean(uri.pathSegments.last);
+      }
+    }
+    if (name.isEmpty || !name.contains('.')) {
+      final ext = name.contains('.') ? p.extension(name) : '';
+      final base = clean(title.isEmpty ? book.name : title);
+      name = ext.isNotEmpty ? '$base$ext' : base;
+      if (!name.contains('.')) {
+        final urlExt = uri == null ? '' : p.extension(uri.path);
+        if (urlExt.isNotEmpty) name = '$name$urlExt';
+      }
+    }
+    if (name.isEmpty) name = 'download';
+    final dir = NovelDownloadService.downloadRootPath;
+    var candidate = name;
+    var n = 1;
+    while (File(p.join(dir, candidate)).existsSync()) {
+      candidate =
+          '${p.basenameWithoutExtension(name)} ($n)${p.extension(name)}';
+      n++;
+    }
+    return candidate;
   }
 
   Future<void> _addShelf() async {
@@ -252,6 +514,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
                                       fontWeight: FontWeight.w600,
                                       color: BookTheme.text1)),
                             ),
+                            BookTypeBadge(source: book.source),
                             if (book.canReName)
                               IconButton(
                                 icon: const Icon(Icons.edit_outlined,
@@ -302,7 +565,8 @@ class _BookInfoPageState extends State<BookInfoPage> {
                       fontSize: 13, height: 1.5, color: BookTheme.text2),
                 ),
               ),
-            // downloadUrls 透传：文件类源下载地址，点按复制
+            // downloadUrls 透传：文件类源下载地址，
+            // 点按下载、长按复制
             if (book.downloadUrls.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -316,18 +580,31 @@ class _BookInfoPageState extends State<BookInfoPage> {
                             color: BookTheme.text1)),
                     for (final url in book.downloadUrls)
                       InkWell(
-                        onTap: () async {
+                        onTap: () => unawaited(
+                          _downloadFile(url, book.name),
+                        ),
+                        onLongPress: () async {
                           await Clipboard.setData(
                               ClipboardData(text: url));
                           SmartDialog.showToast('已复制下载地址');
                         },
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Text(url,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                  fontSize: 12, color: BookTheme.text3)),
+                          child: Row(
+                            children: [
+                              Icon(Icons.download_outlined,
+                                  size: 14, color: BookTheme.text3),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(url,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: BookTheme.text3)),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                   ],
@@ -339,19 +616,15 @@ class _BookInfoPageState extends State<BookInfoPage> {
                 children: [
                   Expanded(
                     child: FilledButton(
-                      onPressed: chapters.isEmpty
-                          ? null
-                          : () => _openReader(
-                                (_shelfItem?.lastReadChapter ?? 0)
-                                    .clamp(0, chapters.length - 1),
-                              ),
-                      child: Text(_shelfItem == null ? '开始阅读' : '继续阅读'),
+                      onPressed:
+                          _primaryEnabled ? _primaryAction : null,
+                      child: Text(_primaryLabel),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: chapters.isEmpty ? null : _addShelf,
+                      onPressed: _primaryEnabled ? _addShelf : null,
                       child: Text(widget.switchFrom != null
                           ? '换到这个源'
                           : (_shelfItem == null ? '加入书架' : '已在书架')),
@@ -401,7 +674,8 @@ class _BookInfoPageState extends State<BookInfoPage> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             fontSize: 11, color: BookTheme.text3)),
-                onTap: chapters[i].isVolume ? null : () => _openReader(i),
+                onTap:
+                    chapters[i].isVolume ? null : () => _openChapter(i),
               ),
             const SizedBox(height: 24),
           ],
@@ -474,8 +748,15 @@ class _SwitchSourcePageState extends State<SwitchSourcePage> {
               child: ListView.builder(
                 itemCount: results.length,
                 itemBuilder: (_, i) => ListTile(
-                  title: Text(results[i].name,
-                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  title: Row(
+                    children: [
+                      Flexible(
+                        child: Text(results[i].name,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                      BookTypeBadge(source: results[i].source),
+                    ],
+                  ),
                   subtitle: Text(
                     [results[i].author, results[i].sourceName]
                         .where((s) => s.isNotEmpty)
