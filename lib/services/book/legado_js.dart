@@ -178,10 +178,10 @@ abstract final class LegadoJs {
         for (final e in vars.entries)
           e.key.toString(): e.value?.toString() ?? '',
       };
-      returned.forEach((k, v) => storeVars[k] = v);
-      for (final k in sentVarKeys) {
-        if (!returned.containsKey(k)) storeVars.remove(k);
-      }
+      storeVars
+        ..addAll(returned)
+        ..removeWhere(
+            (k, v) => sentVarKeys.contains(k) && !returned.containsKey(k));
     }
     final cookies = payload['cookies'];
     if (cookies is Map) {

@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('变量/cache/登录头持久化', () {
-    test('按源落盘，模拟重启后还在，cachem 不落盘', () async {
+    test('按源落盘，模拟重启后还在，cachem 不落盘', () {
       final backend = <String, String>{};
       LegadoStateStore.resetForTest(backend);
       final vars = LegadoStateStore.varsFor('https://a.com');

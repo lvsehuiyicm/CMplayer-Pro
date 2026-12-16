@@ -16,7 +16,7 @@ class RuleContext {
   }) : vars = vars ?? <String, String>{};
 
   String baseUrl;
-  final Map<String, String> vars;
+  Map<String, String> vars;
 
   /// 注入 JS 的变量（key/page/book/chapter/source 等）
   final Map<String, Object?> jsVars;
@@ -1178,8 +1178,9 @@ abstract final class LegadoRule {
       final body = bracketIdx.group(1)!;
       s = s.substring(0, bracketIdx.start);
       if (body.startsWith('!')) {
-        spec.exclude = true;
-        spec.indexSpec = [int.parse(body.substring(1))];
+        spec
+          ..exclude = true
+          ..indexSpec = [int.parse(body.substring(1))];
       } else if (body.contains(':')) {
         final ab = body.split(':');
         spec.indexSpec = [
