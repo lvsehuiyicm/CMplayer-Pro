@@ -10,6 +10,7 @@ import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/common/widgets/states.dart';
 import 'package:ds_player/pages/detail/detail_controller.dart' show DetailArgs;
+import 'package:ds_player/pages/book/book_cover_page.dart';
 import 'package:ds_player/pages/book/book_info_page.dart';
 import 'package:ds_player/pages/book/book_reading_record_page.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
@@ -24,6 +25,7 @@ import 'package:ds_player/router/app_pages.dart';
 import 'package:ds_player/services/infra/path_picker.dart';
 import 'package:ds_player/services/infra/storage_permission.dart';
 import 'package:ds_player/services/media/image_cache.dart';
+import 'package:ds_player/services/book/book_cover_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/media/txt_export.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
@@ -826,6 +828,8 @@ class _ShelfPageState extends State<ShelfPage> {
           'shelf.menu.$i': () => _bookMenu(books[i]),
       });
 
+      // 无封面联网补封面（后台排队，补到自动刷新，找不到留书脊）
+      BookCoverService.ensureForShelfItems(books);
       return _shelfMode ? _bookGrid(books) : _bookList(books);
     });
   }
@@ -1072,6 +1076,7 @@ class _ShelfPageState extends State<ShelfPage> {
       if (item.kind == ShelfKind.shelf) ('update', Icons.update, '检查章节更新'),
       if (item.kind == ShelfKind.legado)
         ('switchSource', Icons.swap_horiz, '换源'),
+      ('cover', Icons.image_outlined, '换封面'),
       (
         'remove',
         Icons.delete_outline,
@@ -1117,6 +1122,13 @@ class _ShelfPageState extends State<ShelfPage> {
         _openBook(item, autoReader: false); // 在线条目 → 详情页发起选章下载
       case 'switchSource':
         goInstant(() => SwitchSourcePage(item: item));
+      case 'cover':
+        goInstant(() => BookCoverPage(
+              name: item.vodName,
+              author: item.author,
+              onPick: (c) async =>
+                  (await BookCoverService.applyToShelf(item, c)).isNotEmpty,
+            ));
       case 'update':
         final n = await service.checkUpdates(item.key);
         SmartDialog.showToast(switch (n) {

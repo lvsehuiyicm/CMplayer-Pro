@@ -504,7 +504,10 @@ abstract final class LegadoBookService {
       },
       vodId: book.bookUrl,
       vodName: book.name,
-      vodPic: book.coverUrl,
+      // 已有封面（含联网补的本地封面）不被空封面冲掉
+      vodPic: book.coverUrl.isNotEmpty
+          ? book.coverUrl
+          : (existing?.vodPic ?? ''),
       author: book.author,
       kind: ShelfKind.legado,
       chapterTotal: chapters.length,

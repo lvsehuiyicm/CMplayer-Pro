@@ -4,9 +4,11 @@ import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/pages/reader/novel_reader_page.dart';
 import 'package:ds_player/router/app_pages.dart' show Routes;
 
+import 'package:ds_player/pages/book/book_cover_page.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/router/app_pages.dart';
+import 'package:ds_player/services/book/book_cover_service.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
@@ -46,6 +48,12 @@ class _BookInfoPageState extends State<BookInfoPage> {
     _error.value = '';
     try {
       await LegadoBookService.fetchInfo(book);
+      if (book.coverUrl.isEmpty) {
+        // 无封面联网补一张（已导入书源搜同名书），找不到留书脊
+        unawaited(BookCoverService.fillBookCover(book).then((url) {
+          if (url.isNotEmpty && mounted) setState(() {});
+        }));
+      }
       final chapters = await LegadoBookService.fetchToc(book);
       _chapters.assignAll(chapters);
       _shelfItem =
@@ -110,6 +118,25 @@ class _BookInfoPageState extends State<BookInfoPage> {
       appBar: AppBar(
         title: const Text('书籍详情'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.image_outlined),
+            tooltip: '换封面',
+            onPressed: () => goInstant(() => BookCoverPage(
+                  name: book.name,
+                  author: book.author,
+                  onPick: (c) async {
+                    final got = await BookCoverService.download(c.coverUrl);
+                    if (got == null) return false;
+                    book.coverUrl = c.coverUrl;
+                    final item = _shelfItem;
+                    if (item != null) {
+                      await BookCoverService.applyToShelf(item, c);
+                    }
+                    if (mounted) setState(() {});
+                    return true;
+                  },
+                )),
+          ),
           IconButton(
             icon: const Icon(Icons.swap_horiz),
             tooltip: '换源',
