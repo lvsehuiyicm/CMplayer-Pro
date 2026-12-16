@@ -673,7 +673,7 @@ extension LegadoRuleXpath on LegadoRule {
   static List<Object?> _jsonFilter(List<Object?> current, String body) {
     // [?(@.a.b op 'v')]：== != > < >= <= =~（正则）与存在性
     final m = RegExp(
-      r"^\(\s*@((?:\.[\w-]+|\['[^']+'\]|\[" + '"' + r'[^"]+"\])+)'
+      r"^\(\s*@((?:\.[\w-]+|\['[^']+'\]|\[" '"' r'[^"]+"\])+)'
       r'\s*(?:(==|!=|>=|<=|>|<|=~)\s*'
       r'''(?:"([^"]*)"|'([^']*)'|(-?[\d.]+)))?\s*\)$''',
     ).firstMatch(body.substring(1));
@@ -684,7 +684,7 @@ extension LegadoRuleXpath on LegadoRule {
     Object? actualOf(Object? item) {
       var cur = item;
       final segRe =
-          RegExp(r"\.([\w-]+)|\['([^']+)'\]|\[" + '"' + r'([^"]+)"\]');
+          RegExp(r"\.([\w-]+)|\['([^']+)'\]|\[" '"' r'([^"]+)"\]');
       for (final seg in segRe.allMatches(path)) {
         final field = seg.group(1) ?? seg.group(2) ?? seg.group(3)!;
         if (cur is Map) {
