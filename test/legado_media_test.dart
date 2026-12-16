@@ -158,7 +158,7 @@ void main() {
     LegadoSource src(Object? type) => LegadoSource({
           'bookSourceName': '源',
           'bookSourceUrl': 'https://a.com',
-          if (type != null) 'bookSourceType': type,
+          'bookSourceType': ?type,
         });
 
     test('五种类型标签与形态键', () {
