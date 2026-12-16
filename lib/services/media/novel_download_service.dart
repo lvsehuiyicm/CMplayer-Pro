@@ -344,8 +344,9 @@ class NovelDownloadService extends GetxService {
           '_${identityHashCode(this)}',
         ));
         try {
-          probe.createSync(exclusive: true);
-          probe.writeAsStringSync('1', flush: true);
+          probe
+            ..createSync(exclusive: true)
+            ..writeAsStringSync('1', flush: true);
         } finally {
           try {
             if (probe.existsSync()) probe.deleteSync();

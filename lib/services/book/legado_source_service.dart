@@ -148,8 +148,9 @@ class LegadoSourceService extends GetxService {
       try {
         return await action();
       } catch (_) {
-        sources.assignAll(snapshot.map(LegadoSource.new));
-        sources.refresh();
+        sources
+          ..assignAll(snapshot.map(LegadoSource.new))
+          ..refresh();
         rethrow;
       }
     });
@@ -336,8 +337,9 @@ class LegadoSourceService extends GetxService {
           if (!seen.add(src.key)) continue;
           list.add(src);
         }
-        sources.assignAll(list);
-        sources.refresh();
+        sources
+          ..assignAll(list)
+          ..refresh();
         await _persist();
         return list.length;
       });

@@ -574,9 +574,9 @@ class _FileKeyValueStore implements KeyValueStore {
         }
         final text = jsonEncode(merged);
         if (text.length <= _maxBytes) {
-          final tmp = File('${_file.path}.tmp-qjs');
-          tmp.writeAsStringSync(text, flush: true);
-          tmp.renameSync(_file.path);
+          File('${_file.path}.tmp-qjs')
+            ..writeAsStringSync(text, flush: true)
+            ..renameSync(_file.path);
         }
         _mem = merged;
         _stamp = _currentStamp();

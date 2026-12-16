@@ -216,8 +216,9 @@ void main() {
       searchController.syncSelectionForSheet();
       expect(searchController.selectedKeys, ['s1']);
       // 禁用期间亲手编辑另一源并落盘
-      searchController.setSiteSelected(sites[0], false);
-      searchController.setSiteSelected(sites[0], true);
+      searchController
+        ..setSiteSelected(sites[0], false)
+        ..setSiteSelected(sites[0], true);
 
       SiteController.to.disabledKeys.remove('s2');
       searchController.syncSelectionForSheet();
@@ -231,16 +232,18 @@ void main() {
       searchController.selectAllSites();
 
       SiteController.to.sites.assignAll([sites[0]]);
-      searchController.syncSelectionForSheet();
-      searchController.setSiteSelected(sites[0], true);
+      searchController
+        ..syncSelectionForSheet()
+        ..setSiteSelected(sites[0], true);
 
       SiteController.to.sites.assignAll(sites);
       searchController.syncSelectionForSheet();
       expect(searchController.selectedKeys, ['s1', 's2']);
 
       SiteController.to.sites.assignAll([sites[0]]);
-      searchController.syncSelectionForSheet();
-      searchController.deselectAllSites();
+      searchController
+        ..syncSelectionForSheet()
+        ..deselectAllSites();
       SiteController.to.sites.assignAll(sites);
       searchController.syncSelectionForSheet();
       expect(searchController.selectedKeys, isEmpty);

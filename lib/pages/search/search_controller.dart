@@ -338,8 +338,9 @@ class SearchController extends GetxController {
     }
     _queue.clear();
     for (final s in states) {
-      s.cancelled = true;
-      s.queuedOrRunning = false;
+      s
+        ..cancelled = true
+        ..queuedOrRunning = false;
       _releaseSlot(s);
     }
   }

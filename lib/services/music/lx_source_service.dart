@@ -414,8 +414,9 @@ class LxSourceService extends GetxService {
   static Map<String, dynamic>? _parseJsonSourceConfig(String text) {
     final trimmed = text.trim();
     if (!trimmed.startsWith('{')) return null;
-    var parsed = JsonUtils.parseMap(trimmed);
-    if (parsed == null) return null;
+    final parsedRaw = JsonUtils.parseMap(trimmed);
+    if (parsedRaw == null) return null;
+    var parsed = parsedRaw;
     // data/config 包裹层：内层像音源配置才下钻，名字等
     // 外层字段保留（内层优先）
     for (final wrap in const ['data', 'config']) {

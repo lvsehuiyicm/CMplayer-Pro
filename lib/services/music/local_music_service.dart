@@ -99,9 +99,9 @@ class LocalMusicService extends GetxService {
     try {
       final d = Directory(path);
       if (!d.existsSync()) d.createSync(recursive: true);
-      final probe = File(p.join(path, '.cmplayer_write_probe'));
-      probe.writeAsStringSync('ok');
-      probe.deleteSync();
+      File(p.join(path, '.cmplayer_write_probe'))
+        ..writeAsStringSync('ok')
+        ..deleteSync();
     } catch (_) {
       SmartDialog.showToast('这个目录写不进去，换一个试试');
       return false;
