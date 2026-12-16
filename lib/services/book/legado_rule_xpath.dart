@@ -217,9 +217,11 @@ extension LegadoRuleXpath on LegadoRule {
         return i <= 0 ? const [] : sibs.sublist(0, i).reversed.toList();
       case 'following':
       case 'preceding':
-        final doc = root.ownerDocument?.documentElement;
-        if (doc == null) return const [];
-        final all = doc.querySelectorAll('*').toList();
+        var doc = root;
+        while (doc.parent != null) {
+          doc = doc.parent!;
+        }
+        final all = [doc, ...doc.querySelectorAll('*')];
         final i = all.indexOf(root);
         if (i < 0) return const [];
         if (axis == 'following') {
@@ -408,6 +410,7 @@ extension LegadoRuleXpath on LegadoRule {
         .trim();
     if (!RegExp(r'^[\d\s+\-*/().]+$').hasMatch(s)) return null;
     var i = 0;
+    late final double? Function() parseExpr;
     double? parseFactor() {
       while (i < s.length && s[i] == ' ') {
         i++;
@@ -450,7 +453,7 @@ extension LegadoRuleXpath on LegadoRule {
       return v;
     }
 
-    double? parseExpr() {
+    parseExpr = () {
       var v = parseTerm();
       if (v == null) return null;
       while (i < s.length) {
@@ -464,7 +467,7 @@ extension LegadoRuleXpath on LegadoRule {
         v = op == '+' ? v! + r : v! - r;
       }
       return v;
-    }
+    };
 
     final v = parseExpr();
     while (i < s.length && s[i] == ' ') {
