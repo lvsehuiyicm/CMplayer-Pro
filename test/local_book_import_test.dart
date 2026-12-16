@@ -54,7 +54,7 @@ List<int> _epubBytes() {
     'OEBPS/ch2.xhtml',
     '<html><body><h1>第二章 继续</h1><p>正文二。</p></body></html>',
   );
-  final cover = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+  final cover = [0xFF, 0xD8, 0xFF, 0xE0, ...List.filled(200, 1)];
   archive.addFile(ArchiveFile('OEBPS/cover.jpg', cover.length, cover));
   return ZipEncoder().encode(archive);
 }
@@ -171,6 +171,79 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+
+  group('epub 封面兜底', () {
+    List<int> epubWith(String opfExtra, Map<String, Object> files) {
+      final archive = Archive();
+      void add(String name, Object content) {
+        final bytes =
+            content is String ? utf8.encode(content) : content as List<int>;
+        archive.addFile(ArchiveFile(name, bytes.length, bytes));
+      }
+
+      add('mimetype', 'application/epub+zip');
+      add(
+        'META-INF/container.xml',
+        '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/>'
+            '</rootfiles></container>',
+      );
+      add(
+        'OEBPS/content.opf',
+        '<package><metadata><dc:title>封面书</dc:title>$opfExtra</metadata>'
+            '<manifest>'
+            '<item id="coverpage" href="Text/cover.xhtml" '
+            'media-type="application/xhtml+xml"/>'
+            '<item id="c1" href="Text/ch1.xhtml" '
+            'media-type="application/xhtml+xml"/>'
+            '<item id="img1" href="Images/pic1.jpg" media-type="image/jpeg"/>'
+            '</manifest>'
+            '<spine><itemref idref="coverpage"/><itemref idref="c1"/></spine>'
+            '<guide><reference type="cover" href="Text/cover.xhtml"/></guide>'
+            '</package>',
+      );
+      add('OEBPS/Text/cover.xhtml',
+          '<html><body><img src="../Images/pic1.jpg"/></body></html>');
+      add('OEBPS/Text/ch1.xhtml',
+          '<html><body><h1>第一章</h1><p>${'正文。' * 40}</p></body></html>');
+      files.forEach(add);
+      return ZipEncoder().encode(archive);
+    }
+
+    final jpg = [0xFF, 0xD8, 0xFF, 0xE0, ...List.filled(300, 9)];
+
+    test('guide 指向封面页，页里取图', () {
+      final book = EpubImport.parse(
+        epubWith('', {'OEBPS/Images/pic1.jpg': jpg}),
+        fallbackTitle: 'x',
+      );
+      expect(book.coverBytes, isNotNull);
+      expect(book.coverExt, 'jpg');
+    });
+
+    test('meta cover 写路径 + zip 内大小写不一致', () {
+      final bytes = epubWith(
+        '<meta name="cover" content="images/PIC1.JPG"/>',
+        {'OEBPS/images/pic1.jpg': jpg},
+      );
+      expect(EpubImport.extractCover(bytes), isNotNull);
+    });
+
+    test('无任何声明时 spine 首图兜底', () {
+      final bytes = epubWith('', {'OEBPS/Images/pic1.jpg': jpg});
+      final cover = EpubImport.extractCover(bytes);
+      expect(cover, isNotNull);
+      expect(cover!.bytes.length, jpg.length);
+    });
+  });
+
+  group('mobi 封面兜底', () {
+    test('extractCover 只读头取封面', () {
+      final cover = MobiImport.extractCover(_mobiBytes());
+      expect(cover, isNotNull);
+      expect(cover!.ext, 'jpg');
     });
   });
 

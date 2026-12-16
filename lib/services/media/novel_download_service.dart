@@ -900,7 +900,10 @@ class NovelDownloadService extends GetxService {
   /// localPath）就重解析只写 original/，不动车架条目与进度。
   /// 返回是否有原版可读。单文件导入没记路径的旧书需重新导入。
   Future<bool> ensureOriginal(NovelShelfItem item) async {
-    if (hasOriginal(item.key)) return true;
+    if (hasOriginal(item.key)) {
+      await ensureLocalCover(item);
+      return true;
+    }
     if (item.format != 'epub' &&
         item.format != 'mobi' &&
         item.format != 'azw3') {
@@ -923,11 +926,138 @@ class NovelDownloadService extends GetxService {
           htmlChapters: parsed.htmlChapters,
           toc: parsed.toc,
           assets: parsed.assets);
+      if (item.vodPic.isEmpty &&
+          parsed.coverBytes != null &&
+          parsed.coverBytes!.isNotEmpty) {
+        await _saveLocalCover(item, parsed.coverBytes!, parsed.coverExt);
+      }
       return true;
     } catch (e) {
       debugPrint('[original] ensure failed: $e');
       return false;
     }
+  }
+
+
+  Future<void> _saveLocalCover(
+      NovelShelfItem item, List<int> bytes, String ext) async {
+    final file = File(path.join(bookDir(item.key).path, 'cover.$ext'));
+    await file.writeAsBytes(bytes, flush: true);
+    item.vodPic = 'file://${file.path}';
+    _persist(item);
+  }
+
+  static String? _localImageExt(List<int> b) {
+    if (b.length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (b.length > 4 &&
+        b[0] == 0x89 &&
+        b[1] == 0x50 &&
+        b[2] == 0x4E &&
+        b[3] == 0x47) {
+      return 'png';
+    }
+    if (b.length > 12 &&
+        String.fromCharCodes(b.sublist(0, 4)) == 'RIFF' &&
+        String.fromCharCodes(b.sublist(8, 12)) == 'WEBP') {
+      return 'webp';
+    }
+    if (b.length > 4 && String.fromCharCodes(b.sublist(0, 4)) == 'GIF8') {
+      return 'gif';
+    }
+    if (b.length > 2 && b[0] == 0x42 && b[1] == 0x4D) return 'bmp';
+    return null;
+  }
+
+  /// 旧本地书自动补封面（不重导入，xu 2026-12-16）：书文件夹里
+  /// 已有 cover.* / original 资源里的封面图 → 源文件还在就只
+  /// 提取封面（epub/mobi）→ 源文件同名图片（txt/epub 旁边的
+  /// 同名 jpg/png）。pdf 首页渲染在 BookCoverService（pdfx）。
+  /// 成功回填 vodPic 返回 true；本地没有返回 false 走联网补。
+  Future<bool> ensureLocalCover(NovelShelfItem item) async {
+    if (item.vodPic.isNotEmpty) return true;
+    if (item.kind != ShelfKind.local) return false;
+    try {
+      final dir = bookDir(item.key);
+      // 1) bookDir 已有封面文件（导入时落过但条目没记上）
+      for (final ext in ['jpg', 'png', 'webp', 'gif', 'bmp']) {
+        for (final name in ['cover.$ext', 'cover_net.$ext']) {
+          final f = File(path.join(dir.path, name));
+          if (f.existsSync() && f.lengthSync() > 100) {
+            item.vodPic = 'file://${f.path}';
+            _persist(item);
+            return true;
+          }
+        }
+      }
+      // 2) original 资源：封面图导入时已抽进 original/，
+      //    文件名含 cover/封面 优先，否则最大的一张图
+      final orig = originalDir(item.key);
+      if (orig.existsSync()) {
+        File? named;
+        File? biggest;
+        var biggestSize = 0;
+        await for (final e in orig.list(recursive: true, followLinks: false)) {
+          if (e is! File) continue;
+          final lower = e.path.toLowerCase();
+          if (!['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']
+              .any(lower.endsWith)) {
+            continue;
+          }
+          final size = e.lengthSync();
+          if (size < 100) continue;
+          if (lower.contains('cover') || lower.contains('封面')) {
+            named ??= e;
+          }
+          if (size > biggestSize) {
+            biggestSize = size;
+            biggest = e;
+          }
+        }
+        final pick = named ?? biggest;
+        if (pick != null) {
+          final bytes = await pick.readAsBytes();
+          final ext = _localImageExt(bytes);
+          if (ext != null) {
+            await _saveLocalCover(item, bytes, ext);
+            return true;
+          }
+        }
+      }
+      // 3) 源文件还在：只提取封面 / 同名图片
+      if (item.localPath.isNotEmpty && File(item.localPath).existsSync()) {
+        final fmt = item.format.isEmpty
+            ? path
+                .extension(item.localPath)
+                .toLowerCase()
+                .replaceFirst('.', '')
+            : item.format;
+        if (fmt == 'epub' || fmt == 'mobi' || fmt == 'azw3') {
+          final bytes = await File(item.localPath).readAsBytes();
+          final cover = fmt == 'epub'
+              ? EpubImport.extractCover(bytes)
+              : MobiImport.extractCover(bytes);
+          if (cover != null) {
+            await _saveLocalCover(item, cover.bytes, cover.ext);
+            return true;
+          }
+        }
+        final base = path.withoutExtension(item.localPath);
+        for (final ext in ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp']) {
+          final f = File('$base.$ext');
+          if (!f.existsSync() || f.lengthSync() < 100) continue;
+          final bytes = await f.readAsBytes();
+          final realExt = _localImageExt(bytes);
+          if (realExt == null) continue;
+          await _saveLocalCover(item, bytes, realExt);
+          return true;
+        }
+      }
+    } catch (e) {
+      debugPrint('[cover] ensureLocalCover failed: $e');
+    }
+    return false;
   }
 
   // ===== 每本书阅读偏好（字体）与书签：bookDir 下小 JSON =====

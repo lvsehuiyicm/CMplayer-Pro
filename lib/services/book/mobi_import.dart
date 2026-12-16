@@ -89,6 +89,7 @@ abstract final class MobiImport {
 
     var author = '';
     int? coverOffset;
+    int? thumbOffset;
     if (exthFlags & 0x40 != 0) {
       final exthStart = 16 + mobiHeaderLength;
       if (exthStart + 12 <= rec0.length &&
@@ -107,6 +108,8 @@ abstract final class MobiImport {
               author = _decode(value, encoding).trim();
             case 201: // 封面偏移（相对 firstImageIndex）
               if (value.length >= 4) coverOffset = _u32(value, 0);
+            case 202: // 缩略图偏移（无 201 时的封面兜底）
+              if (value.length >= 4) thumbOffset = _u32(value, 0);
             case 503: // 更新后书名（优先于 fullName）
               final updated = _decode(value, encoding).trim();
               if (updated.isNotEmpty) title = updated;
@@ -144,15 +147,10 @@ abstract final class MobiImport {
       throw const LocalBookParseException('mobi 里没有可读的正文');
     }
 
-    Uint8List? coverBytes;
-    var coverExt = 'jpg';
-    if (coverOffset != null && firstImageIndex > 0) {
-      final img = record(firstImageIndex + coverOffset);
-      if (img.length > 100) {
-        coverBytes = Uint8List.fromList(img);
-        coverExt = _imageExt(img);
-      }
-    }
+    final cover = _pickCover(record, firstImageIndex, numRecords,
+        coverOffset, thumbOffset);
+    final coverBytes = cover?.bytes;
+    final coverExt = cover?.ext ?? 'jpg';
     // 原版资源：正文 recindex 引用的图片记录抽出落 assets，
     // 章 HTML 里 recindex 改写为 assets/img_<n>.<ext>
     final assets = <String, Uint8List>{};
@@ -194,6 +192,124 @@ abstract final class MobiImport {
       coverBytes: coverBytes,
       coverExt: coverExt,
     );
+  }
+
+  /// 封面挑选：EXTH 201 封面 → 202 缩略图 → 图片记录区最大图。
+  /// 偏移哨兵 0xFFFFFFFF、firstImageIndex 为 0/越界、记录不是
+  /// 栅格图（KF8 资源等）都跳过继续找，不拿坏图当封面。
+  static ({Uint8List bytes, String ext})? _pickCover(
+    Uint8List Function(int) record,
+    int firstImageIndex,
+    int numRecords,
+    int? coverOffset,
+    int? thumbOffset,
+  ) {
+    ({Uint8List bytes, String ext})? at(int index) {
+      if (index < 0 || index >= numRecords) return null;
+      final img = record(index);
+      if (img.length < 100 || img.length > 16 * 1024 * 1024) return null;
+      final ext = _imageExtOrNull(img);
+      if (ext == null) return null;
+      return (bytes: Uint8List.fromList(img), ext: ext);
+    }
+
+    for (final offset in [coverOffset, thumbOffset]) {
+      if (offset == null || offset > 100000) continue;
+      final got = at(firstImageIndex + offset);
+      if (got != null) return got;
+    }
+    if (firstImageIndex <= 0 || firstImageIndex >= numRecords) return null;
+    ({Uint8List bytes, String ext})? best;
+    for (var i = firstImageIndex; i < numRecords; i++) {
+      final got = at(i);
+      if (got != null &&
+          (best == null || got.bytes.length > best.bytes.length)) {
+        best = got;
+      }
+    }
+    return best;
+  }
+
+  static String? _imageExtOrNull(Uint8List img) {
+    if (img.length > 3 && img[0] == 0xFF && img[1] == 0xD8 && img[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (img.length > 4 &&
+        img[0] == 0x89 &&
+        img[1] == 0x50 &&
+        img[2] == 0x4E &&
+        img[3] == 0x47) {
+      return 'png';
+    }
+    if (img.length > 12 &&
+        String.fromCharCodes(img.sublist(0, 4)) == 'RIFF' &&
+        String.fromCharCodes(img.sublist(8, 12)) == 'WEBP') {
+      return 'webp';
+    }
+    if (img.length > 4 && String.fromCharCodes(img.sublist(0, 4)) == 'GIF8') {
+      return 'gif';
+    }
+    if (img.length > 2 && img[0] == 0x42 && img[1] == 0x4D) return 'bmp';
+    return null;
+  }
+
+  /// 只提取封面（旧书补封面用）：只读 PalmDB 表 + rec0 头 +
+  /// EXTH，不解正文。失败返回 null 不抛。
+  static ({Uint8List bytes, String ext})? extractCover(List<int> bytes) {
+    try {
+      final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+      if (data.length < 78) return null;
+      final numRecords = _u16(data, 76);
+      if (numRecords == 0 || 78 + numRecords * 8 > data.length) return null;
+      final offsets = <int>[
+        for (var i = 0; i < numRecords; i++) _u32(data, 78 + i * 8),
+      ];
+      Uint8List record(int index) {
+        if (index < 0 || index >= offsets.length) return Uint8List(0);
+        final start = offsets[index];
+        final end =
+            index + 1 < offsets.length ? offsets[index + 1] : data.length;
+        if (start < 0 || start >= data.length || end <= start) {
+          return Uint8List(0);
+        }
+        return Uint8List.sublistView(data, start, end.clamp(0, data.length));
+      }
+
+      final rec0 = record(0);
+      if (rec0.length < 16 + 24) return null;
+      if (String.fromCharCodes(rec0.sublist(16, 20)) != 'MOBI') return null;
+      final mobiHeaderLength = _u32(rec0, 20);
+      final firstImageIndex = _u32(rec0, 108);
+      final exthFlags = _u32(rec0, 128);
+      int? coverOffset;
+      int? thumbOffset;
+      if (exthFlags & 0x40 != 0) {
+        final exthStart = 16 + mobiHeaderLength;
+        if (exthStart + 12 <= rec0.length &&
+            String.fromCharCodes(rec0.sublist(exthStart, exthStart + 4)) ==
+                'EXTH') {
+          final count = _u32(rec0, exthStart + 8);
+          var pos = exthStart + 12;
+          for (var i = 0; i < count && pos + 8 <= rec0.length; i++) {
+            final type = _u32(rec0, pos);
+            final length = _u32(rec0, pos + 4);
+            if (length < 8 || pos + length > rec0.length) break;
+            if ((type == 201 || type == 202) && length >= 12) {
+              if (type == 201) {
+                coverOffset = _u32(rec0, pos + 8);
+              } else {
+                thumbOffset = _u32(rec0, pos + 8);
+              }
+            }
+            pos += length;
+          }
+        }
+      }
+      return _pickCover(
+          record, firstImageIndex, numRecords, coverOffset, thumbOffset);
+    } catch (_) {
+      return null;
+    }
   }
 
   static int _u16(Uint8List b, int offset) =>

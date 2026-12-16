@@ -7,6 +7,7 @@ import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:path/path.dart' as path;
+import 'package:pdfx/pdfx.dart';
 
 /// 联网封面候选（来自用户自己导入的书源搜索结果）。
 class BookCoverCandidate {
@@ -224,6 +225,14 @@ final item = _queue.removeAt(0);
 _running++;
 unawaited(() async {
 try {
+// 本地书先从书本身提取封面（epub/mobi/original/同名图，
+// pdf 渲染首页），本地没有才联网找（xu 2026-12-16）
+if (await NovelDownloadService.to.ensureLocalCover(item)) {
+return;
+}
+if (item.format == 'pdf' && await _pdfFirstPageCover(item)) {
+return;
+}
 final list = await candidates(item.vodName, item.author);
 var ok = false;
 for (final c in list.take(3)) {
@@ -241,6 +250,50 @@ _inFlight.remove(item.key);
 _pump();
 }
 }());
+}
+}
+
+
+/// PDF 封面 = 首页渲染图，缓存进书文件夹。
+static Future<bool> _pdfFirstPageCover(NovelShelfItem item) async {
+PdfDocument? doc;
+PdfPage? page;
+try {
+final pdfPath = NovelDownloadService.pdfFilePath(item.key);
+final source = File(pdfPath).existsSync()
+? pdfPath
+: (item.localPath.isNotEmpty && File(item.localPath).existsSync()
+? item.localPath
+: '');
+if (source.isEmpty) return false;
+doc = await PdfDocument.openFile(source);
+if (doc.pagesCount < 1) return false;
+page = await doc.getPage(1);
+const width = 480.0;
+final height = page.width > 0 ? width * page.height / page.width : 640.0;
+final image = await page.render(
+width: width,
+height: height,
+format: PdfPageImageFormat.jpeg,
+backgroundColor: '#FFFFFF',
+);
+final bytes = image?.bytes;
+if (bytes == null || bytes.length < 100) return false;
+final file = File(path.join(
+NovelDownloadService.bookDir(item.key).path, 'cover.jpg'));
+await file.writeAsBytes(bytes, flush: true);
+item.vodPic = 'file://${file.path}';
+NovelDownloadService.to.upsertShelfItem(item);
+return true;
+} catch (_) {
+return false;
+} finally {
+try {
+await page?.close();
+} catch (_) {}
+try {
+await doc?.close();
+} catch (_) {}
 }
 }
 

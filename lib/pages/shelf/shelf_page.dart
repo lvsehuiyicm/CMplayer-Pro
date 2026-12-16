@@ -171,6 +171,8 @@ class _ShelfPageState extends State<ShelfPage> {
                 fallbackTitle: fallbackTitle,
                 isAzw3: ext == 'azw3',
               );
+        final sibling =
+            parsed.coverBytes == null ? await _siblingCover(path) : null;
         await NovelDownloadService.to.importLocalBook(
           title: parsed.title,
           author: parsed.author,
@@ -179,14 +181,43 @@ class _ShelfPageState extends State<ShelfPage> {
           htmlChapters: parsed.htmlChapters,
           toc: parsed.toc,
           assets: parsed.assets,
-          coverBytes: parsed.coverBytes,
-          coverExt: parsed.coverExt,
+          coverBytes: parsed.coverBytes ?? sibling?.bytes,
+          coverExt: parsed.coverBytes != null
+              ? parsed.coverExt
+              : sibling?.ext ?? 'jpg',
           localPath: localPath,
         );
         return true;
       default:
         return false;
     }
+  }
+
+
+  /// 源文件同名图片作封面（书旁边放的同名 jpg/png，阅读同款）：
+  /// 校验图片魔数，拿不到返回 null。
+  Future<({List<int> bytes, String ext})?> _siblingCover(String path) async {
+    final base = p.withoutExtension(path);
+    for (final ext in ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp']) {
+      final f = File('$base.$ext');
+      if (!f.existsSync() || f.lengthSync() < 100) continue;
+      final bytes = await f.readAsBytes();
+      final real = ext == 'jpeg' ? 'jpg' : ext;
+      final ok = switch (real) {
+        'jpg' => bytes.length > 3 &&
+            bytes[0] == 0xFF &&
+            bytes[1] == 0xD8 &&
+            bytes[2] == 0xFF,
+        'png' => bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50,
+        'webp' => bytes.length > 12 &&
+            String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF',
+        'gif' => bytes.length > 4 &&
+            String.fromCharCodes(bytes.sublist(0, 4)) == 'GIF8',
+        _ => bytes.length > 2 && bytes[0] == 0x42 && bytes[1] == 0x4D,
+      };
+      if (ok) return (bytes: bytes, ext: real);
+    }
+    return null;
   }
 
   /// 单本 TXT 导入：读文件 → 编码检测（GBK 等）→ 智能断章
@@ -201,11 +232,14 @@ class _ShelfPageState extends State<ShelfPage> {
         chapters.every((c) => c.content.trim().isEmpty)) {
       return false;
     }
+    final sibling = await _siblingCover(path);
     await NovelDownloadService.to.importLocalBook(
       title: p.basenameWithoutExtension(path),
       chapters: [
         for (final c in chapters) (title: c.title, content: c.content),
       ],
+      coverBytes: sibling?.bytes,
+      coverExt: sibling?.ext ?? 'jpg',
       localPath: localPath,
     );
     return true;

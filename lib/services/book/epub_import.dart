@@ -2,6 +2,7 @@ import 'dart:convert' show utf8;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:archive/archive.dart' show Archive, ArchiveFile, ZipDecoder;
+import 'package:collection/collection.dart' show IterableExtension;
 import 'package:ds_player/services/book/local_book_parse.dart';
 import 'package:path/path.dart' as p;
 
@@ -114,7 +115,7 @@ abstract final class EpubImport {
       );
     }
 
-    final cover = _findCover(opf, manifest, opfDir, files);
+    final cover = _findCover(opf, manifest, spineIds, opfDir, files);
     // 原版资源：图片/CSS/字体（总量封顶防爆盘，超限的跳过该文件）
     final assets = <String, Uint8List>{};
     var assetBytes = 0;
@@ -316,47 +317,194 @@ abstract final class EpubImport {
     return out;
   }
 
-  /// 封面：manifest properties=cover-image 优先，其次 metadata
-  /// meta name=cover 的 content 指向的 manifest id，再其次文件名含 cover 的图
+  /// 封面提取（照阅读R口径逐级兜底，xu 2026-12-16 本地书
+  /// 在阅读有封面、Pro 没有）：cover-image 属性 → meta cover
+  /// （content 可能是 id 也可能是路径）→ guide reference
+  /// type=cover（多半指向封面页 xhtml，再从页里取图）→
+  /// manifest 里 id/href 含 cover/封面 的条目 → spine 前几页
+  /// （封面页/书名页）的首图 → 包内文件名含 cover 的图 →
+  /// 包内最大的一张图。路径大小写不敏感、href 百分号编码、
+  /// 封面页包图（img/image/background）都认；纯矢量 svg
+  /// 渲染不了跳过继续找栅格图。
   static ({Uint8List bytes, String ext})? _findCover(
     String opf,
     Map<String, ({String href, String type, String props})> manifest,
+    List<String> spineIds,
     String opfDir,
     Map<String, ArchiveFile> files,
   ) {
-    String? coverHref;
-    for (final item in manifest.values) {
-      if (item.props.split(RegExp(r'\s+')).contains('cover-image')) {
-        coverHref = item.href;
-        break;
-      }
+    final byLower = <String, String>{
+      for (final k in files.keys) k.toLowerCase(): k,
+    };
+    ArchiveFile? lookup(String path) =>
+        files[path] ?? files[byLower[path.toLowerCase()] ?? ''];
+
+    ({Uint8List bytes, String ext})? asImage(List<int> bytes) {
+      if (bytes.length < 100) return null;
+      final ext = _imageExt(bytes);
+      if (ext == null) return null;
+      return (bytes: Uint8List.fromList(bytes), ext: ext);
     }
-    if (coverHref == null) {
-      for (final m in RegExp(r'<meta\b[^>]*>', caseSensitive: false)
-          .allMatches(opf)) {
-        final tag = m.group(0)!;
-        if ((xmlAttr(tag, 'name') ?? '').toLowerCase() != 'cover') continue;
-        final id = xmlAttr(tag, 'content') ?? '';
-        coverHref = manifest[id]?.href;
-        break;
+
+    ({Uint8List bytes, String ext})? fromHref(String href, [int depth = 0, String? baseDir]) {
+      if (href.isEmpty || depth > 2) return null;
+      final path = _resolve(baseDir ?? opfDir, href);
+      final file = lookup(path);
+      if (file == null) return null;
+      final bytes = file.content as List<int>;
+      final direct = asImage(bytes);
+      if (direct != null) return direct;
+      final lower = path.toLowerCase();
+      if (!lower.endsWith('.xhtml') &&
+          !lower.endsWith('.html') &&
+          !lower.endsWith('.htm') &&
+          !lower.endsWith('.svg') &&
+          !lower.endsWith('.xml')) {
+        return null;
       }
-    }
-    if (coverHref == null) {
-      for (final item in manifest.values) {
-        if (item.type.startsWith('image/') &&
-            item.href.toLowerCase().contains('cover')) {
-          coverHref = item.href;
-          break;
+      final doc = _readText(file);
+      if (doc == null) return null;
+      final dir = p.posix.dirname(path);
+      final imgRe = RegExp(
+        "<(?:img|image)\\b[^>]*?(?:src|xlink:href|href)\\s*=\\s*"
+        "(?:\"([^\"]*)\"|'([^']*)')",
+        caseSensitive: false,
+      );
+      for (final m in imgRe.allMatches(doc)) {
+        final ref = m.group(1) ?? m.group(2) ?? '';
+        if (ref.isEmpty || ref.startsWith('data:') || ref.contains('://')) {
+          continue;
         }
+        final got = fromHref(ref, depth + 1, dir);
+        if (got != null) return got;
       }
+      for (final m
+          in RegExp(r'''url\(\s*["']?([^)"']+)["']?\s*\)''').allMatches(doc)) {
+        final ref = m.group(1)!;
+        if (ref.startsWith('data:') || ref.contains('://')) continue;
+        final got = fromHref(ref, depth + 1, dir);
+        if (got != null) return got;
+      }
+      return null;
     }
-    if (coverHref == null) return null;
-    final file = files[_resolve(opfDir, coverHref)];
-    if (file == null) return null;
-    final bytes = file.content as List<int>;
-    if (bytes.isEmpty) return null;
-    var ext = p.posix.extension(coverHref).replaceFirst('.', '').toLowerCase();
-    if (ext.isEmpty || ext.length > 5) ext = 'jpg';
-    return (bytes: Uint8List.fromList(bytes), ext: ext);
+
+    for (final item in manifest.values) {
+      if (!item.props.split(RegExp(r'\s+')).contains('cover-image')) {
+        continue;
+      }
+      final got = fromHref(item.href);
+      if (got != null) return got;
+    }
+    for (final m
+        in RegExp(r'<meta\b[^>]*>', caseSensitive: false).allMatches(opf)) {
+      final tag = m.group(0)!;
+      if ((xmlAttr(tag, 'name') ?? '').toLowerCase() != 'cover') continue;
+      final content = xmlAttr(tag, 'content') ?? '';
+      if (content.isEmpty) continue;
+      final item = manifest[content] ??
+          manifest.entries
+              .where((e) => e.key.toLowerCase() == content.toLowerCase())
+              .map((e) => e.value)
+              .firstOrNull;
+      final got = fromHref(item?.href ?? content);
+      if (got != null) return got;
+    }
+    for (final m in RegExp(r'<reference\b[^>]*>', caseSensitive: false)
+        .allMatches(opf)) {
+      final tag = m.group(0)!;
+      if (!(xmlAttr(tag, 'type') ?? '').toLowerCase().contains('cover')) {
+        continue;
+      }
+      final got = fromHref(xmlAttr(tag, 'href') ?? '');
+      if (got != null) return got;
+    }
+    for (final entry in manifest.entries) {
+      final hay = '${entry.key} ${entry.value.href}'.toLowerCase();
+      if (!hay.contains('cover') && !hay.contains('封面')) continue;
+      final got = fromHref(entry.value.href);
+      if (got != null) return got;
+    }
+    for (final id in spineIds.take(3)) {
+      final item = manifest[id];
+      if (item == null) continue;
+      final got = fromHref(item.href);
+      if (got != null) return got;
+    }
+    for (final entry in files.entries) {
+      final lower = entry.key.toLowerCase();
+      if (!lower.contains('cover') && !lower.contains('封面')) continue;
+      final got = asImage(entry.value.content as List<int>);
+      if (got != null) return got;
+    }
+    ({Uint8List bytes, String ext})? best;
+    for (final entry in files.entries) {
+      final bytes = entry.value.content as List<int>;
+      if (best != null && bytes.length <= best.bytes.length) continue;
+      final got = asImage(bytes);
+      if (got != null) best = got;
+    }
+    return best;
   }
+
+  static String? _imageExt(List<int> b) {
+    if (b.length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (b.length > 4 &&
+        b[0] == 0x89 &&
+        b[1] == 0x50 &&
+        b[2] == 0x4E &&
+        b[3] == 0x47) {
+      return 'png';
+    }
+    if (b.length > 12 &&
+        String.fromCharCodes(b.sublist(0, 4)) == 'RIFF' &&
+        String.fromCharCodes(b.sublist(8, 12)) == 'WEBP') {
+      return 'webp';
+    }
+    if (b.length > 4 && String.fromCharCodes(b.sublist(0, 4)) == 'GIF8') {
+      return 'gif';
+    }
+    if (b.length > 2 && b[0] == 0x42 && b[1] == 0x4D) return 'bmp';
+    return null;
+  }
+
+  /// 只提取封面（旧书补封面用，不拆全书）：解包定位 OPF 后
+  /// 走与导入同一套 _findCover。失败返回 null 不抛。
+  static ({Uint8List bytes, String ext})? extractCover(List<int> bytes) {
+    try {
+      final archive = ZipDecoder().decodeBytes(bytes);
+      final files = <String, ArchiveFile>{};
+      for (final f in archive) {
+        if (f.isFile) files[_normalize(f.name)] = f;
+      }
+      final opfPath = _findOpfPath(files);
+      final opf = _readText(files[opfPath]);
+      if (opf == null) return null;
+      final manifest = <String, ({String href, String type, String props})>{};
+      for (final m
+          in RegExp(r'<item\b[^>]*>', caseSensitive: false).allMatches(opf)) {
+        final tag = m.group(0)!;
+        final id = xmlAttr(tag, 'id') ?? '';
+        final href = xmlAttr(tag, 'href') ?? '';
+        if (id.isEmpty || href.isEmpty) continue;
+        manifest[id] = (
+          href: href,
+          type: xmlAttr(tag, 'media-type') ?? '',
+          props: xmlAttr(tag, 'properties') ?? '',
+        );
+      }
+      final spineIds = <String>[
+        for (final m in RegExp(r'<itemref\b[^>]*>', caseSensitive: false)
+            .allMatches(opf))
+          if ((xmlAttr(m.group(0)!, 'idref') ?? '').isNotEmpty)
+            xmlAttr(m.group(0)!, 'idref')!,
+      ];
+      return _findCover(
+          opf, manifest, spineIds, p.posix.dirname(opfPath), files);
+    } catch (_) {
+      return null;
+    }
+  }
+
 }
