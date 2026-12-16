@@ -329,6 +329,20 @@ void main() {
           'https://b.com/i.jpg');
     });
 
+    test('选项地址补全不破坏 headers 后缀', () {
+      expect(
+        LegadoRule.resolveUrl(
+          'https://a.com/x/',
+          'cover.jpg,{"headers":{"Referer":"https://a.com/"}}',
+        ),
+        'https://a.com/x/cover.jpg,{"headers":{"Referer":"https://a.com/"}}',
+      );
+      expect(
+        LegadoRule.resolveUrl('https://a.com/x/', 'magnet:?xt=urn:btih:abc'),
+        'magnet:?xt=urn:btih:abc',
+      );
+    });
+
     test('Java 正则内联标志', () async {
       expect(
           await LegadoRule.getString(

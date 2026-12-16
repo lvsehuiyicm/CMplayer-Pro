@@ -116,9 +116,15 @@ class T4Image extends StatefulWidget {
     this.priority = true,
     this.placeholder,
     this.fallbackTitle,
+    this.headers = const {},
   });
 
   final String rawUrl;
+
+  /// 显式请求头（书源封面选项头/登录 cookie 等）：与
+  /// @尾缀头合并，显式头优先。以前书源封面只能裸请求，
+  /// 带防盗链头的封面全挂（审计严重项）。
+  final Map<String, String> headers;
   final BoxFit fit;
   final double? width;
   final double? height;
@@ -167,7 +173,13 @@ class _T4ImageState extends State<T4Image> {
   @override
   void didUpdateWidget(T4Image old) {
     super.didUpdateWidget(old);
-    if (old.rawUrl != widget.rawUrl) _load();
+    // 头变了（登录后 cookie 更新）也要重拉：同址旧图/旧失败
+    // 不能一直顶着（漫画/封面图头缓存不刷新同类问题）
+    if (old.rawUrl != widget.rawUrl ||
+        old.headers.toString() != widget.headers.toString()) {
+      _file = null;
+      _load();
+    }
   }
 
   @override
@@ -202,7 +214,7 @@ class _T4ImageState extends State<T4Image> {
     final (:url, :headers) = parseT4PicUrl(widget.rawUrl);
     final file = await T4ImageCache.fetchFile(
       url,
-      headers,
+      {...headers, ...widget.headers},
       priority: widget.priority,
       cancel: token,
     );

@@ -127,9 +127,17 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     if (!_selected.remove(source.key)) _selected.add(source.key);
   }
 
+  /// 筛选变化后已选只留可见的（审计项：多选含不可见，
+  /// 删除会删掉看不见的源）
+  void _pruneSelected() {
+    final visibleKeys = {for (final s in _visible()) s.key};
+    _selected.removeWhere((k) => !visibleKeys.contains(k));
+  }
+
   Future<void> _removeSelected() async {
+    _pruneSelected();
     final targets =
-        _svc.sources.where((s) => _selected.contains(s.key)).toList();
+        _visible().where((s) => _selected.contains(s.key)).toList();
     if (targets.isEmpty) return;
     final all = targets.length == _svc.sources.length;
     final ok = await confirmAction(
@@ -268,7 +276,10 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                 hintText: '筛选书源名称/分组/地址',
                 prefixIcon: Icon(Icons.search, size: 20),
               ),
-              onChanged: (v) => _keyword.value = v,
+              onChanged: (v) {
+                _keyword.value = v;
+                _pruneSelected();
+              },
             ),
           ),
           Obx(() {
@@ -345,14 +356,20 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                           return ChoiceChip(
                             label: const Text('全部分组'),
                             selected: group.isEmpty,
-                            onSelected: (_) => _group.value = '',
+                            onSelected: (_) {
+                              _group.value = '';
+                              _pruneSelected();
+                            },
                           );
                         }
                         final g = groups[i - 1];
                         return ChoiceChip(
                           label: Text(g),
                           selected: group == g,
-                          onSelected: (_) => _group.value = g,
+                          onSelected: (_) {
+                            _group.value = g;
+                            _pruneSelected();
+                          },
                         );
                       },
                     ),

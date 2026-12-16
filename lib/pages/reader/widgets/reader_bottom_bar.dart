@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 /// TV（六期补丁）：边界章按钮**永不禁用**——disabled TextButton 被框架
 /// 强制不可聚焦，遥控焦点会跳过它（用户实锤「上一章没法获取焦点」）；
 /// 边界时按钮保持可焦，OK 给 toast 反馈。
-class ReaderBottomBar extends StatelessWidget {
+class ReaderBottomBar extends StatefulWidget {
   const ReaderBottomBar({
     super.key,
     required this.controller,
@@ -23,6 +23,19 @@ class ReaderBottomBar extends StatelessWidget {
   final VoidCallback? onSettings;
 
   @override
+  State<ReaderBottomBar> createState() => _ReaderBottomBarState();
+}
+
+class _ReaderBottomBarState extends State<ReaderBottomBar> {
+  /// 拖动中的目标章：只更新显示，松手才真正跳章——旧版
+  /// onChanged 逐章 openChapter，拖过几十章就加载几十次
+  int? _dragChapter;
+
+  ReaderController get controller => widget.controller;
+  VoidCallback? get onTts => widget.onTts;
+  VoidCallback? get onSettings => widget.onSettings;
+
+  @override
   Widget build(BuildContext context) {
     return Material(
       color: AppColors.bgSurface.withValues(alpha: 0.92),
@@ -32,7 +45,7 @@ class ReaderBottomBar extends StatelessWidget {
           height: 96,
           child: Obx(() {
             final total = controller.chapterTotal;
-            final cur = controller.chapterIndex;
+            final cur = _dragChapter ?? controller.chapterIndex;
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -43,9 +56,16 @@ class ReaderBottomBar extends StatelessWidget {
                         value: total <= 1 ? 0 : cur / (total - 1),
                         onChanged: total <= 1
                             ? null
+                            : (v) => setState(() => _dragChapter =
+                                (v * (total - 1)).round()),
+                        onChangeEnd: total <= 1
+                            ? null
                             : (v) {
-                                final target = (v * (total - 1)).round();
-                                if (target != cur) {
+                                final target =
+                                    (v * (total - 1)).round();
+                                setState(() => _dragChapter = null);
+                                if (target !=
+                                    controller.chapterIndex) {
                                   controller.openChapter(target);
                                 }
                               },

@@ -16,6 +16,7 @@ class ReaderTopBar extends StatelessWidget {
     this.onTts,
     this.onSearch,
     this.onBookmark,
+    this.onBookmarks,
     this.onNotes,
     this.seedNode,
   });
@@ -38,6 +39,7 @@ class ReaderTopBar extends StatelessWidget {
   final VoidCallback? onTts;
   final VoidCallback? onSearch;
   final VoidCallback? onBookmark;
+  final VoidCallback? onBookmarks;
   final VoidCallback? onNotes;
 
   /// chrome 焦点移交种子（升级稿 §8.2）：OK 唤出 chrome 时焦点落
@@ -96,6 +98,13 @@ class ReaderTopBar extends StatelessWidget {
                   color: AppColors.text1,
                   tooltip: '加书签',
                   onPressed: onBookmark,
+                ),
+              if (onBookmarks != null)
+                IconButton(
+                  icon: const Icon(Icons.bookmarks_outlined),
+                  color: AppColors.text1,
+                  tooltip: '书签列表',
+                  onPressed: onBookmarks,
                 ),
               if (onNotes != null)
                 IconButton(

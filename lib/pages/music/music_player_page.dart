@@ -17,6 +17,8 @@ import 'package:ds_player/pages/music/widgets/queue_sheet.dart';
 import 'package:ds_player/pages/music/widgets/rotating_disc.dart';
 import 'package:ds_player/services/automation/ui_actions.dart';
 import 'package:ds_player/services/music/lrc.dart';
+import 'package:ds_player/services/music/lx_models.dart';
+import 'package:ds_player/services/music/lx_source_service.dart';
 import 'package:ds_player/services/music/music_controller.dart';
 import 'package:ds_player/services/music/music_download_service.dart';
 import 'package:ds_player/services/music/music_favorite_service.dart';
@@ -48,6 +50,10 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
   late final PageController _pages =
       PageController(initialPage: Pref.musicLyricDefaultShow ? 1 : 0);
   int _page = Pref.musicLyricDefaultShow ? 1 : 0;
+
+  /// 进度条拖动中的预览位置（松手才真 seek，拖动中逐帧
+  /// seek 会把引擎打到卡顿/串音——审计小项 seek）
+  double? _dragMs;
 
   @override
   void initState() {
@@ -265,7 +271,11 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
 
   /// 播放音质（洛雪轨下一首起按新音质解析，与设置页同源 Pref）
   Future<void> _showQualityMenu(BuildContext context) async {
-    const options = [('128k', '标准 128k'), ('320k', '高品 320k'), ('flac', '无损 flac')];
+    // 音质菜单按当前音源声明列（声明 flac24bit 就能选）
+    final options = [
+      for (final q in LxSourceService.to.declaredQualitys)
+        (q, lxQualityLabel(q)),
+    ];
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -595,7 +605,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 2, 24, 0),
       child: Obx(() {
-        final pos = c.positionMs.value;
+        final pos = _dragMs?.round() ?? c.positionMs.value;
         final dur = c.durationMs.value;
         final maxMs = dur > 0 ? dur : 1;
         final timeStyle = TextStyle(
@@ -617,9 +627,14 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                 activeColor: Colors.white,
                 inactiveColor: Colors.white.withValues(alpha: 0.3),
                 onChanged: dur > 0
-                    ? (v) => unawaited(
-                          c.seek(Duration(milliseconds: v.round())),
-                        )
+                    ? (v) => setState(() => _dragMs = v)
+                    : null,
+                onChangeEnd: dur > 0
+                    ? (v) {
+                        setState(() => _dragMs = null);
+                        unawaited(
+                            c.seek(Duration(milliseconds: v.round())));
+                      }
                     : null,
               ),
             ),

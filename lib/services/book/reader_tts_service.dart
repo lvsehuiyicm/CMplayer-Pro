@@ -77,27 +77,42 @@ class ReaderTtsService {
   }
 
   Future<void> _runLoop(int gen) async {
+    var emptyStreak = 0;
     while (gen == _generation && active.value) {
       final reader = _reader;
       final content = reader?.novel.value;
       if (reader == null || content == null) break;
+      final startChapter = reader.chapterIndex;
       chapterTitle.value = content.title;
       _chunks = chunkText(content.title, content.content);
       _chunkIndex = 0;
-      final finishedChapter = await _speakChunks(gen);
-      if (!finishedChapter || gen != _generation) return;
+      if (_chunks.isEmpty) {
+        // 空章（无标题无正文/只有图片占位）：连跳几章就停，
+        // 不瞬间翻完整本书；每章也留一点间隔
+        emptyStreak++;
+        if (emptyStreak >= 3 ||
+            reader.chapterIndex >= reader.chapterTotal - 1) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        if (gen != _generation) return;
+        if (reader.chapterIndex != startChapter) continue;
+        await reader.nextChapter();
+        if (!await _waitChapter(gen, reader, startChapter)) return;
+        continue;
+      }
+      emptyStreak = 0;
+      final finishedChapter = await _speakChunks(gen, startChapter);
+      if (gen != _generation) return;
+      // 朗读中用户手动翻了章：跟随新章从头读，不再按旧章
+      // 位置 nextChapter 把新章跳过去（脱节跳章）
+      if (reader.chapterIndex != startChapter) continue;
+      if (!finishedChapter) return;
       // 章末：还有下一章自动翻章续读，翻章失败（已是最后一章）即停
       if (reader.chapterIndex >= reader.chapterTotal - 1) break;
-      final before = reader.chapterIndex;
       await reader.nextChapter();
-      if (reader.chapterIndex == before) break;
-      // 等新章正文落位（离线读文件/在线解析都可能异步）
-      var waited = 0;
-      while (reader.novel.value?.title == content.title && waited < 50) {
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-        waited++;
-        if (gen != _generation) return;
-      }
+      if (reader.chapterIndex == startChapter) break;
+      if (!await _waitChapter(gen, reader, startChapter)) return;
     }
     if (gen == _generation) {
       active.value = false;
@@ -105,10 +120,34 @@ class ReaderTtsService {
     }
   }
 
-  /// 逐块朗读当前章；返回 true = 整章读完，false = 被暂停/停止打断
-  Future<bool> _speakChunks(int gen) async {
+  /// 等新章正文落位：按章号+正文对象变化判定（旧版只比标题，
+  /// 同名章/加载失败时会把旧章重读或误判）。超时返回 false 停。
+  Future<bool> _waitChapter(
+      int gen, ReaderController reader, int fromChapter) async {
+    var waited = 0;
+    while (reader.chapterIndex == fromChapter ||
+        reader.loading.value ||
+        reader.novel.value == null) {
+      if (waited >= 50) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      waited++;
+      if (gen != _generation) return false;
+      if (reader.error.value.isNotEmpty) return false;
+    }
+    return true;
+  }
+
+  /// 逐块朗读当前章；返回 true = 整章读完，false = 被暂停/
+  /// 停止/手动翻章打断
+  Future<bool> _speakChunks(int gen, int startChapter) async {
     while (_chunkIndex < _chunks.length) {
       if (gen != _generation || !active.value) return false;
+      if (_reader?.chapterIndex != startChapter) {
+        try {
+          await _tts.stop();
+        } catch (_) {}
+        return false;
+      }
       if (_paused) {
         // 暂停中：等 resume 把 playing 置回 true（轮询，免 completer 泄漏）
         await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -122,6 +161,7 @@ class ReaderTtsService {
         return false;
       }
       if (gen != _generation) return false;
+      if (_reader?.chapterIndex != startChapter) return false;
       // speak 完成有两种：真读完 / 暂停 stop 打断——后者不推进块序号，
       // 继续时重读本块
       if (_paused) continue;

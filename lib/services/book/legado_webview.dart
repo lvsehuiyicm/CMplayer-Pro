@@ -28,10 +28,19 @@ class LegadoWebViewCancelToken {
 
   Future<void> get _onCancel =>
       (_completer ??= Completer<void>()).future;
+
+  /// 取消通知（HTTP/JS 链路挂 dio CancelToken 用）：
+  /// 已取消时立即完成。
+  Future<void> get onCancel =>
+      _cancelled ? Future<void>.value() : _onCancel;
+
+  void throwIfCancelled() {
+    if (_cancelled) throw LegadoException('已取消');
+  }
 }
 
-/// 单次渲染的总预算：deadline 在入队时起算（排队时间也算，
-/// 校验/搜索给的阶段超时不再被队列放大），种 cookie、起
+/// 单次渲染的总预算：deadline 在出队开跑时起算（排队
+/// 不吃预算，阶段超时由调用方令牌管），种 cookie、起
 /// 引擎、加载、探针、页内求值、收 cookie、dispose 全部
 /// 共用同一份 remaining，每个 await 都套有界等待——任何
 /// 一步挂起都不会把串行队列永久卡死。
@@ -193,8 +202,11 @@ abstract final class LegadoWebView {
   /// [js] 非空时页面稳定后在页内求值，返回非空字符串作正文
   /// （如 document.cookie、result 变量）；求值为空/异常重试后
   /// 仍无结果就抛错让上层回落直连，不拿 outerHTML 假装成功。
-  /// [timeout] 是含排队的总预算：入队起算，排队过期出队即
-  /// 跳过；[cancelToken] 取消后排队任务跳过、运行任务中止。
+  /// [timeout] 是渲染本身的预算：出队真正开跑才起算，
+  /// 排队时间不吃预算（审计项：入队起算排队即过期，
+  /// 后面的源还没跑就被判超时）；排队期间被取消的任务
+  /// 出队直接跳过。调用方等任务真退场才拿到结果，
+  /// 不提前放弃等待让并发超设计。
   /// 超时/取消/无内容/停在验证页抛 [LegadoException]。
   static Future<(String, String)> render(
     LegadoSource source,
@@ -205,9 +217,6 @@ abstract final class LegadoWebView {
     Duration timeout = const Duration(seconds: 25),
     LegadoWebViewCancelToken? cancelToken,
   }) {
-    // deadline 入队起算：排队时间计入预算，后面的源不再
-    // 因为前面排队被校验误判超时、判死的渲染也不再跑满
-    final deadline = DateTime.now().add(timeout);
     final task = _renderQueue.then(
       (_) => _renderOnce(
         source,
@@ -216,36 +225,13 @@ abstract final class LegadoWebView {
         js: js,
         headers: headers,
         timeout: timeout,
-        deadline: deadline,
+        deadline: DateTime.now().add(timeout),
         cancelToken: cancelToken,
       ),
     );
     // 队列链只等完成不传结果，单个渲染失败不能把队列卡死
     _renderQueue = task.then<void>((_) {}, onError: (Object _) {});
-    if (cancelToken == null) return task;
-    // 调用方取消后立刻拿到取消错误，不用等排到队头；
-    // 队列里的任务出队时见令牌已取消会直接跳过
-    final completer = Completer<(String, String)>();
-    unawaited(
-      task.then(
-        (value) {
-          if (!completer.isCompleted) completer.complete(value);
-        },
-        onError: (Object e, StackTrace s) {
-          if (!completer.isCompleted) completer.completeError(e, s);
-        },
-      ),
-    );
-    unawaited(
-      cancelToken._onCancel.then((_) {
-        if (!completer.isCompleted) {
-          completer.completeError(
-            LegadoException('WebView 渲染已取消：$url'),
-          );
-        }
-      }),
-    );
-    return completer.future;
+    return task;
   }
 
   /// 推可见浏览器页（startBrowser/startBrowserAwait 用）：
@@ -287,6 +273,38 @@ abstract final class LegadoWebView {
       }),
     );
     return completer.future;
+  }
+
+  /// 清全局 WebView cookie 库里指定 host 的全部 cookie
+  /// （退出登录/删源用）：以前只清罐不清除全局库，下次
+  /// 打开浏览器/渲染旧登录态又被回收复活、还串给同站
+  /// 其它源（审计严重项）。逐 host 取现状逐个删，
+  /// 单个失败不拦其余。
+  static Future<void> clearCookiesForHosts(
+    Iterable<String> hosts,
+  ) async {
+    final manager = iaw.CookieManager.instance();
+    final seen = <String>{};
+    for (final raw in hosts) {
+      final host = raw.trim().toLowerCase();
+      if (host.isEmpty || !seen.add(host)) continue;
+      for (final scheme in const ['https', 'http']) {
+        final url = '$scheme://$host/';
+        try {
+          final list = await manager
+              .getCookies(url: iaw.WebUri(url))
+              .timeout(const Duration(seconds: 3));
+          for (final c in list) {
+            if (c.name.isEmpty) continue;
+            try {
+              await manager
+                  .deleteCookie(url: iaw.WebUri(url), name: c.name)
+                  .timeout(const Duration(seconds: 2));
+            } catch (_) {}
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   static Future<String?> _openBrowserOnce(

@@ -113,4 +113,93 @@ void main() {
       expect(GStorage.getSearchOnlyDefault(), isTrue);
     });
   });
+  // 审计修复：勾选按接口分键、全不选不反转、新增源默认勾选、
+  // 只搜默认源过可搜索/禁用过滤。
+  group('搜索勾选作用域与全不选', () {
+    List<T4Site> twoSites() => [
+          T4Site(key: 's1', name: '源一', api: 'https://x/1', sourceType: 't4'),
+          T4Site(key: 's2', name: '源二', api: 'https://x/2', sourceType: 't4'),
+        ];
+
+    void useProfile(String id) {
+      SiteController.to.profiles.assignAll([
+        SourceProfile(id: 'p1', name: '接口一'),
+        SourceProfile(id: 'p2', name: '接口二'),
+      ]);
+      SiteController.to.activeProfileId.value = id;
+      SiteController.to.activeFolder.value = '';
+    }
+
+    test('亲手全不选后同步仍为空，不反转全选', () {
+      useProfile('p1');
+      SiteController.to.sites.assignAll(twoSites());
+      searchController.deselectAllSites();
+      expect(searchController.selectedKeys, isEmpty);
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, isEmpty);
+    });
+
+    test('勾选按接口分开，切接口互不串选不覆盖', () {
+      useProfile('p1');
+      SiteController.to.sites.assignAll(twoSites());
+      searchController.deselectAllSites();
+      expect(searchController.selectedKeys, isEmpty);
+
+      useProfile('p2');
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, ['s1', 's2']);
+      searchController.setSiteSelected(twoSites()[0], false);
+      expect(searchController.selectedKeys, ['s2']);
+
+      useProfile('p1');
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, isEmpty);
+
+      useProfile('p2');
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, ['s2']);
+    });
+
+    test('新增源默认勾选，已取消的旧源不复活', () {
+      useProfile('p1');
+      final sites = twoSites();
+      SiteController.to.sites.assignAll(sites);
+      searchController.setSiteSelected(sites[0], false);
+      expect(searchController.selectedKeys, ['s2']);
+
+      SiteController.to.sites.assignAll([
+        ...sites,
+        T4Site(key: 's3', name: '新源', api: 'https://x/3', sourceType: 't4'),
+      ]);
+      searchController.syncSelectionForSheet();
+      expect(searchController.selectedKeys, ['s2', 's3']);
+    });
+
+    test('只搜默认源：当前源不可搜/被禁用时不硬搜', () {
+      useProfile('p1');
+      final sites = [
+        T4Site(
+            key: 's1',
+            name: '不可搜',
+            api: 'https://x/1',
+            searchable: 0,
+            sourceType: 't4'),
+        T4Site(key: 's2', name: '源二', api: 'https://x/2', sourceType: 't4'),
+      ];
+      SiteController.to.sites.assignAll(sites);
+      SiteController.to.current.value = sites[0];
+      searchController.setOnlyDefault(true);
+      // search() 内部 _effectiveSites 为私有：以状态未变验证未发出
+      // 搜索（sites 状态表保持空、关键词不落）
+      searchController.search('三体');
+      expect(searchController.states, isEmpty);
+      expect(searchController.keyword.value, isEmpty);
+
+      SiteController.to.current.value = sites[1];
+      SiteController.to.disabledKeys.add('s2');
+      searchController.search('三体');
+      expect(searchController.states, isEmpty);
+      expect(searchController.keyword.value, isEmpty);
+    });
+  });
 }

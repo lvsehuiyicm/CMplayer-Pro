@@ -2,6 +2,8 @@ import 'package:ds_player/services/music/lx_models.dart';
 import 'package:ds_player/services/music/music_track.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/storage_pref.dart';
+import 'dart:math' show Random;
+
 import 'package:get/get.dart';
 
 /// 自建歌单一条：歌曲存 LxMusicInfo 全量（含 raw 解析素材），
@@ -138,6 +140,8 @@ class MusicUserLibraryService extends GetxService {
 
   static const historyCap = 100;
 
+  static int _idCounter = 0;
+
   @override
   void onInit() {
     super.onInit();
@@ -191,8 +195,15 @@ class MusicUserLibraryService extends GetxService {
     List<LxMusicInfo> songs = const [],
   }) {
     final seen = <String>{};
+    // 批量导入同毫秒建多个歌单 id 必撞（审计）：时间+进程
+    // 计数+随机后缀，且与存量查重
+    String newId;
+    do {
+      newId = 'pl_${DateTime.now().millisecondsSinceEpoch}'
+          '_${_idCounter++}_${Random().nextInt(1 << 30)}';
+    } while (playlists.any((e) => e.id == newId));
     final entry = UserPlaylist(
-      id: 'pl_${DateTime.now().millisecondsSinceEpoch}',
+      id: newId,
       name: name.trim().isEmpty ? '未命名歌单' : name.trim(),
       description: description.trim(),
       createdAt: DateTime.now(),

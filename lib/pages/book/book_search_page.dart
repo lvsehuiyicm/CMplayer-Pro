@@ -8,6 +8,7 @@ import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/utils/storage_pref.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -31,6 +32,9 @@ class _BookSearchPageState extends State<BookSearchPage> {
   final _total = 0.obs;
   bool _cancelled = false;
   int _runId = 0;
+  // 本轮取消令牌：停止/新搜索/退出真断底层
+  LegadoWebViewCancelToken? _runToken;
+  final _seenKeys = <String>{};
   String _kw = '';
   final _scroll = ScrollController();
   final _history = RxList<String>(Pref.bookSearchHistory);
@@ -51,6 +55,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   @override
   void dispose() {
     _cancelled = true;
+    _runToken?.cancel();
     _scroll.dispose();
     _keyword.dispose();
     super.dispose();
@@ -63,7 +68,11 @@ class _BookSearchPageState extends State<BookSearchPage> {
     _history.assignAll(Pref.addBookSearchHistory(kw));
     await LegadoSourceService.to.ensureLoaded();
     final run = ++_runId;
+    _runToken?.cancel();
+    final token = LegadoWebViewCancelToken();
+    _runToken = token;
     _cancelled = false;
+    _seenKeys.clear();
     _results.clear();
     _done.value = 0;
     _total.value = LegadoSourceService.to.searchable.length;
@@ -74,6 +83,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
         // 批量搜书抑制可见浏览器，逐源弹页会拦死搜索
         interactive: false,
         isCancelled: () => _cancelled || run != _runId,
+        cancelToken: token,
         onProgress: (done, total) {
           if (run == _runId) {
             _done.value = done;
@@ -85,8 +95,17 @@ class _BookSearchPageState extends State<BookSearchPage> {
           // 同名排最前（Pro 0.0.28，xu：搜的不是想要的）：
           // 每批到货重排，滚动位置保持不动不跳
           final offset = _scroll.hasClients ? _scroll.offset : 0.0;
+          // 跨批去重：同源同书地址只进一次（不同源同名保留）
+          final fresh = [
+            for (final b in books)
+              if (_seenKeys.add(
+                '${b.source.key}|${b.bookUrl.isEmpty ? '${b.name}|${b.author}' : b.bookUrl}',
+              ))
+                b,
+          ];
+          if (fresh.isEmpty) return;
           _results
-            ..addAll(books)
+            ..addAll(fresh)
             ..sort(_byRelevance)
             ..refresh();
           if (offset > 0) {
@@ -185,6 +204,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
   void _cancel() {
     _cancelled = true;
+    _runToken?.cancel();
     _searching.value = false;
   }
 

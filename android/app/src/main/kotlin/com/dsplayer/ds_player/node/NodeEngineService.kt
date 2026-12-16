@@ -42,6 +42,9 @@ class NodeEngineService : Service() {
     @Volatile
     private var runningPort = 0
 
+    @Volatile
+    private var runningToken = ""
+
     override fun onBind(intent: Intent?): IBinder {
         Log.i(TAG, "onBind pid=${android.os.Process.myPid()}")
         if (intent != null) startNode(intent)
@@ -64,10 +67,11 @@ class NodeEngineService : Service() {
             // 一次）：写错误文件让 Dart 快速失败，自杀后下次重试
             // 拉新进程，而不是让 Dart 对着新端口轮询满 60s
             val port = intent.getIntExtra(EXTRA_PORT, 0)
-            if (port != runningPort) {
+            val token = intent.getStringExtra(EXTRA_TOKEN) ?: ""
+            if (port != runningPort || token != runningToken) {
                 val workDir = intent.getStringExtra(EXTRA_WORK_DIR) ?: ""
                 runCatching {
-                    File(workDir, "node-error.txt")
+                    File(workDir, "node-error-$port.txt")
                         .writeText("stale node process, retry")
                 }
                 android.os.Process.killProcess(android.os.Process.myPid())
@@ -76,6 +80,7 @@ class NodeEngineService : Service() {
         }
         started = true
         runningPort = intent.getIntExtra(EXTRA_PORT, 0)
+        runningToken = intent.getStringExtra(EXTRA_TOKEN) ?: ""
         val libDir = intent.getStringExtra(EXTRA_LIB_DIR) ?: ""
         val scriptPath = intent.getStringExtra(EXTRA_SCRIPT_PATH) ?: ""
         val port = intent.getIntExtra(EXTRA_PORT, 0)
@@ -104,7 +109,7 @@ class NodeEngineService : Service() {
                 // 失败原因落文件，Dart 侧轮询就绪时读到立即报不可用，
                 // 不等满 60s 超时
                 runCatching {
-                    File(workDir, "node-error.txt")
+                    File(workDir, "node-error-$port.txt")
                         .writeText("${t.javaClass.simpleName}: ${t.message}")
                 }
             } finally {

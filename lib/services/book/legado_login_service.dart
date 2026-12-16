@@ -2,6 +2,7 @@ import 'package:ds_player/services/book/legado_js.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
 import 'package:ds_player/services/book/legado_state_store.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/utils/json_utils.dart';
 
 /// 书源登录（Pro 0.0.46，参考阅读R做法、自己写）：
@@ -12,11 +13,16 @@ import 'package:ds_player/utils/json_utils.dart';
 ///   直接跑脚本，脚本自己发请求、putLoginHeader 存登录头）；
 ///   网页地址（开 WebView 让用户在站内登录，回来取 cookie
 ///   存进 cookie 罐，之后普通请求自动带）。
-/// - loginCheckJs：登录后/检查时跑一遍，抛错或返回 false
-///   判未登录，其余判已登录。
-/// - 验证码：loginUi 里名为验证码的字段或脚本里
-///   java.getVerificationCode(图片地址)，登录页出图让用户填，
-///   值存 vars，脚本 getVerificationCode() 取得到。
+/// - loginCheckJs：登录后/检查时跑一遍，只认明确真值
+///   （true/1/'true' 等），抛错/假值/空/错误页文本判未登录。
+///
+/// 登录假阳性修复（审计严重项）：以前 JS 脚本不抛错就标
+/// 已登录（密码错脚本自己吞错也算成功）、浏览器页一打开
+/// 收到任意访客 cookie 就标已登录、退出只清罐不清全局
+/// WebView cookie 下次回收复活。现在 JS 登录必须有证据
+/// （登录头/cookie 相对跑前新增或变化、或脚本明确返回
+/// 真值、或 loginCheckJs 通过）；浏览器登录只认相对打开
+/// 前基线变化的 cookie 且点完成才标；退出连全局库一起清。
 abstract final class LegadoLoginService {
   /// loginUi 解析成字段表（容错：json5 写法、缺字段跳过）。
   static List<LegadoLoginField> parseLoginUi(String raw) {
@@ -53,7 +59,8 @@ abstract final class LegadoLoginService {
     final parsed = JsonUtils.parse(raw);
     if (parsed is! Map) return {};
     return {
-      for (final e in parsed.entries) e.key.toString(): e.value?.toString() ?? '',
+      for (final e in parsed.entries)
+        e.key.toString(): e.value?.toString() ?? '',
     };
   }
 
@@ -70,43 +77,118 @@ abstract final class LegadoLoginService {
     LegadoStateStore.flush();
   }
 
-  /// 是否已有登录态（登录头 / 站点 cookie / 登录成功标记）。
+  /// 是否已有登录态：只认明确标记/登录头。罐里有任意
+  /// cookie 不算（访客 cookie 打开站点就有，以前误报
+  /// 已登录）；旧版浏览器登录存过标记，不受影响。
   static bool hasLoginState(LegadoSource source) {
     final vars = LegadoStateStore.varsFor(source.key);
     if ((vars['__loginHeader'] ?? '').isNotEmpty) return true;
-    if (vars['__loggedIn'] == '1') return true;
-    return LegadoStateStore.cookieForUrl(
-      source.key,
-      source.url,
-      jarEnabled: true,
-    ).isNotEmpty;
+    return vars['__loggedIn'] == '1';
+  }
+
+  /// 脚本返回值是不是明确真值（登录/检查共用，单测覆盖）。
+  static bool isTruthyResult(Object? result) {
+    if (result == true) return true;
+    if (result is num) return result != 0;
+    if (result is String) {
+      final s = result.trim().toLowerCase();
+      return s == 'true' || s == '1' || s == 'ok' || s == 'success';
+    }
+    if (result is Map) {
+      // {code:200} / {success:true} 形态
+      if (result['success'] == true) return true;
+      final code = result['code'];
+      if (code is num && code >= 200 && code < 300) return true;
+    }
+    return false;
+  }
+
+  /// loginCheckJs 结果判定：明确真值算；返回页面文本的
+  /// 脚本（取到用户名/个人页 HTML）文本非空且不带登录
+  /// 表单标记才算，登录页 HTML/错误提示不算。
+  static bool _checkOk(Object? result) {
+    if (isTruthyResult(result)) return true;
+    if (result is String) {
+      final s = result.trim();
+      if (s.isEmpty || s == '0' || s.toLowerCase() == 'false') {
+        return false;
+      }
+      final lower = s.toLowerCase();
+      final loginPage = lower.contains('type="password"') ||
+          lower.contains("type='password'") ||
+          lower.contains('请登录') ||
+          lower.contains('请先登录') ||
+          lower.contains('未登录') ||
+          lower.contains('login required');
+      return !loginPage;
+    }
+    if (result is Map && result.isNotEmpty) {
+      final code = result['code'];
+      if (code is num && code >= 400) return false;
+      return true;
+    }
+    return false;
+  }
+
+  static String _loginSnapshot(LegadoSource source) {
+    final vars = LegadoStateStore.varsFor(source.key);
+    final cookies = LegadoStateStore.cookiesSnapshot(source.key);
+    final keys = cookies.keys.toList()..sort();
+    return [
+      vars['__loginHeader'] ?? '',
+      vars['__cookie'] ?? '',
+      for (final k in keys) '$k=${cookies[k]}',
+    ].join('\n');
   }
 
   /// 跑 loginUrl 的 JS 登录脚本（function login() 形态补调用）。
-  static Future<void> runLoginJs(LegadoSource source) async {
-    var js = source.loginUrl.trim();
+  /// 返回是否有登录证据：脚本明确真值、登录头/cookie 相对
+  /// 跑前变化、或 loginCheckJs 通过，三者居一才标已登录；
+  /// 都没有清标记返回 false（调用方如实提示，不假装成功）。
+  static Future<bool> runLoginJs(LegadoSource source) async {
+    final before = _loginSnapshot(source);
+    final result = await _eval(source, _loginScript(source.loginUrl));
+    var ok = isTruthyResult(result) || _loginSnapshot(source) != before;
+    if (!ok && source.loginCheckJs.trim().isNotEmpty) {
+      ok = await checkLogin(source) ?? false;
+      return ok;
+    }
+    final vars = LegadoStateStore.varsFor(source.key);
+    vars['__loggedIn'] = ok ? '1' : '';
+    LegadoStateStore.flush();
+    return ok;
+  }
+
+  /// 跑 loginUi 按钮 action 的 JS（发验证码/注册跳转等）：
+  /// 不是登录动作，绝不标已登录（以前借 runLoginJs 跑，
+  /// 点发验证码就显示已登录）。
+  static Future<void> runActionJs(LegadoSource source, String action) async {
+    await _eval(source, _loginScript(action, callLogin: false));
+  }
+
+  static String _loginScript(String raw, {bool callLogin = true}) {
+    var js = raw.trim();
     js = js
         .replaceFirst(RegExp(r'^@js:', caseSensitive: false), '')
         .replaceFirst(RegExp(r'^<js>', caseSensitive: false), '')
         .replaceFirst(RegExp(r'</js>$', caseSensitive: false), '');
-    if (RegExp(r'function\s+login\s*\(').hasMatch(js) &&
+    if (callLogin &&
+        RegExp(r'function\s+login\s*\(').hasMatch(js) &&
         !RegExp(r'(^|[;\n}])\s*login\s*\(\s*\)').hasMatch(js)) {
       js = '$js\nlogin();';
     }
-    await _eval(source, js);
-    LegadoStateStore.varsFor(source.key)['__loggedIn'] = '1';
-    LegadoStateStore.flush();
+    return js;
   }
 
-  /// 跑 loginCheckJs 判登录态；没写检查脚本时按已有登录态判。
-  /// 返回 null = 源没写检查脚本、无法确证（只看本地状态）。
+  /// 跑 loginCheckJs 判登录态；没写检查脚本时返回 null
+  /// （无法确证，只看本地状态）。只认明确真值：脚本返回
+  /// 错误页 HTML/空串/false 都判未登录，不再「不抛错就算」。
   static Future<bool?> checkLogin(LegadoSource source) async {
     final js = source.loginCheckJs.trim();
     if (js.isEmpty) return null;
     try {
       final result = await _eval(source, _stripJsTag(js));
-      final ok = result != false &&
-          result?.toString().toLowerCase() != 'false';
+      final ok = _checkOk(result);
       LegadoStateStore.varsFor(source.key)['__loggedIn'] = ok ? '1' : '';
       LegadoStateStore.flush();
       return ok;
@@ -117,27 +199,58 @@ abstract final class LegadoLoginService {
     }
   }
 
-  /// 浏览器登录回来：WebView cookie 存进罐（显式 cookie，
-  /// enabledCookieJar 关着的源普通请求也带），标已登录。
-  static void saveWebCookies(
+  /// 浏览器登录完成：只存相对打开前基线新增/变化的
+  /// cookie（[baseline] 为打开页前全局库该 host 存量），
+  /// 有变化才标已登录；打开页面收到的访客 cookie 与基线
+  /// 相同不算登录。返回是否标了已登录。
+  static bool saveWebCookies(
     LegadoSource source,
     String url,
-    String cookie,
-  ) {
-    if (cookie.trim().isEmpty) return;
-    LegadoStateStore.setCookie(source.key, url, cookie);
+    String cookie, {
+    Map<String, String> baseline = const {},
+  }) {
+    if (cookie.trim().isEmpty) return false;
+    final current = <String, String>{};
+    for (final pair in cookie.split(';')) {
+      final i = pair.indexOf('=');
+      if (i > 0) {
+        current[pair.substring(0, i).trim()] =
+            pair.substring(i + 1).trim();
+      }
+    }
+    final changed = <String, String>{
+      for (final e in current.entries)
+        if (baseline[e.key] != e.value && e.value.isNotEmpty)
+          e.key: e.value,
+    };
+    if (changed.isEmpty) return false;
+    LegadoStateStore.absorbWebViewCookies(
+      source.key,
+      url,
+      baseline,
+      current,
+      explicit: true,
+    );
     LegadoStateStore.varsFor(source.key)['__loggedIn'] = '1';
     LegadoStateStore.flush();
+    return true;
   }
 
-  /// 退出登录：清登录头、站点 cookie 与标记，账号密码保留
-  /// （下次登录不用重填，要清在表单里删）。
-  static void logout(LegadoSource source) {
+  /// 退出登录：清登录头、站点 cookie 与标记，并清全局
+  /// WebView cookie 库里该源各 host 的 cookie（不清下次
+  /// 打开浏览器/渲染又回收复活、串给同站其它源）。
+  /// 账号密码保留（下次登录不用重填，要清在表单里删）。
+  static Future<void> logout(LegadoSource source) async {
+    final hosts = <String>{
+      Uri.tryParse(source.url)?.host ?? '',
+      ...LegadoStateStore.cookieHosts(source.key),
+    };
     final vars = LegadoStateStore.varsFor(source.key);
     vars['__loginHeader'] = '';
     vars['__loggedIn'] = '';
     LegadoStateStore.removeCookie(source.key);
     LegadoStateStore.flush();
+    await LegadoWebView.clearCookiesForHosts(hosts);
   }
 
   /// 脚本里 java.getVerificationCode('图片地址') 的字面量地址，
@@ -160,7 +273,12 @@ abstract final class LegadoLoginService {
     final ctx = RuleContext(
       baseUrl: source.url,
       vars: LegadoStateStore.varsFor(source.key),
-    )..jsEval = LegadoJs.evaluator(source: source, content: '');
+    )..jsEval = LegadoJs.evaluator(
+        source: source,
+        content: '',
+        // 登录脚本是用户单点动作，可弹浏览器过验证
+        interactive: true,
+      );
     return ctx.jsEval!(js, '', ctx);
   }
 }

@@ -63,6 +63,12 @@ class _NovelReaderViewState extends State<NovelReaderView>
   int _pageIndex = 0;
   int _pageCount = 1;
 
+  /// 连点翻页目标页：动画未落位时 _pageIndex 还没变，旧版
+  /// 快速连点每次都 animate 到同一页（只翻一页）
+  int _pageTarget = 0;
+  bool _pageAnimating = false;
+  bool _chapterFlipPending = false;
+
   bool _chromeVisible = false;
 
   // 点按判定（Pro 0.0.40）：正文每段 SelectableText 的 tap 识别器在手势
@@ -106,6 +112,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
 
   // ===== 自动滚动（升级稿 §7.4，滚动模式专属）=====
   Timer? _autoTimer;
+  String _autoSignature = '';
   int _stuckTicks = 0;
   bool _autoFlipPending = false;
 
@@ -496,25 +503,40 @@ class _NovelReaderViewState extends State<NovelReaderView>
   /// 前/后翻页；章边界自动跨章（§6.4）。滚动模式映射翻章（§九）。
   /// 仿真 = Pro 预留：落盘值命中时按翻页体系处理（cover 回落）。
   void _pageBy(int dir) {
+    _hasSelection = false; // 翻页后旧选区已失效，不卡后续点按
     if (!_paging(_reader.novelSettings.value)) {
       dir > 0 ? _reader.nextChapter() : _reader.prevChapter();
       return;
     }
     final c = _pageController;
     if (c == null || !c.hasClients || _pageCount == 0) return;
-    final next = _pageIndex + dir;
+    final next = _pageTarget + dir;
     if (next >= 0 && next < _pageCount) {
-      c.animateToPage(
-        next,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-      );
-    } else if (next < 0) {
-      if (_reader.chapterIndex > 0) _reader.prevChapter();
-    } else {
-      if (_reader.chapterIndex < _reader.chapterTotal - 1) {
-        _reader.nextChapter();
-      }
+      _pageTarget = next;
+      _pageAnimating = true;
+      unawaited(c
+          .animateToPage(
+            next,
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+          )
+          .whenComplete(() {
+        if (_pageTarget == next) _pageAnimating = false;
+      }));
+    } else if (!_chapterFlipPending) {
+      // 章边界连点只翻一次章，防动画/加载期重复 nextChapter 跳章
+      _chapterFlipPending = true;
+      unawaited(() async {
+        try {
+          if (next < 0) {
+            if (_reader.chapterIndex > 0) await _reader.prevChapter();
+          } else if (_reader.chapterIndex < _reader.chapterTotal - 1) {
+            await _reader.nextChapter();
+          }
+        } finally {
+          _chapterFlipPending = false;
+        }
+      }());
     }
   }
 
@@ -558,12 +580,22 @@ class _NovelReaderViewState extends State<NovelReaderView>
   void _onTapPointerUp(PointerUpEvent e) {
     if (e.pointer != _tapPointer) return;
     _tapPointer = null;
+    final wasButton = e.pointer == _buttonPointer;
+    // 用完即清：pointer id 会被系统复用，旧版不清导致点过翻章
+    // 按钮后，后续同 id 点正文永远被当按钮点、菜单失效
+    _buttonPointer = null;
     final dt = DateTime.now().difference(_tapDownAt).inMilliseconds;
     final moved = (e.position - _tapDownPos).distance;
-    // 长按选字（>=400ms）/滑动翻页滚动（位移>=24）/点按消选区/翻章按钮
+    // 长按选字（>=400ms）/滑动翻页滚动（位移>=24）/翻章按钮
     // 都不算点按分区；快速轻点立即开关上下栏或翻页
-    if (dt >= 400 || moved >= 24 || _selectionAtDown) return;
-    if (e.pointer == _buttonPointer) return;
+    if (dt >= 400 || moved >= 24 || wasButton) return;
+    if (_selectionAtDown) {
+      // 点按消选区只吃这一次；旧版 _hasSelection 不复位会
+      // 把之后所有点按都挡掉（选字后翻页/菜单卡死）
+      _hasSelection = false;
+      _selectionAtDown = false;
+      return;
+    }
     if (_paging(_reader.novelSettings.value)) {
       _onPageTap(e.position.dx);
     } else {
@@ -629,6 +661,9 @@ class _NovelReaderViewState extends State<NovelReaderView>
           : 0;
       _pageController = PageController(initialPage: initial);
       _pageIndex = initial;
+      _pageTarget = initial;
+      _pageAnimating = false;
+      _hasSelection = false;
       _pageBuildKey = buildKey;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         // initialPage 只在 position 首次 attach 应用；换 controller 时
@@ -657,6 +692,8 @@ class _NovelReaderViewState extends State<NovelReaderView>
       onSelectionChanged: (v) => _hasSelection = v,
       onPageChanged: (page) {
         _pageIndex = page;
+        if (!_pageAnimating) _pageTarget = page; // 手滑落位同步
+        _hasSelection = false;
         _reader.reportScrollRatio((page + 0.5) / _pageCount);
         _setProgressText('${page + 1}/$_pageCount');
       },
@@ -788,10 +825,15 @@ class _NovelReaderViewState extends State<NovelReaderView>
     final should = s.autoScroll &&
         _reader.novel.value != null &&
         _reader.error.value.isEmpty;
-    if (should && _autoTimer == null) {
+    final paging = _paging(s);
+    // 速度/模式变化必须重建 timer：旧版 timer 已存在就不再建，
+    // 改速度不生效、切模式后回调还按旧模式翻（跳章/不翻）
+    final signature = '$paging|${s.autoScrollSpeed.round()}';
+    if (should && (_autoTimer == null || _autoSignature != signature)) {
+      _autoTimer?.cancel();
+      _autoSignature = signature;
       _stuckTicks = 0;
       _autoFlipPending = false;
-      final paging = _paging(s);
       _autoTimer = Timer.periodic(
         paging
             ? Duration(
@@ -804,6 +846,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
     } else if (!should && _autoTimer != null) {
       _autoTimer?.cancel();
       _autoTimer = null;
+      _autoSignature = '';
     }
   }
 
@@ -858,7 +901,15 @@ class _NovelReaderViewState extends State<NovelReaderView>
   void _jumpToChapterRatio(int chapter, double ratio) {
     _pendingRatio = ratio;
     _reader.novelScrollRatio = ratio;
-    unawaited(_reader.openChapter(chapter));
+    unawaited(() async {
+      await _reader.openChapter(chapter);
+      if (!mounted) return;
+      // openChapter 会把比例清零，落位后再恢复并定位
+      // （翻页模式靠 novelScrollRatio 算 initialPage）
+      _pendingRatio = ratio;
+      _reader.novelScrollRatio = ratio;
+      _applyRatioNow(ratio);
+    }());
   }
 
   void _showBookSearch() {
@@ -894,8 +945,67 @@ class _NovelReaderViewState extends State<NovelReaderView>
       bookKey: _extrasBookKey,
       bookTitle: _reader.offlineItem?.vodName ?? '本书',
       chapterTitles: _reader.chapterTitles,
-      onJump: (chapter, quote) => _jumpToChapterRatio(chapter, 0),
+      onJump: (chapter, quote) =>
+          unawaited(_jumpToQuote(chapter, quote)),
     ));
+  }
+
+  void _showBookmarks() {
+    unawaited(showBookmarksSheet(
+      context,
+      bookKey: _extrasBookKey,
+      onJump: _jumpToChapterRatio,
+    ));
+  }
+
+  /// 笔记跳转定位到划线处（旧版只跳章首）：先在目标章正文里
+  /// 找 quote 算比例，找不到才回章首
+  Future<void> _jumpToQuote(int chapter, String quote) async {
+    double ratioOf(String? text) {
+      if (text == null || text.isEmpty || quote.trim().isEmpty) {
+        return 0;
+      }
+      final at = text.indexOf(quote.trim());
+      return at < 0 ? 0 : (at / text.length).clamp(0.0, 1.0);
+    }
+
+    if (_reader.isOffline) {
+      final text =
+          await NovelDownloadService.readChapter(_extrasBookKey, chapter);
+      _jumpToChapterRatio(chapter, ratioOf(text));
+      return;
+    }
+    if (chapter == _reader.chapterIndex) {
+      final ratio = ratioOf(_reader.novel.value?.content);
+      _pendingRatio = ratio;
+      _reader.novelScrollRatio = ratio;
+      _applyRatioNow(ratio);
+      return;
+    }
+    await _reader.openChapter(chapter);
+    if (!mounted) return;
+    final ratio = ratioOf(_reader.novel.value?.content);
+    _pendingRatio = ratio;
+    _reader.novelScrollRatio = ratio;
+    _applyRatioNow(ratio);
+  }
+
+  void _applyRatioNow(double ratio) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_paging(_reader.novelSettings.value)) {
+        final c = _pageController;
+        if (c != null && c.hasClients && _pageCount > 0) {
+          final page =
+              (ratio * _pageCount).floor().clamp(0, _pageCount - 1);
+          _pageTarget = page;
+          c.jumpToPage(page);
+        }
+      } else if (_scroll.hasClients) {
+        final max = _scroll.position.maxScrollExtent;
+        if (max > 0) _scroll.jumpTo(max * ratio);
+      }
+    });
   }
 
   Future<void> _onSelectionAction(String action, String text) async {
@@ -1059,6 +1169,9 @@ class _NovelReaderViewState extends State<NovelReaderView>
                     onPointerUp: _onTapPointerUp,
                     onPointerCancel: (e) {
                       if (e.pointer == _tapPointer) _tapPointer = null;
+                      if (e.pointer == _buttonPointer) {
+                        _buttonPointer = null;
+                      }
                     },
                     onPointerMove: _onPointerMove,
                     child: NotificationListener<ScrollNotification>(
@@ -1119,7 +1232,17 @@ class _NovelReaderViewState extends State<NovelReaderView>
                   right: settings.pageMargin,
                   bottom: settings.vMarginBottom + bottomInset + 2,
                   child: IgnorePointer(
-                    child: ReaderFooter(
+                    // 横屏页脚与正文版心同宽居中
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: (settings.dualPage &&
+                                  MediaQuery.sizeOf(context).width >
+                                      MediaQuery.sizeOf(context).height)
+                              ? 1100
+                              : 640,
+                        ),
+                        child: ReaderFooter(
                       key: ValueKey(
                         'footer-${settings.showClock}'
                         '-${settings.showBattery}-${settings.showProgress}'
@@ -1127,7 +1250,9 @@ class _NovelReaderViewState extends State<NovelReaderView>
                       ),
                       settings: settings,
                       palette: palette,
-                      progress: _progressText,
+                          progress: _progressText,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1195,6 +1320,7 @@ class _NovelReaderViewState extends State<NovelReaderView>
                       onDownload: reader.isOffline ? null : _download,
                       onSearch: _showBookSearch,
                       onBookmark: () => unawaited(_addBookmark()),
+                      onBookmarks: _showBookmarks,
                       onNotes: _showNotes,
                       onTts: () {
                         final tts = ReaderTtsService.instance;
@@ -1364,35 +1490,8 @@ class _ChapterBodyState extends State<_ChapterBody> {
     Future.delayed(const Duration(milliseconds: 500), apply);
   }
 
-  TextSpan _highlightSpan(String para, TextStyle style) {
-    final quotes =
-        widget.highlights.where((q) => q.isNotEmpty && para.contains(q));
-    if (quotes.isEmpty) return TextSpan(text: para, style: style);
-    final spans = <TextSpan>[];
-    var rest = para;
-    while (rest.isNotEmpty) {
-      String? hit;
-      var at = -1;
-      for (final q in quotes) {
-        final i = rest.indexOf(q);
-        if (i >= 0 && (at < 0 || i < at)) {
-          at = i;
-          hit = q;
-        }
-      }
-      if (hit == null || at < 0) {
-        spans.add(TextSpan(text: rest, style: style));
-        break;
-      }
-      if (at > 0) spans.add(TextSpan(text: rest.substring(0, at), style: style));
-      spans.add(TextSpan(
-        text: hit,
-        style: style.copyWith(backgroundColor: const Color(0xFFFFE58A)),
-      ));
-      rest = rest.substring(at + hit.length);
-    }
-    return TextSpan(children: spans);
-  }
+  TextSpan _highlightSpan(String para, TextStyle style) =>
+      TextSpan(children: highlightSpans(para, style, widget.highlights));
 
   Widget _selectionMenu(BuildContext menuContext,
       EditableTextState editableState, String para) {
@@ -1569,6 +1668,9 @@ class _ChapterHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = settings;
     final p = palette;
+    final media = MediaQuery.sizeOf(context);
+    final maxW =
+        (s.dualPage && media.width > media.height) ? 1100.0 : 640.0;
     return ColoredBox(
       color: p.background,
       child: Padding(
@@ -1578,7 +1680,11 @@ class _ChapterHeader extends StatelessWidget {
           s.pageMargin,
           8,
         ),
-        child: Row(
+        // 横屏章题与正文版心同宽居中，不贴左
+        child: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxW),
+            child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Container(
@@ -1600,6 +1706,8 @@ class _ChapterHeader extends StatelessWidget {
               ),
             ),
           ],
+            ),
+          ),
         ),
       ),
     );

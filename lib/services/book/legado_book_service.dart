@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Completer, Timer, unawaited;
 import 'dart:convert' show utf8;
 import 'dart:io' show File;
 
@@ -23,7 +23,13 @@ import 'package:path/path.dart' as path;
 /// 脚本 startBrowser 可弹可见浏览器；批量入口（校验/搜书/
 /// 换源候选/补封面/预取下一章）必须传 false 抑制弹窗，
 /// startBrowserAwait 回落无头渲染。isCancelled 推页前复查。
+/// cancelToken 真取消底层（dio 断连/渲染出队/浏览器不推页），
+/// 停止/超时/退出都走它，不再靠 .timeout 放弃等待。
 abstract final class LegadoBookService {
+  /// 全局批量闸门：搜书/校验/补封面/换源共用 10 个槽位。
+  /// 旧一轮已取消但底层还在退场时，新一轮排队等槽位，
+  /// 并发永不超设计（审计严重项）。
+  static final batchGate = _BatchGate(10);
   static const _searchConcurrency = 10;
   static const _sourceTimeout = Duration(seconds: 15);
 
@@ -37,6 +43,7 @@ abstract final class LegadoBookService {
     int page = 1,
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     var url = template.trim();
     // <a,b> 分页形态：第一页用 a，其余用 b
@@ -59,6 +66,7 @@ abstract final class LegadoBookService {
           content: '',
           interactive: interactive,
           isCancelled: isCancelled,
+          cancelToken: cancelToken,
         );
       url = await LegadoRule.getString('', url, ctx);
     }
@@ -81,6 +89,7 @@ abstract final class LegadoBookService {
     Map<String, Object?> jsVars = const {},
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
     void Function(List<Map<String, Object?>> opens)? onOpenRequests,
   }) {
     // vars 恒为按源落盘表：java.put/@put/source 变量/cache/登录头
@@ -94,6 +103,7 @@ abstract final class LegadoBookService {
         content: content,
         interactive: interactive,
         isCancelled: isCancelled,
+        cancelToken: cancelToken,
         onOpenRequests: onOpenRequests,
       );
   }
@@ -109,16 +119,19 @@ abstract final class LegadoBookService {
     int page = 1,
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     final url = await buildUrl(source, source.searchUrl,
         key: keyword,
         page: page,
         interactive: interactive,
-        isCancelled: isCancelled);
+        isCancelled: isCancelled,
+        cancelToken: cancelToken);
     final (text, finalUrl) = await LegadoHttp.fetch(
       source,
       url,
       timeout: _sourceTimeout,
+      cancelToken: cancelToken,
     );
     return parseSearchResult(
       source,
@@ -129,6 +142,7 @@ abstract final class LegadoBookService {
       page: page,
       interactive: interactive,
       isCancelled: isCancelled,
+      cancelToken: cancelToken,
     );
   }
 
@@ -145,6 +159,7 @@ abstract final class LegadoBookService {
     int page = 1,
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     final kw = keyword.trim();
     final redirected = requestedUrl.isNotEmpty &&
@@ -156,6 +171,7 @@ abstract final class LegadoBookService {
         finalUrl,
         interactive: interactive,
         isCancelled: isCancelled,
+        cancelToken: cancelToken,
       );
       // 地址形态已是书籍详情页，详情字段取到多少算多少，
       // 书名没取到就用关键词占位（点进去 fetchInfo 再补）
@@ -164,7 +180,8 @@ abstract final class LegadoBookService {
     final books = await _parseBookList(source, text, finalUrl, 'ruleSearch',
         jsVars: {'key': keyword, 'page': page},
         interactive: interactive,
-        isCancelled: isCancelled);
+        isCancelled: isCancelled,
+        cancelToken: cancelToken);
     if (books.isNotEmpty || kw.isEmpty) return books;
     // 列表为空再试详情：书名/作者与关键词互含才认，防把
     // 搜索页的标题/推荐位误当一本书塞进结果
@@ -174,6 +191,7 @@ abstract final class LegadoBookService {
       finalUrl,
       interactive: interactive,
       isCancelled: isCancelled,
+      cancelToken: cancelToken,
     );
     final name = book.name.trim();
     final author = book.author.trim();
@@ -213,7 +231,10 @@ abstract final class LegadoBookService {
     required void Function(int done, int total) onProgress,
     required bool Function() isCancelled,
     bool interactive = false,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
+    bool cancelled() =>
+        (cancelToken?.isCancelled ?? false) || isCancelled();
     // 粘贴书籍链接：按 bookUrlPattern 认源直达详情（312 源），
     // 认到就只走匹配源，不再全源搜链接文本
     final kw = keyword.trim();
@@ -222,11 +243,13 @@ abstract final class LegadoBookService {
       if (matched.isNotEmpty) {
         var done = 0;
         for (final book in matched) {
-          if (isCancelled()) break;
+          if (cancelled()) break;
           try {
             final info = await fetchInfo(book,
-                interactive: interactive, isCancelled: isCancelled);
-            if (!isCancelled()) onBatch([info]);
+                interactive: interactive,
+                isCancelled: isCancelled,
+                cancelToken: cancelToken);
+            if (!cancelled()) onBatch([info]);
           } catch (_) {}
           done++;
           onProgress(done, matched.length);
@@ -238,18 +261,41 @@ abstract final class LegadoBookService {
     var done = 0;
     var next = 0;
     Future<void> worker() async {
-      while (!isCancelled()) {
+      while (!cancelled()) {
         final i = next++;
         if (i >= sources.length) return;
+        // 全局闸门占槽：旧一轮底层未退场时新一轮排队，
+        // 并发不超设计；单源总时限到点取消子令牌真断底层，
+        // 等它退场才释放槽位（不再 .timeout 放弃等待）
+        final child = LegadoWebViewCancelToken();
+        if (cancelToken != null) {
+          unawaited(cancelToken.onCancel.then((_) => child.cancel()));
+        }
         try {
-          final books = await searchOne(sources[i], keyword,
-              interactive: interactive, isCancelled: isCancelled);
-          if (!isCancelled() && books.isNotEmpty) onBatch(books);
+          final books = await batchGate.run(child, () async {
+            final timer = Timer(
+              const Duration(seconds: 45),
+              child.cancel,
+            );
+            try {
+              return await searchOne(sources[i], keyword,
+                  interactive: interactive,
+                  isCancelled: isCancelled,
+                  cancelToken: child);
+            } finally {
+              timer.cancel();
+            }
+          });
+          if (!cancelled() && books != null && books.isNotEmpty) {
+            onBatch(books);
+          }
         } catch (_) {
           // 单源失败跳过（源站失效/规则不支持都属常态）
         }
-        done++;
-        onProgress(done, sources.length);
+        if (!cancelled()) {
+          done++;
+          onProgress(done, sources.length);
+        }
       }
     }
 
@@ -283,12 +329,15 @@ abstract final class LegadoBookService {
     LegadoSource source, {
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     var raw = source.exploreUrl.trim();
     if (raw.isEmpty) return const [];
     if (raw.toLowerCase().startsWith('@js:') || raw.contains('<js>')) {
       final ctx = _ctx(source, source.url, '',
-          interactive: interactive, isCancelled: isCancelled);
+          interactive: interactive,
+          isCancelled: isCancelled,
+          cancelToken: cancelToken);
       final v = await LegadoRule.getString('', raw, ctx);
       raw = v.trim();
     }
@@ -324,12 +373,20 @@ abstract final class LegadoBookService {
     int page = 1,
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     if (item.url.isEmpty) return const [];
     final url = await buildUrl(source, item.url,
-        page: page, interactive: interactive, isCancelled: isCancelled);
-    final (text, finalUrl) =
-        await LegadoHttp.fetch(source, url, timeout: _sourceTimeout);
+        page: page,
+        interactive: interactive,
+        isCancelled: isCancelled,
+        cancelToken: cancelToken);
+    final (text, finalUrl) = await LegadoHttp.fetch(
+      source,
+      url,
+      timeout: _sourceTimeout,
+      cancelToken: cancelToken,
+    );
     final section =
         source.rule('ruleExplore', 'bookList').isNotEmpty
             ? 'ruleExplore'
@@ -337,7 +394,8 @@ abstract final class LegadoBookService {
     return _parseBookList(source, text, finalUrl, section,
         jsVars: {'page': page},
         interactive: interactive,
-        isCancelled: isCancelled);
+        isCancelled: isCancelled,
+        cancelToken: cancelToken);
   }
 
   // ===== 列表解析（搜索/发现共用） =====
@@ -350,11 +408,13 @@ abstract final class LegadoBookService {
     Map<String, Object?> jsVars = const {},
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     final ctx = _ctx(source, baseUrl, text,
         jsVars: jsVars,
         interactive: interactive,
-        isCancelled: isCancelled);
+        isCancelled: isCancelled,
+        cancelToken: cancelToken);
     final listRule = source.rule(section, 'bookList');
     if (listRule.isEmpty) return const [];
     final elements = await LegadoRule.getElements(text, listRule, ctx);
@@ -383,7 +443,16 @@ abstract final class LegadoBookService {
         bookUrl: bookUrl,
       ));
     }
-    return books;
+    // 同源内去重（审计项：搜索第一页/发现分页重复）：
+    // bookUrl 相同算同一本；bookUrl 回落 baseUrl 时按书名作者
+    final seen = <String>{};
+    return [
+      for (final b in books)
+        if (seen.add(b.bookUrl == baseUrl
+            ? 'n:${b.name.trim()}|${b.author.trim()}'
+            : 'u:${b.bookUrl}'))
+          b,
+    ];
   }
 
   // ===== 详情 =====
@@ -393,14 +462,18 @@ abstract final class LegadoBookService {
     LegadoBook book, {
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     final (text, finalUrl) = await LegadoHttp.fetch(
       book.source,
       book.bookUrl,
       timeout: _sourceTimeout,
+      cancelToken: cancelToken,
     );
     return _parseBookInfo(book, text, finalUrl,
-        interactive: interactive, isCancelled: isCancelled);
+        interactive: interactive,
+        isCancelled: isCancelled,
+        cancelToken: cancelToken);
   }
 
   /// 详情页解析（fetchInfo 与搜索详情直达共用，不重复拉页）。
@@ -410,6 +483,7 @@ abstract final class LegadoBookService {
     String finalUrl, {
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     final source = book.source;
     final ctx = _ctx(source, finalUrl, text,
@@ -417,7 +491,8 @@ abstract final class LegadoBookService {
           'book': _bookJsVars(book),
         },
         interactive: interactive,
-        isCancelled: isCancelled);
+        isCancelled: isCancelled,
+        cancelToken: cancelToken);
     final init = source.rule('ruleBookInfo', 'init');
     Object? content = text;
     if (init.isNotEmpty) {
@@ -472,11 +547,11 @@ abstract final class LegadoBookService {
             if (u.trim().isNotEmpty)
               () {
                 final t = u.trim();
-                final i = t.indexOf(',{');
-                return i < 0
-                    ? LegadoRule.resolveUrl(finalUrl, t)
-                    : LegadoRule.resolveUrl(finalUrl, t.substring(0, i)) +
-                        t.substring(i);
+                final (bare, option) = LegadoHttp.splitOption(t);
+                final resolved = LegadoRule.resolveUrl(finalUrl, bare);
+                return option.isEmpty
+                    ? resolved
+                    : '$resolved,${JsonUtils.encode(option)}';
               }(),
         ];
       } catch (_) {}
@@ -509,11 +584,15 @@ abstract final class LegadoBookService {
     LegadoBook book, {
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     final source = book.source;
     var url = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
     final chapters = <LegadoChapter>[];
-    final seenUrls = <String>{};
+    // 章节去重键标题+地址：同址不同标题（卷/章共用页）不吞；
+    // 目录页循环用已访页地址集判，与章节去重分开
+    final seenChapters = <String>{};
+    final visitedPages = <String>{};
     // preUpdateJs（14 源）：拉目录前先执行（常用来刷新 token/变量、
     // java.refreshTocUrl 改目录地址），失败不挡目录本身
     final preUpdateJs = source.rule('ruleToc', 'preUpdateJs');
@@ -524,7 +603,8 @@ abstract final class LegadoBookService {
         final ctx = _ctx(source, url, '',
             jsVars: {'book': _bookJsVars(book)},
             interactive: interactive,
-            isCancelled: isCancelled);
+            isCancelled: isCancelled,
+            cancelToken: cancelToken);
         await LegadoRule.getString('', _asJsRule(preUpdateJs), ctx);
         final refreshed = ctx.vars['__tocUrl']?.trim() ?? '';
         if (refreshed.isNotEmpty && refreshed != url) {
@@ -533,13 +613,22 @@ abstract final class LegadoBookService {
         }
       } catch (_) {}
     }
-    for (var page = 0; page < 50; page++) {
-      final (text, finalUrl) =
-          await LegadoHttp.fetch(source, url, timeout: _sourceTimeout);
+    // 上限 500 页防死循环（旧 50 页长篇目录被静默截断）；
+    // 真循环靠已访页地址集提前停
+    for (var page = 0; page < 500; page++) {
+      if (!visitedPages.add(url)) break;
+      final (text, finalUrl) = await LegadoHttp.fetch(
+        source,
+        url,
+        timeout: _sourceTimeout,
+        cancelToken: cancelToken,
+      );
+      visitedPages.add(finalUrl);
       final ctx = _ctx(source, finalUrl, text,
           jsVars: {'book': _bookJsVars(book)},
           interactive: interactive,
-          isCancelled: isCancelled);
+          isCancelled: isCancelled,
+          cancelToken: cancelToken);
       final listRule = source.rule('ruleToc', 'chapterList');
       if (listRule.isEmpty) break;
       final elements = await LegadoRule.getElements(text, listRule, ctx);
@@ -564,7 +653,7 @@ abstract final class LegadoBookService {
         }
 
         final isVolume = truthy(await field('isVolume'));
-        if (chapterUrl.isNotEmpty && !seenUrls.add(chapterUrl)) continue;
+        if (!seenChapters.add('$title\n$chapterUrl')) continue;
         chapters.add(LegadoChapter(
           title: title,
           url: chapterUrl,
@@ -584,7 +673,7 @@ abstract final class LegadoBookService {
       } catch (_) {
         break;
       }
-      if (next.isEmpty || next == finalUrl || next == url) break;
+      if (next.isEmpty || visitedPages.contains(next)) break;
       url = next;
     }
     if (chapters.isEmpty) {
@@ -599,7 +688,8 @@ abstract final class LegadoBookService {
         final ctx = _ctx(source, url, '',
             jsVars: {'book': _bookJsVars(book)},
             interactive: interactive,
-            isCancelled: isCancelled);
+            isCancelled: isCancelled,
+            cancelToken: cancelToken);
         result = await applyTocFormatJs(chapters, formatJs, ctx);
       } catch (_) {}
     }
@@ -705,6 +795,7 @@ abstract final class LegadoBookService {
     int index, {
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
     void Function(List<Map<String, Object?>> opens)? onOpenRequests,
   }) async {
     final (content, _) = await fetchContentWithOpens(
@@ -714,6 +805,7 @@ abstract final class LegadoBookService {
       index,
       interactive: interactive,
       isCancelled: isCancelled,
+      cancelToken: cancelToken,
       onOpenRequests: onOpenRequests,
     );
     return content;
@@ -735,6 +827,7 @@ abstract final class LegadoBookService {
     int index, {
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
     void Function(List<Map<String, Object?>> opens)? onOpenRequests,
   }) async {
     var url = chapter.url.trim();
@@ -778,7 +871,8 @@ abstract final class LegadoBookService {
     // （如 getDecode 后取内容区 HTML），渲染结果再套正文规则；
     // 渲染失败回落普通拉取，不把整章打死
     final webJs = source.rule('ruleContent', 'webJs').trim();
-    for (var page = 0; page < 20; page++) {
+    // 上限 100 页防死循环（旧 20 页长章被静默截断）
+    for (var page = 0; page < 100; page++) {
       var text = '';
       var finalUrl = url;
       var rendered = false;
@@ -808,6 +902,7 @@ abstract final class LegadoBookService {
             js: pageWebJs,
             headers: headers,
             timeout: _sourceTimeout,
+            cancelToken: cancelToken,
           );
           if (html.trim().isNotEmpty) {
             text = html;
@@ -815,15 +910,21 @@ abstract final class LegadoBookService {
             rendered = true;
           }
         } catch (_) {
+          if (cancelToken?.isCancelled ?? false) rethrow;
           // 渲染失败走下面普通拉取
         }
       }
       if (!rendered) {
-        final fetched =
-            await LegadoHttp.fetch(source, url, timeout: _sourceTimeout);
+        final fetched = await LegadoHttp.fetch(
+          source,
+          url,
+          timeout: _sourceTimeout,
+          cancelToken: cancelToken,
+        );
         text = fetched.$1;
         finalUrl = fetched.$2;
       }
+      seenUrls.add(finalUrl);
       final ctx = _ctx(source, finalUrl, text,
           jsVars: {
             'book': _bookJsVars(book),
@@ -838,6 +939,7 @@ abstract final class LegadoBookService {
           },
           interactive: interactive,
           isCancelled: isCancelled,
+          cancelToken: cancelToken,
           onOpenRequests: collectOpens);
       final rule = source.rule('ruleContent', 'content');
       if (rule.isEmpty && !rendered) {
@@ -861,9 +963,14 @@ abstract final class LegadoBookService {
         // 音频/视频/文件：规则产物常是播放器标签、JSON 或直链，
         // 先提取媒体地址（相对地址按本页补全），提取到就只留
         // 地址本身，后续播放/下载不用再猜；提取不到保留原文
-        final media = source.isNovel || source.isComic
+        var media = source.isNovel || source.isComic
             ? null
             : extractMediaUrl(raw, type: source.type);
+        // 页面自身地址不是媒体直链（假阳性）
+        if (media != null &&
+            LegadoRule.resolveUrl(finalUrl, media) == finalUrl) {
+          media = null;
+        }
         content = media != null
             ? LegadoRule.resolveUrl(finalUrl, media)
             : LegadoRule.htmlToText(
@@ -876,9 +983,13 @@ abstract final class LegadoBookService {
       if (content.trim().isEmpty && rendered) {
         // webJs 渲染后规则取空（或无正文规则）：直接拿
         // 渲染结果作正文，媒体型同样先提取地址
-        final media = source.isNovel || source.isComic
+        var media = source.isNovel || source.isComic
             ? null
             : extractMediaUrl(text, type: source.type);
+        if (media != null &&
+            LegadoRule.resolveUrl(finalUrl, media) == finalUrl) {
+          media = null;
+        }
         content = media != null
             ? LegadoRule.resolveUrl(finalUrl, media)
             : LegadoRule.htmlToText(
@@ -908,7 +1019,9 @@ abstract final class LegadoBookService {
       } catch (_) {
         break;
       }
-      if (next.isEmpty || next == finalUrl || !seenUrls.add(next)) break;
+      // 同址判定按完整地址（含选项/片段）：带不同选项或
+      // 片段的下一页不被误吞，真循环靠已访集停
+      if (next.isEmpty || !seenUrls.add(next)) break;
       // 下一页若已是下一章（标题含下一章字样且地址变化大）由源规则
       // 自己区分；这里只防死循环，页数上限兜底
       url = next;
@@ -994,13 +1107,25 @@ abstract final class LegadoBookService {
       ...sourceHeaders,
       ...LegadoStateStore.loginHeaders(source.key),
     };
-    if (!headers.keys.any((k) => k.toLowerCase() == 'cookie')) {
-      final cookie = LegadoStateStore.cookieForUrl(
-        source.key,
-        url,
-        jarEnabled: source.cookieJar,
+    // 静态 Cookie 垫底、登录罐同名覆盖（静态挡登录修复）
+    final cookie = LegadoStateStore.cookieForUrl(
+      source.key,
+      url,
+      jarEnabled: source.cookieJar,
+    );
+    if (cookie.isNotEmpty) {
+      String? staticKey;
+      for (final k in headers.keys) {
+        if (k.toLowerCase() == 'cookie') staticKey = k;
+      }
+      final merged = LegadoStateStore.mergeCookieHeader(
+        staticKey == null ? '' : headers[staticKey]!,
+        cookie,
       );
-      if (cookie.isNotEmpty) headers['Cookie'] = cookie;
+      if (staticKey != null && staticKey != 'Cookie') {
+        headers.remove(staticKey);
+      }
+      headers['Cookie'] = merged;
     }
     return headers;
   }
@@ -1088,13 +1213,21 @@ abstract final class LegadoBookService {
         'tocUrl': book.tocUrl,
         'downloadUrls': book.downloadUrls,
         'canReName': book.canReName,
+        // 手动封面标记随条目保留，自动补/再次入架不冲
+        if (existing?.site['coverManual'] == true) 'coverManual': true,
       },
       vodId: book.bookUrl,
       vodName: book.name,
-      // 已有封面（含联网补的本地封面）不被空封面冲掉
-      vodPic: book.coverUrl.isNotEmpty
-          ? book.coverUrl
-          : (existing?.vodPic ?? ''),
+      // 手动封面/已落本地的封面不被源封面冲掉（审计项）；
+      // 无本地封面时才用源封面，源封面为空保留已有
+      vodPic: (existing != null &&
+              (existing.site['coverManual'] == true ||
+                  (existing.vodPic.isNotEmpty &&
+                      !existing.vodPic.startsWith('http'))))
+          ? existing.vodPic
+          : (book.coverUrl.isNotEmpty
+              ? book.coverUrl
+              : (existing?.vodPic ?? '')),
       author: book.author,
       kind: ShelfKind.legado,
       sourceKind: book.source.sourceKindKey,
@@ -1108,15 +1241,16 @@ abstract final class LegadoBookService {
       shelfTime: existing?.shelfTime ??
           DateTime.now().millisecondsSinceEpoch,
     );
-    service.upsertShelfItem(item);
+    service.upsertShelfItem(item, revive: true); // 明确加入书架
     return item;
   }
 
   /// 阅读器缺章时抓取并缓存。成功返回正文。
   static Future<String> fetchAndCacheChapter(
     NovelShelfItem item,
-    int index,
-  ) async {
+    int index, {
+    LegadoWebViewCancelToken? cancelToken,
+  }) async {
     final metaRaw = await _chaptersFile(item.key).readAsString();
     final meta = JsonUtils.parseMap(metaRaw);
     if (meta == null) throw LegadoException('章节信息丢失，请重新加入书架');
@@ -1164,6 +1298,7 @@ abstract final class LegadoBookService {
       book,
       chapterAt(index),
       index,
+      cancelToken: cancelToken,
     );
     // 脚本只打开浏览器页、正文为空时不缓存空章（缓存了
     // 阅读器永远空白），按正文为空抛给阅读器重试/换源
@@ -1217,6 +1352,7 @@ abstract final class LegadoBookService {
     NovelShelfItem item, {
     required bool Function() isCancelled,
     required void Function(List<LegadoBook> books) onBatch,
+    LegadoWebViewCancelToken? cancelToken,
   }) async {
     final currentSourceUrl = item.site['sourceUrl']?.toString() ?? '';
     final wantType = shelfSourceType(item);
@@ -1226,6 +1362,7 @@ abstract final class LegadoBookService {
       // 换源候选是批量搜，抑制可见浏览器
       interactive: false,
       isCancelled: isCancelled,
+      cancelToken: cancelToken,
       onProgress: (_, _) {},
       onBatch: (books) {
         final matched = books.where((b) {
@@ -1248,13 +1385,14 @@ abstract final class LegadoBookService {
   /// 执行换源：新源入书架承接进度，旧条目移除。
   static Future<NovelShelfItem> switchSource(
     NovelShelfItem old,
-    LegadoBook candidate,
-  ) async {
-    final book = await fetchInfo(candidate);
+    LegadoBook candidate, {
+    LegadoWebViewCancelToken? cancelToken,
+  }) async {
+    final book = await fetchInfo(candidate, cancelToken: cancelToken);
     // 文件源可能无目录只有下载地址，目录拉不到不挡换源
     var chapters = const <LegadoChapter>[];
     try {
-      chapters = await fetchToc(book);
+      chapters = await fetchToc(book, cancelToken: cancelToken);
     } catch (_) {
       if (!(book.isFile && book.downloadUrls.isNotEmpty)) rethrow;
     }
@@ -1271,5 +1409,56 @@ abstract final class LegadoBookService {
       await NovelDownloadService.to.remove(old.key);
     }
     return item;
+  }
+}
+
+/// 批量并发闸门（信号量）：acquire 排队等槽位，取消时
+/// 立即放弃排队不占槽；release 唤醒队首。
+class _BatchGate {
+  _BatchGate(this._max);
+
+  final int _max;
+  var _running = 0;
+  final _waiters = <Completer<bool>>[];
+
+  Future<bool> acquire(LegadoWebViewCancelToken? token) async {
+    if (token?.isCancelled ?? false) return false;
+    if (_running < _max) {
+      _running++;
+      return true;
+    }
+    final waiter = Completer<bool>();
+    _waiters.add(waiter);
+    if (token != null) {
+      unawaited(token.onCancel.then((_) {
+        if (_waiters.remove(waiter) && !waiter.isCompleted) {
+          waiter.complete(false);
+        }
+      }));
+    }
+    return waiter.future;
+  }
+
+  void release() {
+    while (_waiters.isNotEmpty) {
+      final waiter = _waiters.removeAt(0);
+      if (!waiter.isCompleted) {
+        waiter.complete(true);
+        return;
+      }
+    }
+    if (_running > 0) _running--;
+  }
+
+  Future<T?> run<T>(
+    LegadoWebViewCancelToken? token,
+    Future<T> Function() action,
+  ) async {
+    if (!await acquire(token)) return null;
+    try {
+      return await action();
+    } finally {
+      release();
+    }
   }
 }

@@ -24,13 +24,8 @@ import 'package:material_ui/material_ui.dart';
 /// 加入自建歌单、按所选音质解析后下载。
 
 /// 所选音质该曲不支持时取其最高可用档（与搜歌页点播同口径）
-String lxDegradedQuality(LxMusicInfo info, [String? wanted]) {
-  var quality = wanted ?? Pref.lxMusicQuality;
-  if (info.qualitys.isNotEmpty && !info.qualitys.contains(quality)) {
-    quality = info.qualitys.last;
-  }
-  return quality;
-}
+String lxDegradedQuality(LxMusicInfo info, [String? wanted]) =>
+    lxPickQuality(info.qualitys, wanted ?? Pref.lxMusicQuality);
 
 /// 歌曲 → 轨道：[resolved] 非空为已解析直链轨，否则洛雪占位轨
 /// （pending + lxInfo，播到才解析；url 存平台标识仅作 id 种子）
@@ -44,6 +39,7 @@ MusicTrack lxTrackOf(LxMusicInfo info, {LxMusicUrlResult? resolved}) {
     return MusicTrack(
       id: musicTrackId(resolved.url),
       url: resolved.url,
+      headers: resolved.headers,
       title: info.name,
       artist: info.singer,
       cover: cover.isEmpty ? null : cover,
@@ -90,6 +86,10 @@ Future<void> playLxList(List<LxMusicInfo> infos, int startIndex) async {
 /// 歌词尽力随附落盘同名 .lrc；完成后进本地分区（下载服务闭环）。
 /// 返回是否已入队；失败抛错给调用方提示。
 Future<bool> downloadLxSong(LxMusicInfo info) async {
+  if (info.source == LxPlatform.local) {
+    SmartDialog.showToast('这首已经在本地了');
+    return false;
+  }
   // 下载音质单独设置（'' = 跟随点播音质），按曲可用档位降级
   final wanted = Pref.musicDownloadQuality;
   final quality = lxDegradedQuality(info, wanted.isEmpty ? null : wanted);
@@ -107,6 +107,7 @@ Future<bool> downloadLxSong(LxMusicInfo info) async {
   final track = MusicTrack(
     id: musicTrackId(resolved.url),
     url: resolved.url,
+    headers: resolved.headers,
     title: info.name,
     artist: info.singer,
     cover: info.img.isEmpty ? resolved.pic : info.img,

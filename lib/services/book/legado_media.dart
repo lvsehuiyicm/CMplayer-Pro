@@ -84,6 +84,37 @@ bool _isBareAddress(String s, Set<String> exts) {
       RegExp(r'^[\w\-./%~?=&+]+$').hasMatch(s);
 }
 
+const _pageExts = {
+  'html', 'htm', 'php', 'asp', 'aspx', 'jsp', 'jspx', 'shtml',
+  'xhtml', 'xml', 'json', 'css', 'js',
+};
+
+/// 媒体地址合理性（防假阳性，审计项）：图片/网页后缀永不
+/// 算媒体；带对应媒体后缀算；无后缀只认路径/查询带媒体
+/// 语义段（play/stream/download/file/audio/video/live/get
+/// 等）的地址，普通章节页/详情页地址不冒充直链。
+/// [allowExtensionless] 给播放器标签/明确媒体字段用，
+/// 这类声明本身就是媒体语义，只挡图片/网页后缀。
+bool _isPlausibleMedia(
+  String s,
+  Set<String> exts, {
+  bool allowExtensionless = false,
+}) {
+  final ext = _extOf(s);
+  if (_imageExts.contains(ext) || _pageExts.contains(ext)) return false;
+  if (exts.contains(ext)) return true;
+  if (ext.isNotEmpty) return false;
+  if (allowExtensionless) return true;
+  final lower = s.toLowerCase();
+  return RegExp(
+    r'/(?:play|stream|download|file|files|audio|video|media|live|get|'
+    r'listen|watch|dl|down)(?:[/?&#._-]|$)',
+  ).hasMatch(lower) ||
+      lower.contains('m3u8') ||
+      lower.contains('download=') ||
+      lower.contains('file=');
+}
+
 /// 从正文提取音频（type=1）/文件（type=3）/视频（type=4）地址。
 /// 顺序：JSON 字段 → 整行裸地址 → 标签属性 → 文本中首个
 /// 带对应媒体扩展名的地址。都找不到返回 null。
@@ -107,26 +138,42 @@ String? extractMediaUrl(String content, {required int type}) {
   for (final segment in body.split('&&')) {
     for (final line in segment.split('\n')) {
       final t = _clean(line);
-      if (_isBareAddress(t, exts)) {
+      if (_isBareAddress(t, exts) && _isPlausibleMedia(t, exts)) {
         return t.startsWith('//') ? 'https:$t' : t;
       }
     }
   }
 
-  // 3) 标签属性：播放器/下载链接的 src 或 href，
-  // 无扩展名也认（这类标签本身就是媒体声明）
+  // 3) 标签属性：只认播放器标签（audio/video/source/embed）
+  // 的 src 与带 download 的 a href；普通链接/图片标签的
+  // 地址不冒充媒体（以前任意 href 首个就认，假阳性）
+  final tagRe = RegExp(
+    r'''<(audio|video|source|embed|a)\b[^>]*>''',
+    caseSensitive: false,
+  );
   final attrRe = RegExp(
     r'''(?:src|href|data-src|data-url)\s*=\s*["']([^"']+)["']''',
     caseSensitive: false,
   );
   String? firstAttr;
-  for (final m in attrRe.allMatches(body)) {
+  for (final tag in tagRe.allMatches(body)) {
+    final tagText = tag.group(0)!;
+    final tagName = tag.group(1)!.toLowerCase();
+    final m = attrRe.firstMatch(tagText);
+    if (m == null) continue;
     final v = _clean(m.group(1)!);
     if (v.isEmpty || v.startsWith('data:') || v.startsWith('javascript:')) {
       continue;
     }
+    if (tagName == 'a' &&
+        !tagText.toLowerCase().contains('download') &&
+        !_isPlausibleMedia(v, exts)) {
+      continue;
+    }
     if (exts.contains(_extOf(v))) return _absolutize(v);
-    firstAttr ??= _isHttp(v) || v.startsWith('//') ? v : null;
+    if (_isPlausibleMedia(v, exts, allowExtensionless: tagName != 'a')) {
+      firstAttr ??= _isHttp(v) || v.startsWith('//') ? v : null;
+    }
   }
   if (firstAttr != null) return _absolutize(firstAttr);
 
@@ -150,7 +197,22 @@ String? _mediaFromJson(Object? node, Set<String> exts) {
         final v = n[key];
         if (v is String) {
           final t = _clean(v);
-          if (_isBareAddress(t, exts)) return _absolutize(t);
+          // 明确媒体字段（playUrl/download/audio 等）无后缀
+          // 也认；url/path/href 通用字段必须像媒体地址，
+          // 详情页/封面图字段不冒充直链
+          const explicit = {
+            'playUrl', 'play_url', 'downloadUrl', 'download_url',
+            'download', 'audio', 'video', 'media', 'stream',
+            'm3u8', 'mp4', 'mp3',
+          };
+          if (_isBareAddress(t, exts) &&
+              _isPlausibleMedia(
+                t,
+                exts,
+                allowExtensionless: explicit.contains(key),
+              )) {
+            return _absolutize(t);
+          }
         }
       }
       for (final v in n.values) {

@@ -1,3 +1,4 @@
+import 'dart:async' show Completer, Timer, unawaited;
 import 'dart:convert' show utf8;
 import 'dart:io' show Directory, File;
 
@@ -228,7 +229,7 @@ class LxSourceService extends GetxService {
   Future<(int, List<String>)> importLocalFiles() async {
     final res = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['js'],
+      allowedExtensions: ['js', 'json'],
     );
     if (res.isEmpty) return (0, const <String>[]);
     var ok = 0;
@@ -299,11 +300,22 @@ class LxSourceService extends GetxService {
     required String fallbackName,
   }) async {
     final text = script.replaceFirst('\uFEFF', '');
-    if (!text.contains('lx') ||
-        !(text.contains('EVENT_NAMES') || text.contains('inited'))) {
-      throw const LxException('不是洛雪音源脚本（未找到 lx 协议标记）');
+    final jsonConfig = _parseJsonSourceConfig(text);
+    if (jsonConfig == null &&
+        (!text.contains('lx') ||
+            !(text.contains('EVENT_NAMES') || text.contains('inited')))) {
+      throw const LxException(
+          '不是洛雪音源脚本（未找到 lx 协议标记，也不是 JSON 音源）');
     }
-    final head = parseHeader(text);
+    final head = jsonConfig == null
+        ? parseHeader(text)
+        : <String, String>{
+            'name': jsonConfig['name']?.toString() ?? '',
+            'version': jsonConfig['version']?.toString() ?? '',
+            'description': jsonConfig['description']?.toString() ?? '',
+            'author': jsonConfig['author']?.toString() ?? '',
+            'homepage': jsonConfig['homepage']?.toString() ?? '',
+          };
     final id = md5.convert(utf8.encode(text)).toString();
     await _dir.create(recursive: true);
     await _fileOf(id).writeAsString(text, flush: true);
@@ -314,22 +326,182 @@ class LxSourceService extends GetxService {
       description: head['description'] ?? '',
       author: head['author'] ?? '',
       homepage: head['homepage'] ?? '',
-      origin: origin,
+      origin: jsonConfig != null && origin == 'local' ? 'json' : origin,
       originUrl: originUrl,
       addedAt: DateTime.now(),
     );
-    // 探活拿平台声明；失败不挡导入（网络/后端问题时先存后试）
-    entry = await _probe(entry, text);
-    final idx = sources.indexWhere((e) => e.id == id);
+    // JSON 音源声明直接来自配置；js 探活拿平台声明，
+    // 失败不挡导入（网络/后端问题时先存后试）
+    entry = jsonConfig != null
+        ? entry.copyWith(declared: _declaredOfJsonConfig(jsonConfig))
+        : await _probe(entry, text);
+    // 更新替换旧版（审计：音源更新旧版保留优先——旧实现新版
+    // 追加队尾、当前使用仍指旧版，解析永远先用旧的）：同
+    // originUrl（链接更新）或同 id 的旧条目原位替换，启用态
+    // 与当前使用一并转移，旧文件删除
+    var idx = sources.indexWhere((e) => e.id == id);
+    if (idx < 0 && originUrl.isNotEmpty) {
+      idx = sources.indexWhere((e) => e.originUrl == originUrl);
+    }
     if (idx >= 0) {
-      sources[idx] = entry.copyWith(enabled: sources[idx].enabled);
+      final old = sources[idx];
+      entry = entry.copyWith(enabled: old.enabled);
+      sources[idx] = entry;
+      if (currentId.value == old.id && old.id != id) {
+        currentId.value = id;
+        Pref.lxCurrentSourceId = id;
+      }
+      if (old.id != id) {
+        try {
+          final f = _fileOf(old.id);
+          if (f.existsSync()) await f.delete();
+        } catch (_) {}
+      }
     } else {
       sources.add(entry);
     }
     sources.refresh();
     _persist();
     if (currentId.value.isEmpty) setCurrent(entry);
+    lxSyncPlatformWithDeclared(currentDeclaredKeys);
     return entry;
+  }
+
+  /// JSON 格式音源配置解析（审计：JSON 音源无入口）。
+  /// 兼容形态：{name,version,author,api|url,platforms:[...],
+  /// qualitys:[...]} 或 {name,sources:{kw:{api|url,actions,
+  /// qualitys},...}}；api 为直链接口模板，可带 {source}/
+  /// {songmid}/{quality} 占位，无占位时拼查询参数，接口回
+  /// {url,headers,lyric,pic} JSON 或纯直链文本。
+  /// 不是 JSON 音源返回 null（走 js 路径）。
+  static Map<String, dynamic>? _parseJsonSourceConfig(String text) {
+    final trimmed = text.trim();
+    if (!trimmed.startsWith('{')) return null;
+    final parsed = JsonUtils.parseMap(trimmed);
+    if (parsed == null) return null;
+    final hasApi = (parsed['api'] ?? parsed['url'])?.toString().isNotEmpty ??
+        false;
+    final sources = parsed['sources'];
+    final hasSources = sources is Map && sources.isNotEmpty;
+    if (!hasApi && !hasSources) return null;
+    return parsed;
+  }
+
+  static List<LxDeclaredSource> _declaredOfJsonConfig(
+      Map<String, dynamic> config) {
+    List<String> strs(Object? v) =>
+        v is List ? v.map((e) => e.toString()).toList() : const [];
+    final topQualitys = strs(config['qualitys']);
+    final sources = config['sources'];
+    if (sources is Map && sources.isNotEmpty) {
+      return [
+        for (final e in sources.entries)
+          LxDeclaredSource(
+            key: e.key.toString(),
+            name: e.value is Map
+                ? (e.value as Map)['name']?.toString() ??
+                    LxPlatform.nameOf(e.key.toString())
+                : LxPlatform.nameOf(e.key.toString()),
+            actions: e.value is Map &&
+                    strs((e.value as Map)['actions']).isNotEmpty
+                ? strs((e.value as Map)['actions'])
+                : const ['musicUrl', 'lyric', 'pic'],
+            qualitys: e.value is Map &&
+                    strs((e.value as Map)['qualitys']).isNotEmpty
+                ? strs((e.value as Map)['qualitys'])
+                : (topQualitys.isEmpty
+                    ? const ['128k', '320k', 'flac']
+                    : topQualitys),
+          ),
+      ];
+    }
+    final platforms = strs(config['platforms']);
+    return [
+      for (final key
+          in platforms.isEmpty ? const ['kw', 'tx', 'wy', 'kg'] : platforms)
+        LxDeclaredSource(
+          key: key,
+          name: LxPlatform.nameOf(key),
+          actions: const ['musicUrl', 'lyric', 'pic'],
+          qualitys:
+              topQualitys.isEmpty ? const ['128k', '320k', 'flac'] : topQualitys,
+        ),
+    ];
+  }
+
+  /// JSON 音源请求：按平台取 api 模板，填占位/拼参后 GET。
+  Future<Object?> _requestJsonSource(
+    Map<String, dynamic> config, {
+    required String source,
+    required String action,
+    required Map<String, Object?> musicInfo,
+    String? quality,
+  }) async {
+    String template = '';
+    final sources = config['sources'];
+    if (sources is Map && sources[source] is Map) {
+      final per = sources[source] as Map;
+      template = (per['${action}Api'] ??
+              per['${action}Url'] ??
+              per['api'] ??
+              per['url'] ??
+              '')
+          .toString();
+    }
+    if (template.isEmpty) {
+      template = (config['${action}Api'] ??
+              config['${action}Url'] ??
+              config['api'] ??
+              config['url'] ??
+              '')
+          .toString();
+    }
+    if (template.isEmpty) throw const LxException('JSON 音源未配置接口地址');
+    final songmid = musicInfo['songmid']?.toString() ?? '';
+    var url = template
+        .replaceAll('{source}', Uri.encodeComponent(source))
+        .replaceAll('{songmid}', Uri.encodeComponent(songmid))
+        .replaceAll('{id}', Uri.encodeComponent(songmid))
+        .replaceAll('{quality}', Uri.encodeComponent(quality ?? ''))
+        .replaceAll('{action}', Uri.encodeComponent(action));
+    if (!template.contains('{')) {
+      final sep = url.contains('?') ? '&' : '?';
+      url = '$url${sep}source=${Uri.encodeComponent(source)}'
+          '&songmid=${Uri.encodeComponent(songmid)}'
+          '&quality=${Uri.encodeComponent(quality ?? '')}'
+          '&action=${Uri.encodeComponent(action)}';
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || !(uri.scheme == 'http' || uri.scheme == 'https')) {
+      throw const LxException('JSON 音源接口地址无效');
+    }
+    final client = AppHttpClient.create();
+    try {
+      final req = await client.getUrl(uri);
+      req.headers.set('user-agent',
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36');
+      final resp = await req.close().timeout(const Duration(seconds: 20));
+      final bytes = <int>[];
+      await for (final chunk in resp) {
+        bytes.addAll(chunk);
+        if (bytes.length > 2 * 1024 * 1024) break;
+      }
+      if (resp.statusCode != 200) {
+        throw LxException('JSON 音源请求失败（HTTP ${resp.statusCode}）');
+      }
+      final body = utf8.decode(bytes, allowMalformed: true).trim();
+      final json = JsonUtils.parseMap(body);
+      if (json != null) {
+        final data = json['data'];
+        return data is Map && (data['url'] != null || data['lyric'] != null)
+            ? data
+            : json;
+      }
+      return body;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// 头注释解析：/*! @name ... @version ... */（样本统一形态，
@@ -432,10 +604,139 @@ class LxSourceService extends GetxService {
 
   bool get hasEnabled => sources.any((e) => e.enabled);
 
-  /// 按列表顺序逐个音源解析播放直链，先成功先用。
+  /// 当前音源声明的全部音质档（菜单与声明对齐，审计小项：
+  /// 旧菜单写死 128k/320k/flac，声明 flac24bit 的源选不到）；
+  /// 无声明回落三档
+  List<String> get declaredQualitys {
+    final found = <String>{
+      for (final d in current?.declared ?? const <LxDeclaredSource>[])
+        ...d.qualitys,
+    };
+    if (found.isEmpty) return const ['128k', '320k', 'flac'];
+    return found.toList()
+      ..sort((a, b) {
+        int rank(String q) {
+          final i = lxQualityOrder.indexOf(q);
+          return i < 0 ? lxQualityOrder.length : i;
+        }
+
+        return rank(a).compareTo(rank(b));
+      });
+  }
+
+  /// 候选竞速（审计：音源解析串行久——多源逐个试、每源
+  /// 最长 40s，坏源排前面能挂几分钟）：当前源先跑 5 秒
+  /// 抢先窗，未出结果其余候选并行加入，先成功先用；
+  /// 整体 25 秒封顶。tryOne 返回 null/抛错记入 errors。
+  Future<T?> _raceCandidates<T>(
+    List<LxSourceEntry> candidates,
+    Future<T?> Function(LxSourceEntry entry) tryOne,
+    List<String> errors,
+  ) async {
+    if (candidates.isEmpty) return null;
+    final completer = Completer<T?>();
+    var remaining = candidates.length;
+    var started = 0;
+    Timer? headTimer;
+    void finishOne() {
+      // 首源抢先窗内快速失败：立刻让其余候选并行补位
+      if (started == 1 && candidates.length > 1) startRest();
+      if (--remaining == 0 && !completer.isCompleted) {
+        completer.complete(null);
+      }
+    }
+
+    void startOne(LxSourceEntry entry) {
+      started++;
+      unawaited(() async {
+        try {
+          final result = await tryOne(entry);
+          if (result != null) {
+            if (!completer.isCompleted) completer.complete(result);
+            return;
+          }
+          errors.add('${entry.name}：未返回结果');
+        } catch (e) {
+          errors.add('${entry.name}：$e');
+        }
+        finishOne();
+      }());
+    }
+
+    void startRest() {
+      headTimer?.cancel();
+      while (started < candidates.length) {
+        startOne(candidates[started]);
+      }
+    }
+
+    startOne(candidates.first);
+    if (candidates.length > 1) {
+      headTimer = Timer(const Duration(seconds: 5), startRest);
+      // 首源快速失败时立刻补上其余候选，不等抢先窗
+      unawaited(completer.future.then((_) => headTimer?.cancel()));
+    }
+    final result = await completer.future
+        .timeout(const Duration(seconds: 25), onTimeout: () => null);
+    headTimer?.cancel();
+    return result;
+  }
+
+  /// 单源执行：JSON 音源走接口模板，js 音源走 LX 宿主。
+  /// 返回 (result, declared)；declared 仅 js 探活产物有。
+  Future<(Object?, List<LxDeclaredSource>)> _requestEntry(
+    LxSourceEntry entry, {
+    required String source,
+    required String action,
+    required Map<String, Object?> musicInfo,
+    String? quality,
+    Map<String, Object?> extraInfo = const {},
+  }) async {
+    final script = await readScript(entry);
+    if (script == null) throw const LxException('音源文件丢失');
+    final jsonConfig = _parseJsonSourceConfig(script);
+    if (jsonConfig != null) {
+      final result = await _requestJsonSource(
+        jsonConfig,
+        source: source,
+        action: action,
+        musicInfo: {...musicInfo, ...extraInfo},
+        quality: quality,
+      );
+      return (result, const <LxDeclaredSource>[]);
+    }
+    final outcome = await LxHost.request(
+      script: script,
+      scriptInfo: _scriptInfo(entry, script),
+      source: source,
+      action: action,
+      musicInfo: musicInfo,
+      quality: quality,
+      extraInfo: extraInfo,
+    );
+    return (outcome.result, outcome.declared);
+  }
+
+  /// 解析播放直链：本地平台直读本地文件（不走音源，审计：
+  /// 本地平台歌曲无法播放无本地直读）；其余候选竞速先中先用。
   /// 全部失败抛 [LxException]（带各源错误摘要）。
   Future<LxMusicUrlResult> resolveMusicUrl(
       LxMusicInfo info, String quality) async {
+    if (info.source == LxPlatform.local) {
+      final rawPath = (info.raw['path'] ?? info.raw['url'] ?? info.songmid)
+          .toString();
+      if (rawPath.isEmpty) throw const LxException('本地歌曲路径为空');
+      final url = rawPath.startsWith('file://') ||
+              rawPath.startsWith('http')
+          ? rawPath
+          : Uri.file(rawPath).toString();
+      final path =
+          url.startsWith('file://') ? Uri.parse(url).toFilePath() : rawPath;
+      if (!File(path).existsSync()) {
+        throw const LxException('本地文件不存在，可能已被移动或删除');
+      }
+      return LxMusicUrlResult(url: url);
+    }
     final candidates = _candidates(info.source, 'musicUrl');
     if (candidates.isEmpty) {
       throw LxException(sources.isEmpty
@@ -443,35 +744,29 @@ class LxSourceService extends GetxService {
           : '没有支持${LxPlatform.nameOf(info.source)}的已启用音源');
     }
     final errors = <String>[];
-    for (final entry in candidates) {
-      try {
-        final script = await readScript(entry);
-        if (script == null) throw const LxException('音源文件丢失');
-        final outcome = await LxHost.request(
-          script: script,
-          scriptInfo: _scriptInfo(entry, script),
+    final result = await _raceCandidates<LxMusicUrlResult>(
+      candidates,
+      (entry) async {
+        final (raw, declared) = await _requestEntry(
+          entry,
           source: info.source,
           action: 'musicUrl',
           musicInfo: info.toMusicInfoJson(),
           quality: quality,
         );
-        final result = _parseMusicUrlResult(outcome.result);
-        if (result != null) {
-          if (entry.lastError.isNotEmpty ||
-              entry.declared.isEmpty && outcome.declared.isNotEmpty) {
-            _replace(entry.copyWith(
-                declared: outcome.declared.isEmpty
-                    ? entry.declared
-                    : outcome.declared,
-                lastError: ''));
-          }
-          return result;
+        final parsed = _parseMusicUrlResult(raw);
+        if (parsed != null &&
+            (entry.lastError.isNotEmpty ||
+                entry.declared.isEmpty && declared.isNotEmpty)) {
+          _replace(entry.copyWith(
+              declared: declared.isEmpty ? entry.declared : declared,
+              lastError: ''));
         }
-        errors.add('${entry.name}：未返回播放地址');
-      } catch (e) {
-        errors.add('${entry.name}：$e');
-      }
-    }
+        return parsed;
+      },
+      errors,
+    );
+    if (result != null) return result;
     throw LxException('解析失败\n${errors.join('\n')}');
   }
 
@@ -482,10 +777,18 @@ class LxSourceService extends GetxService {
     if (raw is Map) {
       final url = raw['url']?.toString() ?? '';
       if (url.startsWith('http')) {
+        // 防盗链请求头随产物带出（审计：headers 丢 403）
+        final rawHeaders = raw['headers'];
         return LxMusicUrlResult(
           url: url,
           lyric: raw['lyric']?.toString(),
           pic: (raw['cover'] ?? raw['pic'])?.toString(),
+          headers: rawHeaders is Map
+              ? {
+                  for (final e in rawHeaders.entries)
+                    e.key.toString(): e.value.toString(),
+                }
+              : const {},
         );
       }
     }
@@ -498,13 +801,12 @@ class LxSourceService extends GetxService {
   /// 无源支持/全失败返回空列表，由调用方走公开端点兜底。
   Future<List<LxMusicInfo>> searchViaSource(
       String platform, String keyword, int page) async {
-    for (final entry in _candidates(platform, 'search')) {
-      try {
-        final script = await readScript(entry);
-        if (script == null) continue;
-        final outcome = await LxHost.request(
-          script: script,
-          scriptInfo: _scriptInfo(entry, script),
+    final errors = <String>[];
+    final result = await _raceCandidates<List<LxMusicInfo>>(
+      _candidates(platform, 'search'),
+      (entry) async {
+        final (raw, _) = await _requestEntry(
+          entry,
           source: platform,
           action: 'search',
           musicInfo: const {},
@@ -515,11 +817,12 @@ class LxSourceService extends GetxService {
             'page': page,
           },
         );
-        final list = _parseSearchResult(platform, outcome.result);
-        if (list.isNotEmpty) return list;
-      } catch (_) {}
-    }
-    return const [];
+        final list = _parseSearchResult(platform, raw);
+        return list.isEmpty ? null : list;
+      },
+      errors,
+    );
+    return result ?? const [];
   }
 
   List<LxMusicInfo> _parseSearchResult(String platform, Object? raw) {
@@ -575,24 +878,42 @@ class LxSourceService extends GetxService {
     return out;
   }
 
-  /// 歌词：逐个支持 lyric 的音源尝试；全失败返回 null（不挡播放）。
+  /// 歌词：候选竞速先中先用；本地轨读同名 .lrc；
+  /// 全失败返回 null（不挡播放）。
   Future<LxLyric?> fetchLyric(LxMusicInfo info) async {
-    for (final entry in _candidates(info.source, 'lyric')) {
-      try {
-        final script = await readScript(entry);
-        if (script == null) continue;
-        final outcome = await LxHost.request(
-          script: script,
-          scriptInfo: _scriptInfo(entry, script),
+    if (info.source == LxPlatform.local) {
+      final rawPath = (info.raw['path'] ?? info.raw['url'] ?? info.songmid)
+          .toString();
+      final path = rawPath.startsWith('file://')
+          ? Uri.parse(rawPath).toFilePath()
+          : rawPath;
+      final dot = path.lastIndexOf('.');
+      if (dot > 0) {
+        try {
+          final f = File('${path.substring(0, dot)}.lrc');
+          if (f.existsSync()) {
+            final text = await f.readAsString();
+            if (text.trim().isNotEmpty) return LxLyric(lyric: text);
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+    final errors = <String>[];
+    return _raceCandidates<LxLyric>(
+      _candidates(info.source, 'lyric'),
+      (entry) async {
+        final (raw, _) = await _requestEntry(
+          entry,
           source: info.source,
           action: 'lyric',
           musicInfo: info.toMusicInfoJson(),
         );
-        final lyric = _parseLyric(outcome.result);
-        if (lyric != null && !lyric.isEmpty) return lyric;
-      } catch (_) {}
-    }
-    return null;
+        final lyric = _parseLyric(raw);
+        return (lyric == null || lyric.isEmpty) ? null : lyric;
+      },
+      errors,
+    );
   }
 
   LxLyric? _parseLyric(Object? raw) {
@@ -614,21 +935,22 @@ class LxSourceService extends GetxService {
 
   /// 封面：pic action 兜底（搜索结果无图时）；失败返回 null。
   Future<String?> fetchPic(LxMusicInfo info) async {
-    for (final entry in _candidates(info.source, 'pic')) {
-      try {
-        final script = await readScript(entry);
-        if (script == null) continue;
-        final outcome = await LxHost.request(
-          script: script,
-          scriptInfo: _scriptInfo(entry, script),
+    final errors = <String>[];
+    return _raceCandidates<String>(
+      _candidates(info.source, 'pic'),
+      (entry) async {
+        final (raw, _) = await _requestEntry(
+          entry,
           source: info.source,
           action: 'pic',
           musicInfo: info.toMusicInfoJson(),
         );
-        final url = outcome.result?.toString() ?? '';
-        if (url.startsWith('http')) return url;
-      } catch (_) {}
-    }
-    return null;
+        final url = raw is Map
+            ? (raw['url'] ?? raw['pic'] ?? raw['cover'] ?? '').toString()
+            : raw?.toString() ?? '';
+        return url.startsWith('http') ? url : null;
+      },
+      errors,
+    );
   }
 }

@@ -86,10 +86,7 @@ class _QueueSheetState extends State<_QueueSheet> {
                       size: 20,
                       color: AppColors.text2,
                     ),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      unawaited(c.stopAndClear());
-                    },
+                    onPressed: () => unawaited(_confirmClear(context, c)),
                   ),
                   IconButton(
                     tooltip: '关闭',
@@ -219,6 +216,30 @@ class _QueueSheetState extends State<_QueueSheet> {
         ),
       ),
     );
+  }
+
+  /// 清空队列先确认（审计小项：误触垃圾桶整队没了）
+  Future<void> _confirmClear(BuildContext context, MusicController c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空播放列表', style: TextStyle(fontSize: 16)),
+        content: const Text('将停止播放并清空当前队列。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    Navigator.pop(context);
+    unawaited(c.stopAndClear());
   }
 
   Widget _modeChip(MusicController c) {

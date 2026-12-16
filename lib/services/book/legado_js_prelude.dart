@@ -176,14 +176,33 @@ abstract final class LegadoJsPrelude {
   }
   function cookieForUrl(url) {
     var host = cookieTagOf(url);
-    var map = cookiePairs(vars.__cookie || '');
-    Object.keys(cookies).forEach(function (tag) {
-      if (!tag || host === tag || host.slice(-tag.length - 1) === '.' + tag) {
+    var map = {};
+    // 旧单串 cookie 只发源站及子域，不发任意 host
+    var sourceHost = cookieTagOf(inj.sourceUrl || '');
+    if (sourceHost && (host === sourceHost ||
+        host.slice(-sourceHost.length - 1) === '.' + sourceHost)) {
+      map = cookiePairs(vars.__cookie || '');
+    }
+    Object.keys(cookies).sort(function (a, b) {
+      return a.length - b.length;
+    }).forEach(function (tag) {
+      if (tag && (host === tag ||
+          host.slice(-tag.length - 1) === '.' + tag)) {
         var p = cookiePairs(cookies[tag]);
         Object.keys(p).forEach(function (k) { map[k] = p[k]; });
       }
     });
     return pairsToCookie(map);
+  }
+  // 静态 Cookie 头垫底、登录罐同名覆盖合并
+  function mergeJarCookie(hdrs, url) {
+    var ck = cookieForUrl(url);
+    if (!ck) return;
+    var map = cookiePairs(hdrs.Cookie || hdrs.cookie || '');
+    var jar = cookiePairs(ck);
+    Object.keys(jar).forEach(function (k) { map[k] = jar[k]; });
+    delete hdrs.cookie;
+    hdrs.Cookie = pairsToCookie(map);
   }
   globalThis.result = inj.result;
   globalThis.baseUrl = inj.baseUrl || '';
@@ -494,10 +513,7 @@ abstract final class LegadoJsPrelude {
     Object.keys(headers || {}).forEach(function (k) {
       hdrs[k] = headers[k];
     });
-    if (!hdrs.Cookie && !hdrs.cookie) {
-      var ck = cookieForUrl(abs);
-      if (ck) hdrs.Cookie = ck;
-    }
+    mergeJarCookie(hdrs, abs);
     var res = _http(abs, {
       method: String(method || sp.opt.method || 'get').toLowerCase(),
       headers: hdrs,
@@ -567,10 +583,7 @@ abstract final class LegadoJsPrelude {
       hdrs[k] = opt.headers[k];
     });
     Object.keys(headers || {}).forEach(function (k) { hdrs[k] = headers[k]; });
-    if (!hdrs.Cookie && !hdrs.cookie) {
-      var ck = cookieForUrl(sp.url);
-      if (ck) hdrs.Cookie = ck;
-    }
+    mergeJarCookie(hdrs, sp.url);
     var raw = httpRaw(sp.url, method || opt.method || 'GET',
       body == null ? opt.body : body, hdrs);
     // Set-Cookie 回收进罐（enabledCookieJar 时），与普通 fetch 同罐

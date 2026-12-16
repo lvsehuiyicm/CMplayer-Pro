@@ -204,7 +204,10 @@ class _ShelfPageState extends State<ShelfPage> {
     final base = p.withoutExtension(path);
     for (final ext in ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp']) {
       final f = File('$base.$ext');
-      if (!f.existsSync() || f.lengthSync() < 100) continue;
+      if (!f.existsSync()) continue;
+      // 先查大小再读：超大同名图不全量进内存（审计项）
+      final size = f.lengthSync();
+      if (size < 100 || size > 8 * 1024 * 1024) continue;
       final bytes = await f.readAsBytes();
       final real = ext == 'jpeg' ? 'jpg' : ext;
       final ok = switch (real) {
@@ -874,8 +877,18 @@ class _ShelfPageState extends State<ShelfPage> {
       });
 
       _visibleBooks = books;
-      // 无封面联网补封面（后台排队，补到自动刷新，找不到留书脊）
-      BookCoverService.ensureForShelfItems(books);
+      // 多选只留可见（审计项：切筛选/关键词后不可见已选
+      // 还在，删除会删看不见的书）
+      if (_selected.isNotEmpty) {
+        final visibleKeys = {for (final b in books) b.key};
+        _selected.removeWhere((k) => !visibleKeys.contains(k));
+      }
+      // 无封面联网补封面（后台排队，补到自动刷新，找不到留书脊）；
+      // post-frame 调，build 里不查盘（审计小项）
+      final coverBooks = books;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) BookCoverService.ensureForShelfItems(coverBooks);
+      });
       return _shelfMode ? _bookGrid(books) : _bookList(books);
     });
   }
@@ -909,15 +922,18 @@ class _ShelfPageState extends State<ShelfPage> {
   }
 
   Future<void> _deleteSelected() async {
-    if (_selected.isEmpty) return;
-    final n = _selected.length;
+    // 只删可见交集，确认文案与实际一致
+    final visibleKeys = {for (final b in _visibleBooks) b.key};
+    final targets = _selected.where(visibleKeys.contains).toSet();
+    if (targets.isEmpty) return;
+    final n = targets.length;
     final ok = await confirmAction(
       context,
       content: '删除选中的 $n 本书？已下载正文与本地导入书将一并删除',
       confirmText: '删除',
     );
     if (!ok || !mounted) return;
-    final done = await NovelDownloadService.to.removeMany(_selected);
+    final done = await NovelDownloadService.to.removeMany(targets);
     _exitSelecting();
     SmartDialog.showToast('已删除 $done 本');
   }
@@ -958,10 +974,11 @@ class _ShelfPageState extends State<ShelfPage> {
           btn('全选', () => _selectWhere((_) => true)),
           btn('反选', () {
             setState(() {
+              // 反选只作用可见，不保留不可见已选
               final visible = _visibleBooks.map((e) => e.key).toSet();
               final inverted = visible.difference(_selected);
               _selected
-                ..removeWhere(visible.contains)
+                ..clear()
                 ..addAll(inverted);
             });
           }),
@@ -1309,8 +1326,12 @@ class _ShelfPageState extends State<ShelfPage> {
         goInstant(() => BookCoverPage(
               name: item.vodName,
               author: item.author,
-              onPick: (c) async =>
-                  (await BookCoverService.applyToShelf(item, c)).isNotEmpty,
+              onPick: (c) async => (await BookCoverService.applyToShelf(
+                    item,
+                    c,
+                    manual: true,
+                  ))
+                  .isNotEmpty,
             ));
       case 'update':
         final n = await service.checkUpdates(item.key);

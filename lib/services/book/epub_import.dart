@@ -322,8 +322,8 @@ abstract final class EpubImport {
   /// （content 可能是 id 也可能是路径）→ guide reference
   /// type=cover（多半指向封面页 xhtml，再从页里取图）→
   /// manifest 里 id/href 含 cover/封面 的条目 → spine 前几页
-  /// （封面页/书名页）的首图 → 包内文件名含 cover 的图 →
-  /// 包内最大的一张图。路径大小写不敏感、href 百分号编码、
+  /// （封面页/书名页）的首图 → 包内文件名含 cover 的图
+  /// （不再拿最大图冒充）。路径大小写不敏感、href 百分号编码、
   /// 封面页包图（img/image/background）都认；纯矢量 svg
   /// 渲染不了跳过继续找栅格图。
   static ({Uint8List bytes, String ext})? _findCover(
@@ -340,7 +340,9 @@ abstract final class EpubImport {
         files[path] ?? files[byLower[path.toLowerCase()] ?? ''];
 
     ({Uint8List bytes, String ext})? asImage(List<int> bytes) {
-      if (bytes.length < 100) return null;
+      if (bytes.length < 100 || bytes.length > 8 * 1024 * 1024) {
+        return null;
+      }
       final ext = _imageExt(bytes);
       if (ext == null) return null;
       return (bytes: Uint8List.fromList(bytes), ext: ext);
@@ -436,14 +438,9 @@ abstract final class EpubImport {
       final got = asImage(entry.value.content as List<int>);
       if (got != null) return got;
     }
-    ({Uint8List bytes, String ext})? best;
-    for (final entry in files.entries) {
-      final bytes = entry.value.content as List<int>;
-      if (best != null && bytes.length <= best.bytes.length) continue;
-      final got = asImage(bytes);
-      if (got != null) best = got;
-    }
-    return best;
+    // 不再拿包内最大图冒充封面（审计项）：明确封面来源
+    // 都没有就无封面，走联网补/书脊，不贴正文插图
+    return null;
   }
 
   static String? _imageExt(List<int> b) {

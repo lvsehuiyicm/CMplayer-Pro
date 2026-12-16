@@ -9,10 +9,13 @@
 /// - 纯时间标签行（间奏对齐点）保留为空文本行
 /// - 无法解析的行丢弃（宽容：歌词脏数据不崩 UI）
 class LrcLine {
-  const LrcLine({required this.timeMs, required this.text});
+  const LrcLine({required this.timeMs, required this.text, this.plain = false});
 
   final int timeMs;
   final String text;
+
+  /// 纯文本歌词行（无时间标签）：只展示不高亮不滚动
+  final bool plain;
 }
 
 /// 时间标签正则（匹配已剥方括号的标签体）：`mm:ss` / `mm:ss.xx` / `mm:ss.xxx`
@@ -22,6 +25,7 @@ final RegExp _timeTag = RegExp(r'^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$');
 List<LrcLine> parseLrc(String raw) {
   var offsetMs = 0;
   final out = <LrcLine>[];
+  final plainLines = <String>[];
   for (var line in raw.split('\n')) {
     line = line.trim();
     if (line.isEmpty) continue;
@@ -55,13 +59,20 @@ List<LrcLine> parseLrc(String raw) {
     for (final t in times) {
       out.add(LrcLine(timeMs: t - offsetMs, text: line));
     }
+    if (times.isEmpty && line.isNotEmpty) plainLines.add(line);
   }
   out.sort((a, b) => a.timeMs.compareTo(b.timeMs));
-  return out;
+  if (out.isNotEmpty) return out;
+  // 纯文本歌词（审计：纯文本当无歌词）：无时间标签也整段
+  // 展示，plain 标记让 UI 不高亮/不自动滚动/点按不跳播
+  return [
+    for (final text in plainLines) LrcLine(timeMs: 0, text: text, plain: true),
+  ];
 }
 
 /// 二分查找 [timeMs] 当前应高亮的行下标；无行/-1（未开始）
 int lrcIndexAt(List<LrcLine> lines, int timeMs) {
+  if (lines.isNotEmpty && lines.first.plain) return -1;
   var lo = 0, hi = lines.length - 1, ans = -1;
   while (lo <= hi) {
     final mid = (lo + hi) >> 1;

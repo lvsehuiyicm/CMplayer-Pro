@@ -19,6 +19,9 @@ void main() {
     await GStorage.setting.put('snifferTimeoutMs', 9999);
     await GStorage.video.put('speedsList', [1.0, 2.0]);
     await GStorage.historyWord.put('searchSiteKeys', ['a']);
+    await GStorage.historyWord.put('searchSiteKeys:scope:profile:p1',
+        {'selected': <String>[], 'known': ['a']});
+    await GStorage.site.put('nodeEngineSites', {'a': 'fp'});
     await GStorage.historyWord.put('searchOnlyDefault', false);
     await GStorage.localCache.put('lastSiteKey', 'xyz');
     // 保留类
@@ -40,6 +43,9 @@ void main() {
     expect(Pref.customColor, 16);
     expect(GStorage.video.get('speedsList'), isNull);
     expect(GStorage.historyWord.get('searchSiteKeys'), isNull);
+    expect(GStorage.historyWord.get('searchSiteKeys:scope:profile:p1'),
+        isNull);
+    expect(GStorage.site.get('nodeEngineSites'), isNull);
     expect(GStorage.historyWord.get('searchOnlyDefault'), isNull);
     expect(GStorage.localCache.get('lastSiteKey'), isNull);
     // 搜索历史（数据）保留

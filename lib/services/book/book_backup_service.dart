@@ -144,10 +144,18 @@ abstract final class BookBackupService {
     );
   }
 
-  /// 恢复。[replace]=true 覆盖：先清现有书架记录与书源再写入；
-  /// false 合并：同 key 书以备份为准（进度取更新的一边），
-  /// 书签/划线按 id/时间并集，书源同址以备份为准、其余保留。
-  /// 正文文件不动：覆盖也不删已下载正文，重新下载/导入后进度接上。
+  /// 恢复。[replace]=true 覆盖；false 合并（同 key 进度取更新的一边，
+  /// 书签/划线并集，书源同址以备份为准）。
+  ///
+  /// 原子性：先全量校验再动手；覆盖也不先清空——新书/新源写好后
+  /// 才删旧的，中途失败按快照整体回滚（书架/书源/设置/书签划线），
+  /// 不留「清了一半」的空书架。
+  /// 死书处理：本地书正文不在备份里，本机也没有正文文件且源文件
+  /// 不在的条目不恢复（恢复了也打不开、还占着 localPath 挡重新
+  /// 导入）；可重新下载的书把「已下」但文件缺失的章改回待下；
+  /// 失效的 file:// 封面/本地路径清掉。
+  /// 设置只认白名单键（备份文件可被篡改，任意键能改下载目录等
+  /// 敏感设置）；路径类设置在本机不存在的目录直接跳过。
   /// 返回 (书架本数, 书源个数)。
   static Future<(int, int)> restore(
     Map<String, dynamic> data, {
@@ -158,70 +166,243 @@ abstract final class BookBackupService {
     final booksRaw = data['books'] is Map
         ? Map<String, dynamic>.from(data['books'] as Map)
         : const <String, dynamic>{};
+    final sourcesRaw = (data['bookSources'] as List?) ?? const [];
 
-    if (replace) {
-      for (final key in service.items.keys.toList()) {
-        service.pause(key);
-      }
-      service.items.clear();
-      await GStorage.novelShelf.clear();
+    // ---- 1) 先校验/清洗全部条目，坏条目跳过不拖垮整包 ----
+    final incoming = <String, NovelShelfItem>{};
+    for (final raw in shelfRaw) {
+      final item = _sanitizeItem(raw);
+      if (item != null) incoming[item.key] = item;
     }
+
+    // ---- 2) 快照（回滚用）----
+    final shelfSnapshot = {
+      for (final e in service.items.entries) e.key: e.value.toJson(),
+    };
+    final legado = LegadoSourceService.to;
+    await legado.ensureLoaded();
+    final sourcesSnapshot = [for (final src in legado.sources) src.raw];
+    final settingsSnapshot = {
+      for (final k in _settingWhitelist)
+        k: GStorage.setting.get(k),
+    };
+    final extrasSnapshot = <String, Map<String, dynamic>>{
+      for (final key in incoming.keys)
+        key: {
+          'bookmarks': NovelDownloadService.loadBookmarks(key),
+          'annotations': [
+            for (final a in ReaderExtras.loadAnnotations(key)) a.toJson(),
+          ],
+          'fontFamily': NovelDownloadService.bookFontFamily(key),
+          'chapterNames': NovelDownloadService.loadChapterNames(key),
+        },
+    };
 
     var bookCount = 0;
-    for (final raw in shelfRaw) {
-      if (raw is! Map) continue;
-      final incoming =
-          NovelShelfItem.fromJson(Map<String, dynamic>.from(raw));
-      final existing = service.items[incoming.key];
-      // 合并时进度取最近读更新的一边，其余元数据以备份为准
-      if (existing != null && existing.lastReadAt > incoming.lastReadAt) {
-        incoming
-          ..lastReadChapter = existing.lastReadChapter
-          ..lastReadRatio = existing.lastReadRatio
-          ..lastReadAt = existing.lastReadAt;
-      }
-      // 正在下载的状态恢复后无队列，落暂停防假「下载中」
-      if (incoming.status == 'downloading') incoming.status = 'paused';
-      service.upsertShelfItem(incoming);
-      bookCount++;
-
-      final extra = booksRaw[incoming.key];
-      if (extra is Map) {
-        await _restoreBookExtras(incoming.key, extra, replace: replace);
-      }
-    }
-
-    // 书源
-    final sourcesRaw = (data['bookSources'] as List?) ?? const [];
     var sourceCount = 0;
-    if (sourcesRaw.isNotEmpty) {
-      final legado = LegadoSourceService.to;
-      await legado.ensureLoaded();
-      if (replace) {
-        await legado.removeMany(legado.sources.toList());
-      }
-      try {
-        final (added, updated) =
-            await legado.importText(JsonUtils.encode(sourcesRaw));
-        sourceCount = added + updated;
-      } catch (_) {
-        // 书源包坏不拖垮书架恢复，计数为 0 如实报
-      }
-    }
-
-    // 设置
-    final settings = data['settings'];
-    if (settings is Map) {
-      for (final e in settings.entries) {
-        if (e.value != null) {
-          await GStorage.setting.put(e.key.toString(), e.value);
+    try {
+      // ---- 3) 书源先导入（合并式），覆盖删旧放最后 ----
+      if (sourcesRaw.isNotEmpty) {
+        try {
+          final (added, updated) =
+              await legado.importText(JsonUtils.encode(sourcesRaw));
+          sourceCount = added + updated;
+        } catch (_) {
+          if (replace) rethrow; // 覆盖时书源导入失败不许继续清旧
+          sourceCount = 0; // 合并时书源包坏不拖垮书架恢复
         }
       }
-      ReaderExtras.rulesRevision++;
+
+      // ---- 4) 书架条目 + 书签划线 ----
+      for (final item in incoming.values) {
+        if (!_reconcileContent(item)) continue; // 死书不恢复
+        final existing = service.items[item.key];
+        if (existing != null && existing.lastReadAt > item.lastReadAt) {
+          item
+            ..lastReadChapter = existing.lastReadChapter
+            ..lastReadRatio = existing.lastReadRatio
+            ..lastReadAt = existing.lastReadAt;
+        }
+        service.upsertShelfItem(item, revive: true);
+        bookCount++;
+        final extra = booksRaw[item.key];
+        if (extra is Map) {
+          await _restoreBookExtras(item.key, extra, replace: replace);
+        }
+      }
+
+      // ---- 5) 设置（白名单 + 类型/路径校验）----
+      final settings = data['settings'];
+      if (settings is Map) {
+        for (final e in settings.entries) {
+          final key = e.key.toString();
+          if (!_settingWhitelist.contains(key) || e.value == null) {
+            continue;
+          }
+          if (!_settingValueOk(key, e.value)) continue;
+          await GStorage.setting.put(key, e.value);
+        }
+        ReaderExtras.rulesRevision++;
+      }
+
+      // ---- 6) 覆盖：最后才删备份里没有的旧书/旧源 ----
+      if (replace) {
+        for (final key in service.items.keys.toList()) {
+          if (!incoming.containsKey(key)) {
+            service.pause(key);
+            service.items.remove(key);
+            await GStorage.novelShelf.delete(key);
+          }
+        }
+        final keepUrls = {
+          for (final raw in sourcesRaw)
+            if (raw is Map) raw['bookSourceUrl']?.toString() ?? '',
+        }..remove('');
+        if (keepUrls.isNotEmpty) {
+          await legado.removeMany(
+            legado.sources.where((src) => !keepUrls.contains(src.url)),
+          );
+        }
+      }
+    } catch (_) {
+      // ---- 回滚到快照 ----
+      try {
+        service.items.clear();
+        await GStorage.novelShelf.clear();
+        for (final e in shelfSnapshot.entries) {
+          await GStorage.novelShelf.put(e.key, e.value);
+        }
+        service.reloadFromBox();
+        await legado.removeMany(legado.sources.toList());
+        if (sourcesSnapshot.isNotEmpty) {
+          await legado.importText(JsonUtils.encode(sourcesSnapshot));
+        }
+        for (final e in settingsSnapshot.entries) {
+          if (e.value == null) {
+            await GStorage.setting.delete(e.key);
+          } else {
+            await GStorage.setting.put(e.key, e.value);
+          }
+        }
+        for (final e in extrasSnapshot.entries) {
+          await _restoreBookExtras(e.key, e.value, replace: true);
+        }
+      } catch (_) {
+        // 回滚本身失败只能如实抛原错，数据可能部分恢复
+      }
+      rethrow;
     }
 
     service.reloadFromBox();
     return (bookCount, sourceCount);
+  }
+
+  static const Set<String> _settingWhitelist = {
+    SettingBoxKey.readerNovelSettings,
+    SettingBoxKey.readerComicSettings,
+    SettingBoxKey.bookTheme,
+    SettingBoxKey.shelfLayoutMode,
+    SettingBoxKey.bookImportFolder,
+    SettingBoxKey.readerFontFolder,
+    SettingBoxKey.bookSearchHistory,
+    'readerReplaceRules',
+  };
+
+  static bool _settingValueOk(String key, Object? value) {
+    switch (key) {
+      case SettingBoxKey.readerNovelSettings:
+      case SettingBoxKey.readerComicSettings:
+        return value is String || value is Map;
+      case SettingBoxKey.bookImportFolder:
+      case SettingBoxKey.readerFontFolder:
+        // 路径类：别的手机的目录在本机不存在就别写，免得导入/
+        // 字体扫描对着死路径空转（甚至指向不该扫的目录）
+        return value is String &&
+            (value.isEmpty || Directory(value).existsSync());
+      default:
+        return value is String;
+    }
+  }
+
+  /// 条目清洗：key 必须安全（防 ../ 穿越写文件）、数值夹界、
+  /// 状态白名单；解析不了的条目返回 null 跳过
+  static NovelShelfItem? _sanitizeItem(Object? raw) {
+    if (raw is! Map) return null;
+    try {
+      final map = Map<String, dynamic>.from(raw);
+      final key = map['key']?.toString() ?? '';
+      if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]*$').hasMatch(key)) {
+        return null;
+      }
+      if (map['site'] is! Map) map['site'] = <String, dynamic>{};
+      final item = NovelShelfItem.fromJson(map);
+      item.chapterTotal = item.chapterTotal.clamp(0, 100000);
+      item.lastReadChapter = item.chapterTotal == 0
+          ? 0
+          : item.lastReadChapter.clamp(0, item.chapterTotal - 1);
+      item.lastReadRatio = item.lastReadRatio.clamp(0.0, 1.0);
+      if (!const {'downloading', 'paused', 'done', 'failed', 'partial'}
+          .contains(item.status)) {
+        item.status = 'paused';
+      }
+      if (item.status == 'downloading') item.status = 'paused';
+      // 逐章状态与章数对齐
+      item.chapterStatus = [
+        for (var i = 0; i < item.chapterTotal; i++)
+          i < item.chapterStatus.length &&
+                  item.chapterStatus[i] >= 0 &&
+                  item.chapterStatus[i] <= 3
+              ? item.chapterStatus[i]
+              : ChapterStatus.pending,
+      ];
+      return item;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 正文对账：返回 false = 死书不恢复。
+  /// 本地书本机无正文且源文件不在 → 死；可下载书缺文件的
+  /// done 章改回待下；失效 file:// 封面与死 localPath 清掉
+  static bool _reconcileContent(NovelShelfItem item) {
+    final hasAnyChapter = item.chapterTotal > 0 &&
+        List.generate(item.chapterTotal, (i) => i)
+            .any((i) => NovelDownloadService.hasChapter(item.key, i));
+    final pdfOk = item.format == 'pdf' &&
+        File(NovelDownloadService.pdfFilePath(item.key)).existsSync();
+    final localFileOk =
+        item.localPath.isNotEmpty && File(item.localPath).existsSync();
+    if (item.kind == ShelfKind.local && !hasAnyChapter && !pdfOk) {
+      // pdf 源文件还在可拷回；其余本地书需重新导入，不留死条目
+      if (item.format == 'pdf' && localFileOk) {
+        try {
+          File(item.localPath)
+              .copySync(NovelDownloadService.pdfFilePath(item.key));
+        } catch (_) {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
+    // localPath 是 final 清不掉：本地死书已在上面拦下，
+    // 可下载书的 localPath 本就应为空，异常值不影响打开
+    if (item.vodPic.startsWith('file://')) {
+      final p = item.vodPic.substring('file://'.length);
+      if (!File(p).existsSync()) item.vodPic = '';
+    }
+    if (item.kind != ShelfKind.local) {
+      var changed = false;
+      for (var i = 0; i < item.chapterStatus.length; i++) {
+        if (item.chapterStatus[i] == ChapterStatus.done &&
+            !NovelDownloadService.hasChapter(item.key, i)) {
+          item.chapterStatus[i] = ChapterStatus.pending;
+          changed = true;
+        }
+      }
+      if (changed && item.status == 'done') item.status = 'paused';
+    }
+    return true;
   }
 
   static Future<void> _restoreBookExtras(
@@ -232,7 +413,14 @@ abstract final class BookBackupService {
     // 书签：合并按 chapter+time 去重并集
     final marks = [
       for (final e in (extra['bookmarks'] as List?) ?? const [])
-        if (e is Map) e.cast<String, dynamic>(),
+        if (e is Map && (e['chapter'] as num?) != null)
+          {
+            'chapter': (e['chapter'] as num).toInt().clamp(0, 100000),
+            'ratio': ((e['ratio'] as num?)?.toDouble() ?? 0)
+                .clamp(0.0, 1.0),
+            'label': e['label']?.toString() ?? '书签',
+            'time': (e['time'] as num?)?.toInt() ?? 0,
+          },
     ];
     if (marks.isNotEmpty || replace) {
       final merged = replace
@@ -266,10 +454,18 @@ abstract final class BookBackupService {
       await NovelDownloadService.setBookFontFamily(key, font);
     }
     // 章节名表：本机已有正文时不盖状态，只在缺表时补名
-    final names = [
+    var names = [
       for (final e in (extra['chapterNames'] as List?) ?? const [])
         e.toString(),
     ];
+    final total = NovelDownloadService.to.items[key]?.chapterTotal ?? 0;
+    if (total > 0 && names.length != total) {
+      // 章名表与章数对不齐会让目录/进度错位：截断/补占位对齐
+      names = [
+        for (var i = 0; i < total; i++)
+          i < names.length ? names[i] : '第 ${i + 1} 章',
+      ];
+    }
     if (names.isNotEmpty &&
         NovelDownloadService.loadChapterNames(key).isEmpty) {
       final item = NovelDownloadService.to.items[key];

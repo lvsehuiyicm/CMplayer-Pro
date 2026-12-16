@@ -558,21 +558,32 @@ class LxBrowseSectionsState extends State<LxBrowseSections> {
   _BrowseData get _data => _cache.putIfAbsent(
       '${widget.platform}|${widget.category}', _BrowseData.new);
 
+  bool get _needCharts => widget.section != 'playlists';
+  bool get _needPlaylists => widget.section != 'charts';
+
   @override
   void initState() {
     super.initState();
-    if (_data.charts == null && _data.playlists == null) {
-      unawaited(_load());
-    }
+    // 精选封面后台补齐后刷新本分区（首屏不等封面）
+    LxChartService.onCuratedCoversFilled = () {
+      if (mounted) unawaited(_load(force: true, onlyMissingCovers: true));
+    };
+    // 失败分区进页自动补拉（审计：推荐失败不补拉——旧实现
+    // 任一分区成功就永不重试失败的那个）
+    if (_missing(_data)) unawaited(_load());
   }
+
+  bool _missing(_BrowseData data) =>
+      (_needCharts && data.charts == null) ||
+      (_needPlaylists && data.playlists == null);
 
   @override
   void didUpdateWidget(LxBrowseSections oldWidget) {
     super.didUpdateWidget(oldWidget);
     if ((oldWidget.platform != widget.platform ||
-            oldWidget.category != widget.category) &&
-        _data.charts == null &&
-        _data.playlists == null &&
+            oldWidget.category != widget.category ||
+            oldWidget.section != widget.section) &&
+        _missing(_data) &&
         !_data.loading) {
       unawaited(_load());
     }
@@ -581,34 +592,45 @@ class LxBrowseSectionsState extends State<LxBrowseSections> {
   /// 强制重拉当前平台（下拉刷新/分区重试）
   Future<void> reload() => _load(force: true);
 
-  Future<void> _load({bool force = false}) async {
+  Future<void> _load(
+      {bool force = false, bool onlyMissingCovers = false}) async {
     final data = _data;
+    // 捕获本次平台/分类：加载中切平台，旧结果只进旧缓存格
+    final platform = widget.platform;
+    final category = widget.category;
     if (data.loading) return;
-    if (!force && data.charts != null && data.playlists != null) return;
+    if (!force && !_missing(data)) return;
+    if (onlyMissingCovers &&
+        !(data.charts?.any((r) => r.cover.isEmpty) ?? false) &&
+        !(data.playlists?.any((r) => r.cover.isEmpty) ?? false)) {
+      return;
+    }
     data.loading = true;
     if (mounted) setState(() {});
-    // 两分区独立成败：一个挂了不连累另一个
+    // 只拉当前展示的分区，两分区独立成败互不连累
     await Future.wait([
-      () async {
-        try {
-          data
-            ..charts = await LxChartService.fetchCharts(widget.platform)
-            ..chartsError = '';
-        } catch (e) {
-          data.chartsError = '排行榜加载失败：$e';
-        }
-      }(),
-      () async {
-        try {
-          data
-            ..playlists = await LxChartService.fetchRecommendPlaylists(
-                widget.platform,
-                category: widget.category)
-            ..playlistsError = '';
-        } catch (e) {
-          data.playlistsError = '推荐歌单加载失败：$e';
-        }
-      }(),
+      if (_needCharts && (force || data.charts == null))
+        () async {
+          try {
+            data
+              ..charts = await LxChartService.fetchCharts(platform)
+              ..chartsError = '';
+          } catch (e) {
+            data.chartsError = '排行榜加载失败：$e';
+          }
+        }(),
+      if (_needPlaylists && (force || data.playlists == null))
+        () async {
+          try {
+            data
+              ..playlists = await LxChartService.fetchRecommendPlaylists(
+                  platform,
+                  category: category)
+              ..playlistsError = '';
+          } catch (e) {
+            data.playlistsError = '推荐歌单加载失败：$e';
+          }
+        }(),
     ]);
     data.loading = false;
     if (mounted) setState(() {});

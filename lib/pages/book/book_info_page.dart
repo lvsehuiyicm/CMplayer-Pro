@@ -19,6 +19,7 @@ import 'package:ds_player/services/book/legado_http.dart';
 import 'package:ds_player/services/book/legado_js.dart';
 import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/music/music_controller.dart';
 import 'package:ds_player/services/music/music_track.dart';
@@ -46,6 +47,8 @@ class _BookInfoPageState extends State<BookInfoPage> {
   final _error = ''.obs;
   final _chapters = RxList<LegadoChapter>();
   NovelShelfItem? _shelfItem;
+  // 退出详情取消在飞请求，退出后不再弹浏览器
+  final _token = LegadoWebViewCancelToken();
 
   LegadoBook get book => widget.book;
 
@@ -66,25 +69,34 @@ class _BookInfoPageState extends State<BookInfoPage> {
     unawaited(_load());
   }
 
+  @override
+  void dispose() {
+    _token.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
     _loading.value = true;
     _error.value = '';
     try {
       // 点详情是单点动作可弹浏览器，但页面已退出就别再弹
       await LegadoBookService.fetchInfo(book,
-          isCancelled: () => !mounted);
+          isCancelled: () => !mounted, cancelToken: _token);
       if (book.coverUrl.isEmpty) {
         // 无封面联网补一张（已导入书源搜同名书），找不到留书脊
-        unawaited(BookCoverService.fillBookCover(book).then((url) {
-          if (url.isNotEmpty && mounted) setState(() {});
-        }));
+        unawaited(
+          BookCoverService.fillBookCover(book, cancelToken: _token)
+              .then((url) {
+            if (url.isNotEmpty && mounted) setState(() {});
+          }),
+        );
       }
       // 文件源可能无目录只有下载地址：目录拉不到不挡详情，
       // 下载地址照常展示下载
       var chapters = const <LegadoChapter>[];
       try {
         chapters = await LegadoBookService.fetchToc(book,
-            isCancelled: () => !mounted);
+            isCancelled: () => !mounted, cancelToken: _token);
       } catch (_) {
         if (!(book.isFile && book.downloadUrls.isNotEmpty)) rethrow;
       }
@@ -105,8 +117,11 @@ class _BookInfoPageState extends State<BookInfoPage> {
       return null;
     }
     if (widget.switchFrom != null) {
-      final item =
-          await LegadoBookService.switchSource(widget.switchFrom!, book);
+      final item = await LegadoBookService.switchSource(
+        widget.switchFrom!,
+        book,
+        cancelToken: _token,
+      );
       SmartDialog.showToast('已换源到「${book.sourceName}」');
       return item;
     }
@@ -240,6 +255,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
         c,
         chapter,
         isCancelled: () => !mounted,
+        cancelToken: _token,
         onOpenRequests: collected.addAll,
       );
     } catch (e) {
@@ -258,6 +274,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
         url,
         title: '${book.name} · ${c.title}',
         isCancelled: () => !mounted,
+        cancelToken: _token,
         baseUrl: c.url,
       );
     } else {
@@ -280,6 +297,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
         c,
         chapter,
         isCancelled: () => !mounted,
+        cancelToken: _token,
       );
       openedByScript = opens.isNotEmpty;
       url = extractMediaUrl(content, type: 3);
@@ -333,7 +351,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
       }
       SmartDialog.showToast('开始下载「$title」');
       var lastBucket = -1;
-      await Dio().download(
+      final resp = await Dio().download(
         url,
         savePath,
         options: Options(headers: headers),
@@ -346,6 +364,43 @@ class _BookInfoPageState extends State<BookInfoPage> {
           }
         },
       );
+      // 验内容：HTML 错误页也返回 200 落盘，以前直接报
+      // 下载完成假完成（审计项）。网页内容删残留报失败，
+      // 除非目标扩展名本身就是 html/txt 文本
+      final file = File(savePath);
+      final ext = p.extension(savePath).toLowerCase();
+      final disposition =
+          (resp.headers.value('content-disposition') ?? '').toLowerCase();
+      final contentType =
+          (resp.headers.value('content-type') ?? '').toLowerCase();
+      var isHtmlPage = contentType.contains('text/html') &&
+          !disposition.contains('attachment');
+      if (!isHtmlPage && file.existsSync() && file.lengthSync() > 0) {
+        final raf = await file.open();
+        try {
+          final head = await raf.read(512);
+          final text = String.fromCharCodes(
+            head.where((b) => b < 128),
+          ).trimLeft().toLowerCase();
+          isHtmlPage = text.startsWith('<!doctype') ||
+              text.startsWith('<html') ||
+              text.startsWith('<head') ||
+              text.startsWith('<body');
+        } finally {
+          await raf.close();
+        }
+      }
+      if (isHtmlPage && ext != '.html' && ext != '.htm') {
+        try {
+          await file.delete();
+        } catch (_) {}
+        SmartDialog.showToast('下载失败：返回的是网页不是文件，可能需要登录这个书源');
+        return;
+      }
+      if (!file.existsSync() || file.lengthSync() == 0) {
+        SmartDialog.showToast('下载失败：文件为空');
+        return;
+      }
       SmartDialog.showToast('下载完成：$savePath');
     } catch (e) {
       SmartDialog.showToast('下载失败：$e');
@@ -459,15 +514,31 @@ class _BookInfoPageState extends State<BookInfoPage> {
                   name: book.name,
                   author: book.author,
                   onPick: (c) async {
-                    final got = await BookCoverService.download(c.coverUrl);
-                    if (got == null) return false;
-                    book.coverUrl = c.coverUrl;
-                    final item = _shelfItem;
-                    if (item != null) {
-                      await BookCoverService.applyToShelf(item, c);
+                    // 手动换封面：带源头下载、打手动标记，
+                    // 自动补/入架不再冲掉；异常如实返回失败
+                    try {
+                      final item = _shelfItem;
+                      if (item != null) {
+                        final applied = await BookCoverService.applyToShelf(
+                          item,
+                          c,
+                          manual: true,
+                        );
+                        if (applied.isEmpty) return false;
+                        book.coverUrl = applied;
+                      } else {
+                        final got = await BookCoverService.download(
+                          c.coverUrl,
+                          source: c.source,
+                        );
+                        if (got == null) return false;
+                        book.coverUrl = c.coverUrl;
+                      }
+                      if (mounted) setState(() {});
+                      return true;
+                    } catch (_) {
+                      return false;
                     }
-                    if (mounted) setState(() {});
-                    return true;
                   },
                 )),
           ),
@@ -719,6 +790,7 @@ class _SwitchSourcePageState extends State<SwitchSourcePage> {
   final _results = RxList<LegadoBook>();
   final _searching = true.obs;
   bool _cancelled = false;
+  final _token = LegadoWebViewCancelToken();
 
   @override
   void initState() {
@@ -729,6 +801,7 @@ class _SwitchSourcePageState extends State<SwitchSourcePage> {
   @override
   void dispose() {
     _cancelled = true;
+    _token.cancel();
     super.dispose();
   }
 
@@ -737,6 +810,7 @@ class _SwitchSourcePageState extends State<SwitchSourcePage> {
       await LegadoBookService.switchCandidates(
         widget.item,
         isCancelled: () => _cancelled,
+        cancelToken: _token,
         onBatch: (books) {
           _results..addAll(books)..refresh();
         },

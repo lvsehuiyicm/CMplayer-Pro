@@ -205,7 +205,10 @@ class MusicPlaylistPage extends StatelessWidget {
       SmartDialog.showToast('还没有播放历史');
       return;
     }
-    final c0 = MusicController.to..applyCardMode(favorites: false);
+    final c0 = MusicController.to;
+    final prevMode = c0.mode.value;
+    final prevShuffle = c0.shuffle.value;
+    c0.applyCardMode(favorites: false);
     final index =
         c0.historyCardMode.value == 3 ? Random().nextInt(history.length) : 0;
     try {
@@ -229,6 +232,8 @@ class MusicPlaylistPage extends StatelessWidget {
       await c0.openFromTracks(tracks, startIndex: index);
       SmartDialog.showToast('正在播放：${tapped.title}');
     } catch (e) {
+      // 解析失败恢复原全局方式，不让失败改方式
+      c0.selectPlayMode(prevMode, shuffle: prevShuffle, remind: false);
       SmartDialog.showToast('$e');
     }
   }

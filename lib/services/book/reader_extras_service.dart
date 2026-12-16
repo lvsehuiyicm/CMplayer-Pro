@@ -86,17 +86,24 @@ path.join(NovelDownloadService.bookDir(bookKey).path,
 'annotations.json'));
 
 static List<ReaderAnnotation> loadAnnotations(String bookKey) {
+// 主文件损坏回落 .bak，不把「读不出」当「没有划线」
+for (final file in [
+_annotationsFile(bookKey),
+File('${_annotationsFile(bookKey).path}.bak'),
+]) {
 try {
-final file = _annotationsFile(bookKey);
-if (!file.existsSync()) return const [];
+if (!file.existsSync()) continue;
+final raw = file.readAsStringSync();
+if (raw.trim().isEmpty) continue;
+final list = JsonUtils.parseList(raw);
+if (list == null) continue;
 return [
-for (final e
-in JsonUtils.parseList(file.readAsStringSync())?? const [])
+for (final e in list)
 if (e is Map) ReaderAnnotation.fromJson(e.cast<String, dynamic>()),
 ];
-} catch (_) {
-return const [];
+} catch (_) {}
 }
+return const [];
 }
 
 static Future<void> saveAnnotations(
@@ -105,10 +112,9 @@ final file = _annotationsFile(bookKey);
 if (!file.parent.existsSync()) {
 file.parent.createSync(recursive: true);
 }
-await file.writeAsString(
-jsonEncode([for (final a in list) a.toJson()]),
-flush: true,
-);
+// 原子写 + 损坏留副本（与书签同一纪律，防一写清空）
+await NovelDownloadService.writeJsonListAtomic(
+file, jsonEncode([for (final a in list) a.toJson()]));
 }
 
 static Future<ReaderAnnotation> addAnnotation(
@@ -119,7 +125,7 @@ String note = '',
 }) async {
 final now = DateTime.now().millisecondsSinceEpoch;
 final item = ReaderAnnotation(
-id: '$now',
+id: '${now}_${quote.hashCode}',
 chapter: chapter,
 quote: quote.trim(),
 note: note.trim(),

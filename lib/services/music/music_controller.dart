@@ -154,8 +154,23 @@ class MusicController extends GetxService {
 
   MusicQueue _q = MusicQueue();
   MusicCore? _core;
-  int _resolveSeq = 0;
+
+  /// 起播代际：每次 _startCurrent/stopAndClear +1。解析/装载
+  /// 任何 await 回来先对代际，过期轮次静默丢弃——不碰状态、
+  /// 不计失败、不停引擎（审计严重项：快速切歌播错、旧失败
+  /// 停新歌、解析期旧歌响/界面停/复活，根源都是无代际守卫）
+  int _startSeq = 0;
   int _errorStreak = 0;
+
+  /// 暂停意图：解析/装载期按暂停先记意图，装载完成不自动
+  /// 起播（旧实现 pause 只改 UI 态，load 的 autoplay 完成
+  /// 后照样出声——「暂停进视频失效」）
+  bool _pauseIntent = false;
+
+  /// 引擎当前装载轨 id（load 成功后置位）：引擎事件无轨道
+  /// 归因，靠它把旧轨迟到的 error/completed/position 事件
+  /// 挡在新轨之外
+  String _engineTrackId = '';
   // 当前轨 load 已成功返回。起播期（resolve/load 未返回）引擎错误事件一律
   // 丢弃——该阶段失败已由 load 异常路径处置，而 just_audio 一次起播失败会经
   // errorStream 事件与 load 异常「双通道」到达，事件无轨道归因，起播期消费
@@ -262,6 +277,7 @@ class MusicController extends GetxService {
   }) async {
     if (episodes.isEmpty) return;
     videoForeground.value = false; // 音乐接管前台：挂件回显（融合篇 §三）
+    _pauseIntent = false;
     final tracks = <MusicTrack>[];
     for (var i = 0; i < episodes.length; i++) {
       tracks.add(_trackFromEpisode(
@@ -295,6 +311,8 @@ class MusicController extends GetxService {
   Future<void> openFromTracks(List<MusicTrack> tracks,
       {int startIndex = 0, bool? shuffle}) async {
     if (tracks.isEmpty) return;
+    videoForeground.value = false;
+    _pauseIntent = false;
     if (_core == null) {
       _core = _ensureCore;
       _bindCoreEvents(_core!);
@@ -414,33 +432,56 @@ class MusicController extends GetxService {
 
   // ============ 播放控制 ============
 
-  Future<void> _playAt(int i) async {
+  Future<void> _playAt(int i, {bool explicit = true}) async {
     if (queue.isEmpty) return;
+    if (explicit) _pauseIntent = false;
     _q.jump(i);
     index.value = _q.index;
     await _startCurrent();
   }
 
-  /// 起播当前轨：占位先懒解析（非音频置灰自动跳过），再装载引擎
+  /// 起播当前轨：占位先懒解析（非音频置灰自动跳过），再装载引擎。
+  /// 全程代际守卫（见 _startSeq）：快速切歌时旧轮次的解析/装载/
+  /// 失败全部静默丢弃；解析开始先停旧引擎，旧歌不陪跑；
+  /// load 不 autoplay，代际仍当前且无暂停意图才 play。
   Future<void> _startCurrent({Duration? resumePos}) async {
     // 匿名统计埋点（DISCLAIMER.md §9.1）：音乐全部起播路径的唯一汇聚点
     TrafficStat.onFeatureUse('#music');
     var track = _q.current;
     if (track == null) return;
+    final seq = ++_startSeq;
+    bool stale() => seq != _startSeq;
     _engineReady = false; // 新一轮起播开始，错误事件通道失能（见字段注释）
+    _engineTrackId = '';
+    index.value = _q.index;
+    resolving.value = track.pending != null;
+    positionMs.value = resumePos?.inMilliseconds ?? 0;
+    durationMs.value = track.durationMs;
+    playState.value =
+        _pauseIntent ? MusicPlayState.paused : MusicPlayState.buffering;
+    _artPath.value = '';
+    _publishTrack(track);
+    // 先停旧引擎：解析期旧歌继续响、界面却已切新歌是审计实锤；
+    // stop 同时作废核心侧在途 load（core _loadSeq）
+    try {
+      await _core?.stop();
+    } catch (_) {}
+    if (stale()) return;
     if (track.pending != null) {
-      final seq = ++_resolveSeq;
-      resolving.value = true;
       final resolved = await _resolvePending(track, seq);
-      if (seq != _resolveSeq) return; // 解析期间已切歌，过期丢弃（不碰新链的 resolving 态）
+      if (stale()) return; // 解析期间已切歌/清队列，过期丢弃
       resolving.value = false;
+      // 按轨道身份定位槽位：解析期间移除前面的轨会让下标移位，
+      // 写 _q.index 会把结果写到别的歌上
+      final slot = _q.indexOfTrack(track);
+      if (slot < 0) return;
       if (resolved == null) {
         // 解析产物非音频直链 → 置灰自动跳过（设计 §三）。跳过也是失败：
         // 计入连续失败熔断（abts 全坏队列曾借这条路绕开 _errorStreak
         // 无限跳歌，2026-09-22），成功装载在 _startCurrent 统一清零
         final deadTrack = track.asDead;
-        _q.tracks[_q.index] = deadTrack;
-        queue[_q.index] = deadTrack;
+        _q.tracks[slot] = deadTrack;
+        if (slot < queue.length) queue[slot] = deadTrack;
         SmartDialog.showToast(
             track.lxInfo != null || track.siteKey == 'legado'
                 ? '「${track.title}」解析失败，已跳过'
@@ -450,40 +491,47 @@ class MusicController extends GetxService {
           await _setStopped('连续 $_errorStreak 首播放失败，已停止播放');
           return;
         }
-        await _skipDeadFrom(_q.index + 1);
+        await _skipDeadFrom(slot + 1);
         return;
       }
-      _q.tracks[_q.index] = resolved;
+      _q.tracks[slot] = resolved;
       // queue（RxList）与 _q.tracks 必须同位替换：只 refresh 不换对象的话
       // UI 侧读到占位旧对象（歌词/封面/直链 url 全在 resolved 上，播放页
       // 歌词不显示、播放列表徽标不更新）
-      queue[_q.index] = resolved;
+      if (slot < queue.length) queue[slot] = resolved;
       track = resolved;
+      if (_q.current?.id != track.id && _q.indexOfTrack(track) != _q.index) {
+        return; // 当前轨已被换走（无代际变化的移除路径兜底）
+      }
     }
     if (track.dead) {
       await _skipDeadFrom(_q.index + 1);
       return;
     }
-    positionMs.value = 0;
+    positionMs.value = resumePos?.inMilliseconds ?? 0;
     durationMs.value = track.durationMs;
-    playState.value = MusicPlayState.buffering;
-    _artPath.value = '';
+    playState.value =
+        _pauseIntent ? MusicPlayState.paused : MusicPlayState.buffering;
     unawaited(_fetchArt(track));
     _publishTrack(track);
     try {
       // 弱网下 just_audio 的 setAudioSource 会挂到平台真正起播，无超时
       // 则整条起播链卡死（resolving/切歌全冻结）；20s 与 resolve 同款。
-      // core.load 已约定在 setAudioSource 完成即返回（play 触发式，错误走
-      // errorStream 通道）——超时保护只覆盖装载阶段，不会误杀长歌
+      // autoplay=false：装载完成先验代际+暂停意图再 play，过期轮次
+      // 装载成功也绝不出声（快速切歌播错的最后一道闸）
       await _ensureCore
-          .load(track, initialPosition: resumePos)
+          .load(track, autoplay: false, initialPosition: resumePos)
           .timeout(const Duration(seconds: 20));
+      if (stale()) return;
       // 成功装载才清零（清零不能放起播前：否则自动跳歌链每次都打断
       // 连续失败计数，「连跳 N 次熔断」永远无法到达）；此后引擎错误事件
-      // 才可信并归因到当前轨（_engineReady）
+      // 才可信并归因到当前轨（_engineReady + _engineTrackId）
       _engineReady = true;
+      _engineTrackId = track.id;
       _errorStreak = 0;
       _restoreVolumeIfFaded();
+      // 收藏失效恢复：这首能播了，清收藏盒里的失效标记
+      unawaited(MusicFavoriteService.to.markOk(track.id));
       // 播放历史（本地+洛雪+收藏等全部起播路径唯一汇聚点）；
       // 记录失败绝不能连累起播（本段在 load 的 try 内）
       try {
@@ -501,12 +549,22 @@ class MusicController extends GetxService {
       if (track.lrc.isEmpty) {
         unawaited(_backfillLyric(track));
       }
+      if (_pauseIntent) {
+        playState.value = MusicPlayState.paused;
+        _publishProgress(force: true);
+        return;
+      }
+      unawaited(_ensureCore.play().catchError((Object e) {
+        if (!stale()) _onLoadError(track, '$e', seq: seq);
+      }));
     } on TimeoutException {
+      if (stale()) return; // 旧轮超时不许停新歌的引擎
       unawaited(_ensureCore.stop()); // 超时轮的装载可能仍挂在后台，掐掉防串音
-      _onLoadError(track, '起播超时');
+      _onLoadError(track, '起播超时', seq: seq);
     } catch (e) {
+      if (stale()) return;
       debugPrint('[DSDEBUG] music load error: $e');
-      _onLoadError(track, '$e');
+      _onLoadError(track, '$e', seq: seq);
     }
   }
 
@@ -546,7 +604,7 @@ class MusicController extends GetxService {
           'detail',
           httpFallback: const Duration(seconds: 20),
         );
-        if (seq != _resolveSeq) return null;
+        if (seq != _startSeq) return null;
         final target = d == null ? null : mergedPlayTarget(d);
         if (target == null || target.url.isEmpty) return null;
         playUrl = target.url;
@@ -558,7 +616,7 @@ class MusicController extends GetxService {
         'play',
         httpFallback: const Duration(seconds: 20),
       );
-      if (seq != _resolveSeq) return null;
+      if (seq != _startSeq) return null;
       if (result.type != PlayType.direct) return null;
       var url = result.url;
       var headers = result.headers;
@@ -644,13 +702,17 @@ class MusicController extends GetxService {
       final index = (meta['index'] as num?)?.toInt() ??
           track.episodeIndex ??
           0;
+      // 后台连播解析是批量动作：抑制可见浏览器，
+      // 切歌后取消判定不再弹页（审计项：音频后台弹浏览器）
       final content = await LegadoBookService.fetchContent(
         source,
         book,
         chapter,
         index,
+        interactive: false,
+        isCancelled: () => seq != _startSeq,
       );
-      if (seq != _resolveSeq) return null;
+      if (seq != _startSeq) return null;
       // 裸地址带 ,{...} 选项时先拆选项，选项头别被
       // extractMediaUrl 的清洗丢掉
       final (bareUrl, bareOption) =
@@ -672,7 +734,7 @@ class MusicController extends GetxService {
       if (optHeaders is Map) {
         optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
       }
-      if (seq != _resolveSeq) return null;
+      if (seq != _startSeq) return null;
       return track.resolved(
         url: url,
         headers: headers,
@@ -689,15 +751,13 @@ class MusicController extends GetxService {
   Future<MusicTrack?> _resolveLxPending(
       MusicTrack track, LxMusicInfo info, int seq) async {
     try {
-      var quality = track.lxQuality;
-      if (info.qualitys.isNotEmpty && !info.qualitys.contains(quality)) {
-        quality = info.qualitys.last;
-      }
+      final quality = lxPickQuality(info.qualitys, track.lxQuality);
       final resolved =
           await LxSourceService.to.resolveMusicUrl(info, quality);
-      if (seq != _resolveSeq) return null;
+      if (seq != _startSeq) return null;
       final out = track.resolved(
         url: resolved.url,
+        headers: resolved.headers,
         audioExt: musicAudioExtOf(resolved.url) ?? '',
         lrc: resolved.lyric ?? '',
         pic: resolved.pic ?? '',
@@ -708,7 +768,7 @@ class MusicController extends GetxService {
       return out;
     } catch (e) {
       debugPrint('[DSDEBUG] lx resolve error: $e');
-      if (seq == _resolveSeq) {
+      if (seq == _startSeq) {
         SmartDialog.showToast('「${track.title}」解析失败：$e');
       }
       return null;
@@ -718,15 +778,20 @@ class MusicController extends GetxService {
   /// 歌词后台补齐（默认加载）：缓存 → 音源 lyric → 平台 id
   /// 歌词 → 歌名+歌手搜酷我/QQ/网易云兜底。拿到后回填队列
   /// 同曲（按 id 或歌名歌手匹配，解析后 id 会变）。
+  /// 歌词缓存键：洛雪轨按平台+歌曲 id、其余按轨道 id——
+  /// 旧键「歌名|歌手」会把同名不同版（Live/翻唱）的词串歌
+  String _lyricKeyOf(MusicTrack track) =>
+      track.lxInfo?.dedupeKey ?? track.id;
+
   Future<void> _backfillLyric(MusicTrack track) async {
-    final cacheKey = '${track.title}|${track.artist}';
+    final cacheKey = _lyricKeyOf(track);
     final cached = _lyricCache[cacheKey];
     if (cached != null && cached.isNotEmpty) {
       _applyLyric(track, cached);
       return;
     }
     if (!_lyricFetching.add(cacheKey)) return;
-    lyricLoading.value = true;
+    _syncLyricLoading();
     String lyricText = '';
     try {
       // 并行竞速（xu 2026-12-15「歌词一直加载不出来」定罪）：
@@ -744,11 +809,18 @@ class MusicController extends GetxService {
     } catch (_) {
     } finally {
       _lyricFetching.remove(cacheKey);
-      if (_lyricFetching.isEmpty) lyricLoading.value = false;
+      _syncLyricLoading();
     }
     if (lyricText.trim().isEmpty) return;
     _lyricCache[cacheKey] = lyricText;
     _applyLyric(track, lyricText);
+  }
+
+  /// 加载态只跟当前轨走：旧歌歌词在途不许让新歌显示「加载中」
+  void _syncLyricLoading() {
+    final cur = current;
+    lyricLoading.value =
+        cur != null && _lyricFetching.contains(_lyricKeyOf(cur));
   }
 
   /// 多路歌词竞速：先返回非空歌词的赢；全空/全失败返回 null
@@ -773,23 +845,18 @@ class MusicController extends GetxService {
   }
 
   void _applyLyric(MusicTrack track, String lyricText) {
-    var i = _q.indexOfTrack(track);
-    if (i < 0) {
-      i = _q.tracks.indexWhere(
-          (t) => t.title == track.title && t.artist == track.artist);
-    }
+    // 只按身份匹配（洛雪 dedupeKey / 轨道 id）：旧实现歌名+
+    // 歌手兜底会把词填到队列里同名另一首上（歌词串歌）
+    var i = _q.tracks.indexWhere((t) =>
+        (track.lxInfo != null &&
+            t.lxInfo?.dedupeKey == track.lxInfo!.dedupeKey) ||
+        t.id == track.id);
     if (i < 0) return;
     final cur = _q.tracks[i];
     if (cur.lrc.isNotEmpty) return;
-    final filled = cur.resolved(
-      url: cur.url,
-      headers: cur.headers,
-      audioExt: cur.audioExt,
-      durationMs: cur.durationMs,
-      lrc: lyricText,
-    );
+    final filled = cur.copyWithLrc(lyricText);
     _q.tracks[i] = filled;
-    queue[i] = filled;
+    if (i < queue.length) queue[i] = filled;
     queue.refresh();
   }
 
@@ -816,10 +883,12 @@ class MusicController extends GetxService {
       await _setStopped();
       return;
     }
-    await _playAt(target);
+    await _playAt(target, explicit: false);
   }
 
-  void _onLoadError(MusicTrack track, String message) {
+  void _onLoadError(MusicTrack track, String message, {int? seq}) {
+    // 旧轮次失败不许计熔断/停新歌（审计：旧失败停新歌）
+    if (seq != null && seq != _startSeq) return;
     // 失效检测（设计 §六-5）：置灰标记不自动删除；自动推进防卡死，
     // 连续失败最多 3 次后停止（todo8#3：防全坏队列无限跳歌死循环）。
     // 归因定位：按出错轨道对象/id 找位置——连锁跳转推进很快，用 _q.index
@@ -828,9 +897,9 @@ class MusicController extends GetxService {
     _errorStreak++;
     SmartDialog.showToast('「${track.title}」播放失败：$message');
     if (i >= 0) {
-      final marked = track.asBroken;
+      final marked = _q.tracks[i].asBroken;
       _q.tracks[i] = marked;
-      queue[i] = marked;
+      if (i < queue.length) queue[i] = marked;
     }
     if (MusicFavoriteService.to.isFav(track.url)) {
       MusicFavoriteService.to.markBroken(track.id);
@@ -850,8 +919,19 @@ class MusicController extends GetxService {
   // ============ 引擎事件 ============
 
   void _onCoreEvent(MusicCoreEvent e) {
+    // 解析期引擎事件一律丢弃：旧引擎已被 stop，其迟到的
+    // paused/playing/position 只会把新歌界面打回旧态/复活
+    if (resolving.value) return;
+    // 装载期（load 未返回）事件同样不可信：setAudioSource
+    // 期间的 paused/position 是旧轨残留
+    if (!_engineReady) return;
+    // 引擎装载轨与当前轨不一致 = 旧轨迟到事件，不归因新轨
+    if (_engineTrackId.isNotEmpty && _engineTrackId != current?.id) {
+      return;
+    }
     switch (e) {
       case MusicCorePlaying():
+        if (_pauseIntent) return;
         playState.value = MusicPlayState.playing;
         _publishProgress(force: true);
       case MusicCorePaused():
@@ -861,11 +941,19 @@ class MusicController extends GetxService {
         }
         _publishProgress(force: true);
       case MusicCoreBuffering():
-        if (playState.value == MusicPlayState.playing ||
-            playState.value == MusicPlayState.paused) {
+        if (!_pauseIntent &&
+            (playState.value == MusicPlayState.playing ||
+                playState.value == MusicPlayState.paused)) {
           playState.value = MusicPlayState.buffering;
         }
       case MusicCoreCompleted():
+        // 暂停/已停时迟到的 completed 不许推进队列
+        if (_pauseIntent ||
+            playState.value == MusicPlayState.paused ||
+            playState.value == MusicPlayState.stopped ||
+            playState.value == MusicPlayState.idle) {
+          return;
+        }
         unawaited(_onCompleted());
       case MusicCoreError(:final message):
         // 起播期（load 未成功返回）丢弃：错误此时无轨道归因，且同一次失败
@@ -873,7 +961,8 @@ class MusicController extends GetxService {
         if (!_engineReady) return;
         final track = current;
         if (track != null && track.pending == null) {
-          _onLoadError(track, message);
+          _engineReady = false;
+          _onLoadError(track, message, seq: _startSeq);
         }
       case MusicCoreDuration(:final ms):
         if (ms > 0) durationMs.value = ms;
@@ -913,10 +1002,17 @@ class MusicController extends GetxService {
       await _setStopped();
       return;
     }
-    await _playAt(target);
+    await _playAt(target, explicit: false);
   }
 
   Future<void> _setStopped([String reason = '播放完毕']) async {
+    resolving.value = false;
+    _engineReady = false;
+    _engineTrackId = '';
+    // 熔断/播完停必须真停引擎：失败轨可能还在出声
+    try {
+      await _core?.stop();
+    } catch (_) {}
     playState.value = MusicPlayState.stopped;
     // 清残留进度：停止后「恢复播放」按 positionMs 续传，带着上一首的末尾
     // 位置起播新轨会 seek 超尾立即再触发 completed 连播——清零从头播
@@ -928,12 +1024,22 @@ class MusicController extends GetxService {
   // ============ 对外控制（UI/系统会话/自动化共用）============
 
   Future<void> playPause() async {
+    if (resolving.value) {
+      // 解析期点按只翻暂停意图，装载完成按意图决定出不出声
+      _pauseIntent = !_pauseIntent;
+      playState.value =
+          _pauseIntent ? MusicPlayState.paused : MusicPlayState.buffering;
+      _publishProgress(force: true);
+      return;
+    }
     switch (playState.value) {
       case MusicPlayState.playing:
         await pause();
       case MusicPlayState.idle || MusicPlayState.stopped:
         if (queue.isNotEmpty) {
-          await _startCurrent(resumePos: Duration(milliseconds: positionMs.value));
+          _pauseIntent = false;
+          await _startCurrent(
+              resumePos: Duration(milliseconds: positionMs.value));
         }
       default:
         await resumeFromSystem();
@@ -945,6 +1051,17 @@ class MusicController extends GetxService {
   /// 走 _startCurrent 重新装载当前轨（锁屏点播放无反应的根因）
   Future<void> resumeFromSystem() async {
     if (queue.isEmpty) return;
+    _pauseIntent = false;
+    if (resolving.value || !_engineReady) {
+      // 解析/装载期只清暂停意图，装载完成自会起播；
+      // 此刻裸 play 会把旧轨顶出声
+      if (playState.value != MusicPlayState.stopped &&
+          playState.value != MusicPlayState.idle) {
+        playState.value = MusicPlayState.buffering;
+        _publishProgress(force: true);
+        return;
+      }
+    }
     if (playState.value == MusicPlayState.stopped ||
         playState.value == MusicPlayState.idle) {
       await _startCurrent(
@@ -965,17 +1082,31 @@ class MusicController extends GetxService {
   }
 
   Future<void> pause() async {
-    await _ensureCore.pause();
+    _pauseIntent = true;
     playState.value = MusicPlayState.paused;
     _publishProgress(force: true);
+    // 解析/装载期引擎里是旧轨或未装载轨，pause 引擎无意义
+    // 且会误停随后装载的新轨——意图已记，装载完成不 play
+    if (!resolving.value) {
+      try {
+        await _core?.pause();
+      } catch (_) {}
+    }
   }
 
-  /// 视频互斥（设计 §三 + 融合篇 §三）：视频起播让渡音频焦点且挂件隐藏
-  /// （videoForeground），返回/视频停止不自动恢复播放
-  Future<void> pauseForVideo() async {
-    videoForeground.value = true;
-    if (isPlaying || playState.value == MusicPlayState.buffering) {
+  /// 视频互斥（设计 §三 + 融合篇 §三）：切到影视/视频起播让渡
+  /// 音频焦点，返回不自动恢复播放。[hideWidget] 为真同时藏
+  /// 挂件（视频真在播）；切分区只暂停不藏，贴边钮仍可恢复/关闭。
+  /// 调用方：music_overlay_host 分区切换（此前全仓零调用，
+  /// 切影视音乐照响——审计严重项）。
+  Future<void> pauseForVideo({bool hideWidget = true}) async {
+    if (hideWidget) videoForeground.value = true;
+    if (isPlaying ||
+        playState.value == MusicPlayState.buffering ||
+        resolving.value) {
       await pause();
+    } else {
+      _pauseIntent = true;
     }
   }
 
@@ -1016,12 +1147,26 @@ class MusicController extends GetxService {
       await stopAndClear();
       return;
     }
-    if (wasCurrent) await _playAt(_q.index);
+    if (wasCurrent) await _playAt(_q.index, explicit: false);
   }
 
   Future<void> seek(Duration pos) async {
-    positionMs.value = pos.inMilliseconds;
-    await _ensureCore.seek(pos);
+    // 解析/已停/无队列时 seek 只会把旧引擎位置打乱或让已停
+    // 轨复活（审计小项）；时长已知时夹到尾前 1 秒，防 seek
+    // 到尾立刻 completed 跳歌
+    if (queue.isEmpty ||
+        resolving.value ||
+        playState.value == MusicPlayState.stopped ||
+        playState.value == MusicPlayState.idle) {
+      return;
+    }
+    var ms = pos.inMilliseconds;
+    if (ms < 0) ms = 0;
+    final dur = durationMs.value;
+    if (dur > 1000 && ms > dur - 1000) ms = dur - 1000;
+    if (dur > 0 && ms > dur) ms = dur;
+    positionMs.value = ms;
+    await _ensureCore.seek(Duration(milliseconds: ms));
     _publishProgress(force: true);
   }
 
@@ -1185,7 +1330,13 @@ class MusicController extends GetxService {
   /// 进程拉住不退（实测连按返回退出 app 后音乐仍在播、通知残留），各组件
   /// 必须随主体显式销毁；下次起播 _ensureCore 重建引擎，无副作用
   Future<void> stopAndClear() async {
-    _resolveSeq++; // 在途解析过期
+    _startSeq++; // 在途解析/装载过期
+    resolving.value = false;
+    lyricLoading.value = false;
+    _lyricFetching.clear();
+    _pauseIntent = false;
+    _engineReady = false;
+    _engineTrackId = '';
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepEndsAt = null;
@@ -1316,7 +1467,7 @@ class MusicController extends GetxService {
 
   @override
   void onClose() {
-    _resolveSeq++;
+    _startSeq++;
     _sleepTimer?.cancel();
     _coreSubs?.cancel();
     unawaited(_core?.dispose());

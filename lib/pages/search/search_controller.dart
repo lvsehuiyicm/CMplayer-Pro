@@ -101,10 +101,15 @@ class SearchController extends GetxController {
 
   final searchHistory = <String>[].obs;
 
-  /// 指定搜索源勾选（站点 key），持久化；存过的空列表不代表选择——
-  /// 空选择搜不出东西只会弹提示，是死状态不是用户想要的（2.1.14）：
-  /// 存过的空列表按从未存过处理，默认全选（见 syncSelectionForSheet）。
+  /// 指定搜索源勾选（站点 key），按接口作用域分键持久化
+  /// （见 syncSelectionForSheet）。亲手全不选的空列表是明确选择，
+  /// 原样保留：搜索时提示未勾选，绝不反转成全选搜全部。
   final selectedKeys = RxList<String>();
+
+  /// 当前勾选所属作用域与「见过」的源 key 集（新增源判定用）：
+  /// sync 时与当前接口对齐，亲手编辑时连同勾选一起落盘。
+  String _selectionScope = '';
+  final Set<String> _knownKeys = {};
 
   /// 只搜默认源（当前站点），持久化；开启时无视勾选。
   /// 面板里亲手改勾选（全选/全不选/勾选取消）会自动关掉它，
@@ -165,44 +170,68 @@ class SearchController extends GetxController {
     HomeSiteFeed.instance.listen(() => loadHot(force: true));
   }
 
-  /// 打开「指定搜索源」面板时同步一次勾选（2.1.13，2.1.14 改规则）：
-  /// - 从未存过选择（getSearchSiteKeys() == null）→ 默认全选：取当前
-  ///   可搜索源的全部 key。只放内存、不写盘——新源加入后下次打开仍
-  ///   默认全选，不会被一份快照冻住；用户动了开关才由 setSiteSelected
-  ///   / selectAllSites / deselectAllSites 写盘，写盘后即按用户的来。
-  /// - 存过选择 → 以持久化为准（顺带修 run44 遗留：改名迁移只改了
-  ///   持久化列表，后台开着的搜索页内存里还是旧 key，面板重开即对齐）。
-  /// - 存过的空列表不算选择（2.1.14）：空选择搜不出东西，只会弹
-  ///   「未勾选搜索源」，是死状态不是用户想要的——按从未存过处理，
-  ///   默认全选。2.1.13 曾把存过的空列表当明确选择原样保留，结果
-  ///   用户手机上存了一份空列表，面板一直全关、搜索一直弹提示。
-  /// 顺带修 onInit 的旧坑：控制器创建时站点配置可能还没加载完，
-  /// searchable 为空会让 selectedKeys 在内存里停在空列表，面板上
-  /// 全是关——面板打开时（站点已就绪）按上面规则重新同步一次。
+  /// 同步勾选到当前接口作用域（面板打开与每次搜索前都走）：
+  /// - 勾选按作用域分键存，切接口互不串选、互不覆盖；
+  /// - 该作用域从未亲手编辑过 → 默认全选（只放内存不写盘）；
+  /// - 存过选择 → 已勾 ∩ 当前可搜索源，再并上新增源（不在 known
+  ///   里的源默认勾选，旧版新增源永远漏搜）；已消失的源从勾选里
+  ///   剔除，日后回来按新增源默认勾选；
+  /// - 亲手全不选存的是 selected=[] + known=当时全部源，同步后
+  ///   仍为空——搜索提示未勾选，不反转搜全部（审计严重项）。
+  /// 旧版全局一份勾选首次同步时迁入当前作用域（known=当前全部
+  /// 可搜索源，保住当时取消勾选的源），其余作用域默认全选。
   void syncSelectionForSheet() {
-    final saved = GStorage.getSearchSiteKeys();
-    if (saved != null && saved.isNotEmpty) {
-      selectedKeys.value = saved.toList();
-    } else {
-      selectedKeys.value = searchable.map((s) => s.key).toList();
+    final scope = SiteController.to.siteScopeKey;
+    final current = searchable.map((s) => s.key).toSet().toList();
+    var saved = GStorage.getSearchSelection(scope);
+    if (saved == null) {
+      final legacy = GStorage.getLegacySearchSiteKeys();
+      if (legacy != null && legacy.isNotEmpty) {
+        saved = (selected: legacy, known: current);
+        GStorage.setSearchSelection(scope, legacy, current);
+        GStorage.clearLegacySearchSiteKeys();
+      }
     }
+    _selectionScope = scope;
+    if (saved == null) {
+      _knownKeys
+        ..clear()
+        ..addAll(current);
+      selectedKeys.value = current;
+      return;
+    }
+    final known = saved.known.toSet();
+    final selected = saved.selected.toSet();
+    _knownKeys
+      ..clear()
+      ..addAll(known)
+      ..addAll(current);
+    selectedKeys.value = [
+      for (final k in current)
+        if (selected.contains(k) || !known.contains(k)) k,
+    ];
+    // 顺带把剔除消失源/并入新增源的结果回写？不回写：known 一旦
+    // 扩到含新增源，新增源默认勾选就只剩这一次机会；等用户亲手
+    // 编辑时 _persistSelection 才把 known 更新到当时全集。
   }
 
   /// 本次搜索实际生效的源
   List<T4Site> _effectiveSites() {
     final all = searchable;
     if (onlyDefault.value) {
+      // 只搜默认源也要过可搜索/禁用过滤（searchable 已含两道）：
+      // 当前源不可搜或被禁用时返回空，由 search() 提示，
+      // 不绕过过滤硬搜。
       final cur = SiteController.to.current.value;
-      if (cur != null) return [cur];
+      if (cur == null) return const [];
+      final hit = all.where((s) => s.key == cur.key).toList();
+      return hit;
     }
-    // 控制器创建可能早于站点配置加载：没存过勾选、或存的是空列表时，
-    // 不该停在「全不选」（与 syncSelectionForSheet 同一条规则：
-    // 没存过、或存过的空列表 = 默认全选，2.1.14）。
-    final saved = GStorage.getSearchSiteKeys();
-    if (selectedKeys.isEmpty && (saved == null || saved.isEmpty)) {
-      syncSelectionForSheet();
-    }
-    return all.where((s) => selectedKeys.contains(s.key)).toList();
+    // 每次搜索前与当前作用域对齐：切接口后内存勾选可能是上一
+    // 接口的，控制器创建也可能早于站点配置加载。
+    syncSelectionForSheet();
+    final selected = selectedKeys.toSet();
+    return all.where((s) => selected.contains(s.key)).toList();
   }
 
   /// 当前源 + 首页源提到队首（2.1.9）：两处都是已热引擎（当前源启动后
@@ -232,7 +261,9 @@ class SearchController extends GetxController {
     if (kw.isEmpty) return;
     final sites = _effectiveSites();
     if (sites.isEmpty) {
-      SmartDialog.showToast('未勾选搜索源，请在「指定搜索源」里选择');
+      SmartDialog.showToast(onlyDefault.value
+          ? '当前源不可搜索或已被禁用，请切换源或在「指定搜索源」里选择'
+          : '未勾选搜索源，请在「指定搜索源」里选择');
       return;
     }
     keyword.value = kw;
@@ -264,15 +295,26 @@ class SearchController extends GetxController {
     _pump();
   }
 
-  /// 持久化当前勾选：非空写盘；空 = 未选——按 2.1.14 规则不留存空列表
-  /// （空选择是死状态：留存它只会让下次打开面板/搜索回到全关），
-  /// 而是清掉存过的 key，下次打开按默认全选走。2.1.13 的「全不选」
-  /// 会存一份 []、关掉最后一个源也会存 []，就是这么留下来的。
+  /// 持久化当前勾选到当前作用域：selected 原样写盘（空列表也是
+  /// 明确选择，绝不清掉反转成默认全选）；known 更新为编辑时见过
+  /// 的全部可搜索源，之后新增的源不在 known 里、默认勾选。
   void _persistSelection() {
-    if (selectedKeys.isEmpty) {
-      GStorage.clearSearchSiteKeys();
-    } else {
-      GStorage.setSearchSiteKeys(selectedKeys.toList());
+    final current = searchable.map((s) => s.key);
+    _knownKeys.addAll(current);
+    GStorage.setSearchSelection(
+      _selectionScope.isEmpty
+          ? SiteController.to.siteScopeKey
+          : _selectionScope,
+      selectedKeys.toList(),
+      _knownKeys.toList(),
+    );
+  }
+
+  /// 亲手编辑前确保勾选已对齐当前作用域（面板打开已 sync，
+  /// 这里防切接口后旧作用域勾选被写进新作用域）。
+  void _ensureSelectionScope() {
+    if (_selectionScope != SiteController.to.siteScopeKey) {
+      syncSelectionForSheet();
     }
   }
 
@@ -288,6 +330,7 @@ class SearchController extends GetxController {
   }
 
   void setSiteSelected(T4Site site, bool selected) {
+    _ensureSelectionScope();
     _disableOnlyDefaultForExplicitSelection();
     selectedKeys.remove(site.key);
     if (selected) selectedKeys.add(site.key);
@@ -295,12 +338,14 @@ class SearchController extends GetxController {
   }
 
   void selectAllSites() {
+    _ensureSelectionScope();
     _disableOnlyDefaultForExplicitSelection();
     selectedKeys.value = searchable.map((s) => s.key).toList();
     _persistSelection();
   }
 
   void deselectAllSites() {
+    _ensureSelectionScope();
     _disableOnlyDefaultForExplicitSelection();
     selectedKeys.clear();
     _persistSelection();

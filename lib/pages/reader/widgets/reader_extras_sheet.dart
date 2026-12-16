@@ -3,6 +3,7 @@ import 'dart:io' show File;
 
 import 'package:ds_player/common/widgets/app_sheet.dart';
 import 'package:ds_player/services/book/reader_extras_service.dart';
+import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -115,6 +116,89 @@ Future<void> showAnnotationsSheet(
                               onTap: () {
                                 Navigator.of(sheetContext).pop();
                                 onJump(a.chapter, a.quote);
+                              },
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+
+/// 书签列表（txt/在线/PDF 共用）：点条目跳转，尾部删除。
+/// 此前这三处书签只写不读，加了也找不回来。
+Future<void> showBookmarksSheet(
+  BuildContext context, {
+  required String bookKey,
+  required void Function(int chapter, double ratio) onJump,
+  String unit = '章',
+}) async {
+  await showAppSheetBox<void>(
+    context,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (_, setSheetState) {
+        final marks = NovelDownloadService.loadBookmarks(bookKey);
+        return SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(sheetContext).height * 0.7,
+            child: Column(
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('书签',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w600)),
+                  ),
+                ),
+                Expanded(
+                  child: marks.isEmpty
+                      ? const Center(child: Text('还没有书签，点顶栏书签图标添加'))
+                      : ListView.builder(
+                          itemCount: marks.length,
+                          itemBuilder: (_, i) {
+                            final mark = marks[marks.length - 1 - i];
+                            final chapter =
+                                (mark['chapter'] as num?)?.toInt() ?? 0;
+                            final ratio =
+                                (mark['ratio'] as num?)?.toDouble() ?? 0;
+                            return ListTile(
+                              leading:
+                                  const Icon(Icons.bookmark_outline),
+                              title: Text(
+                                mark['label']?.toString() ??
+                                    '第 ${chapter + 1} $unit',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                  '第 ${chapter + 1} $unit'
+                                  '${ratio > 0 ? ' · ${(ratio * 100).round()}%' : ''}'),
+                              trailing: IconButton(
+                                icon: const Icon(Icons.delete_outline),
+                                onPressed: () async {
+                                  final all =
+                                      NovelDownloadService.loadBookmarks(
+                                          bookKey);
+                                  all.removeWhere((m) =>
+                                      m['chapter'] == mark['chapter'] &&
+                                      m['time'] == mark['time'] &&
+                                      m['ratio'] == mark['ratio']);
+                                  await NovelDownloadService
+                                      .saveBookmarks(bookKey, all);
+                                  setSheetState(() {});
+                                },
+                              ),
+                              onTap: () {
+                                Navigator.of(sheetContext).pop();
+                                onJump(chapter, ratio);
                               },
                             );
                           },

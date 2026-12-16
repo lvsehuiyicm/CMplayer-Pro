@@ -65,6 +65,67 @@ class NovelPageBody extends StatelessWidget {
   }
 }
 
+
+/// 划线渲染 span：只标命中文字本身（旧版整行 backgroundColor
+/// 把一整行刷黄）；quote 跨行时按前缀/后缀重叠与整行包含
+/// 判定，重排（字号/边距变）后划线不消失。
+List<TextSpan> highlightSpans(
+    String text, TextStyle style, List<String> highlights) {
+  final ranges = <(int, int)>[];
+  for (final q in highlights) {
+    if (q.isEmpty) continue;
+    var from = 0;
+    while (true) {
+      final at = text.indexOf(q, from);
+      if (at < 0) break;
+      ranges.add((at, at + q.length));
+      from = at + q.length;
+    }
+    if (ranges.isNotEmpty && text.contains(q)) continue;
+    final trimmed = text.trim();
+    if (trimmed.length >= 2 && q.contains(trimmed)) {
+      final at = text.indexOf(trimmed);
+      ranges.add((at, at + trimmed.length));
+      continue;
+    }
+    // 跨行：本行尾 = quote 头，或本行头 = quote 尾
+    for (var n = text.length < q.length ? text.length : q.length;
+        n >= 2;
+        n--) {
+      if (text.endsWith(q.substring(0, n))) {
+        ranges.add((text.length - n, text.length));
+        break;
+      }
+      if (text.startsWith(q.substring(q.length - n))) {
+        ranges.add((0, n));
+        break;
+      }
+    }
+  }
+  if (ranges.isEmpty) return [TextSpan(text: text, style: style)];
+  ranges.sort((a, b) => a.$1.compareTo(b.$1));
+  final hlStyle = style.copyWith(
+    decoration: TextDecoration.underline,
+    decorationColor: const Color(0xFFE8A100),
+    decorationThickness: 2.5,
+  );
+  final spans = <TextSpan>[];
+  var pos = 0;
+  for (final (start, end) in ranges) {
+    if (end <= pos) continue;
+    final from = start < pos ? pos : start;
+    if (from > pos) {
+      spans.add(TextSpan(text: text.substring(pos, from), style: style));
+    }
+    spans.add(TextSpan(text: text.substring(from, end), style: hlStyle));
+    pos = end;
+  }
+  if (pos < text.length) {
+    spans.add(TextSpan(text: text.substring(pos), style: style));
+  }
+  return spans;
+}
+
 /// 单页行盒渲染（PageView 与仿真翻页层共用同一份视觉，改样式两处一致）。
 Widget buildReaderPageContent({
   required ReaderPageLayout page,
@@ -75,15 +136,30 @@ Widget buildReaderPageContent({
   void Function(String action, String text)? onSelectionAction,
   ValueChanged<bool>? onSelectionChanged,
 }) {
-  return Padding(
-    // 版心三向边距 + 4：与排版 viewport 扣除一致（view 层计算处同式）
-    padding: EdgeInsets.fromLTRB(
-      settings.pageMargin,
-      settings.vMarginTop,
-      settings.pageMargin,
-      settings.vMarginBottom + 4,
-    ),
-    child: Column(
+  return LayoutBuilder(
+    builder: (context, cons) {
+      // 版心居中：横屏屏宽超过排版版心（640/双页1100）时旧版
+      // 文字贴左、右边一大片空白（版心左偏）；与 view 层排版
+      // contentW 同式算宽并居中
+      final media = MediaQuery.sizeOf(context);
+      final maxW =
+          (settings.dualPage && media.width > media.height)
+              ? 1100.0
+              : 640.0;
+      final contentW =
+          (cons.maxWidth - 2 * settings.pageMargin).clamp(80.0, maxW);
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          settings.pageMargin,
+          settings.vMarginTop,
+          settings.pageMargin,
+          settings.vMarginBottom + 4,
+        ),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            width: contentW,
+            child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (final line in page.lines)
@@ -95,15 +171,13 @@ Widget buildReaderPageContent({
                 )
               : line.isBlank
                   ? SizedBox(height: line.height)
-                  : SelectableText(
-                  line.text,
-                  style: style.textStyle(
-                    color: textColor,
-                  ).copyWith(
-                    backgroundColor: highlights.any(
-                            (q) => q.isNotEmpty && line.text.contains(q))
-                        ? const Color(0xFFFFE58A)
-                        : null,
+                  : SelectableText.rich(
+                  TextSpan(
+                    children: highlightSpans(
+                      line.text,
+                      style.textStyle(color: textColor),
+                      highlights,
+                    ),
                   ),
                   maxLines: 1,
                   onSelectionChanged: (selection, _) =>
@@ -142,8 +216,12 @@ Widget buildReaderPageContent({
                     );
                   },
                 ),
-      ],
-    ),
+        ],
+            ),
+          ),
+        ),
+      );
+    },
   );
 }
 

@@ -308,12 +308,13 @@ Future<void> _importFromNetwork(BuildContext context) async {
               spacing: 8,
               runSpacing: 8,
               children: [
+                // 咪咕歌单无可用端点，不再给必失败的选项
+                // （审计：咪咕必失败）；粘贴链接会自动认平台
                 for (final key in const [
                   LxPlatform.wy,
                   LxPlatform.tx,
                   LxPlatform.kw,
                   LxPlatform.kg,
-                  LxPlatform.mg,
                 ])
                   ChoiceChip(
                     label: Text(LxPlatform.fullNameOf(key)),
@@ -355,6 +356,14 @@ Future<void> _importFromNetwork(BuildContext context) async {
     SmartDialog.showToast('请粘贴歌单链接或 id');
     return;
   }
+  // 按链接域名自动认平台（审计：歌单导入丢平台——粘 QQ
+  // 链接却按默认网易云解析必失败）；纯 id 用所选平台
+  final detected = _detectPlaylistPlatform(input);
+  if (detected == LxPlatform.mg) {
+    SmartDialog.showToast('咪咕歌单暂时不支持导入，可先在咪咕里收藏单曲');
+    return;
+  }
+  if (detected.isNotEmpty) platform = detected;
   SmartDialog.showToast('正在拉取歌单…');
   try {
     final fetched = await LxChartService.fetchNetworkPlaylist(platform, input);
@@ -408,14 +417,24 @@ Future<void> playUserPlaylist(
     return;
   }
   final c = MusicController.to;
-  if (shuffle) {
-    c.setShuffle(true, remind: false);
-    final start = DateTime.now().millisecondsSinceEpoch % entry.songs.length;
-    await play(entry.songs, start);
-  } else {
-    // 播放全部 = 顺序播放，与音乐库口径一致
-    c.selectMode(PlayRepeatMode.sequence, remind: false);
-    await play(entry.songs, 0);
+  // 播放失败不改全局方式（审计）：先记原方式，解析/起播
+  // 抛错时恢复，不让一次失败把用户的方式改掉
+  final prevMode = c.mode.value;
+  final prevShuffle = c.shuffle.value;
+  try {
+    if (shuffle) {
+      c.setShuffle(true, remind: false);
+      final start =
+          DateTime.now().millisecondsSinceEpoch % entry.songs.length;
+      await play(entry.songs, start);
+    } else {
+      // 播放全部 = 顺序播放，与音乐库口径一致
+      c.selectMode(PlayRepeatMode.sequence, remind: false);
+      await play(entry.songs, 0);
+    }
+  } catch (_) {
+    c.selectPlayMode(prevMode, shuffle: prevShuffle, remind: false);
+    rethrow;
   }
 }
 
@@ -447,4 +466,20 @@ Future<bool> confirmDeletePlaylist(
   MusicUserLibraryService.to.deletePlaylist(entry.id);
   SmartDialog.showToast('已删除「${entry.name}」');
   return true;
+}
+
+
+/// 歌单链接域名 → 平台键（认不出回空串用所选平台）
+String _detectPlaylistPlatform(String input) {
+  final text = input.toLowerCase();
+  if (text.contains('music.163.com') || text.contains('y.music.163')) {
+    return LxPlatform.wy;
+  }
+  if (text.contains('y.qq.com') || text.contains('qqmusic')) {
+    return LxPlatform.tx;
+  }
+  if (text.contains('kuwo.cn')) return LxPlatform.kw;
+  if (text.contains('kugou.com')) return LxPlatform.kg;
+  if (text.contains('migu.cn')) return LxPlatform.mg;
+  return '';
 }

@@ -256,22 +256,83 @@ abstract final class GStorage {
     historyWord.delete(LocalCacheKey.searchHistory);
   }
 
-  /// 聚合搜索勾选的站点 key（null = 从未设置，默认全选；
-  /// 2.1.14 起存过的空列表按从未设置处理——空选择是死状态，不保留，
-  /// 见 search_controller.dart 的 syncSelectionForSheet）
-  static List<String>? getSearchSiteKeys() {
+  /// 聚合搜索勾选按接口作用域分键存（审计修复）：旧版全局一份
+  /// key 列表，切接口后同名源串选、另一接口的勾选被覆盖全丢。
+  /// 值形 `{selected: [...], known: [...]}`：known = 上次亲手编辑时
+  /// 面板里见过的全部可搜索源 key；不在 known 里的源是新增源，
+  /// 默认勾选（旧版只存 selected，新增源永远漏搜）。selected 可为
+  /// 空列表且必须原样保留——用户亲手全不选后搜索应提示未勾选，
+  /// 旧版把空列表当未设置反转成全选搜全部（2.1.14 规则作废）。
+  static const searchSelectionScopePrefix = 'searchSiteKeys:scope:';
+
+  static String _searchSelectionKey(String scope) =>
+      '$searchSelectionScopePrefix$scope';
+
+  /// 读某作用域的勾选；null = 该作用域从未亲手编辑过（默认全选）。
+  static ({List<String> selected, List<String> known})? getSearchSelection(
+      String scope) {
+    final raw = historyWord.get(_searchSelectionKey(scope));
+    if (raw is! Map) return null;
+    List<String> strs(Object? v) =>
+        v is List ? v.whereType<String>().toList() : <String>[];
+    return (selected: strs(raw['selected']), known: strs(raw['known']));
+  }
+
+  static void setSearchSelection(
+      String scope, List<String> selected, List<String> known) {
+    historyWord.put(_searchSelectionKey(scope), {
+      'selected': selected,
+      'known': known,
+    });
+  }
+
+  /// 旧版全局勾选（迁移用）：null = 从未存过。空列表在旧版语义下
+  /// 是「全不选被清掉」的残留，与未设置同义，迁移时不继承。
+  static List<String>? getLegacySearchSiteKeys() {
     final list = historyWord.get(LocalCacheKey.searchSiteKeys);
     return list is List ? list.whereType<String>().toList() : null;
   }
 
-  static void setSearchSiteKeys(List<String> keys) {
-    historyWord.put(LocalCacheKey.searchSiteKeys, keys);
+  static void clearLegacySearchSiteKeys() {
+    historyWord.delete(LocalCacheKey.searchSiteKeys);
   }
 
-  /// 清掉存过的搜索源勾选（2.1.14）：「全不选」/ 关掉最后一个源后
-  /// 不再留一份空列表——下次打开面板按默认全选走。
-  static void clearSearchSiteKeys() {
-    historyWord.delete(LocalCacheKey.searchSiteKeys);
+  /// 清掉全部作用域的搜索源勾选（恢复出厂用）。
+  static void clearAllSearchSelections() {
+    final doomed = [
+      for (final k in historyWord.keys)
+        if (k.toString().startsWith(searchSelectionScopePrefix)) k,
+    ];
+    historyWord.deleteAll(doomed);
+    clearLegacySearchSiteKeys();
+  }
+
+  /// 源改名迁移：全部作用域的 selected/known 跟随新 key，
+  /// 旧版全局列表一并迁移（还没被作用域迁移消费时）。
+  static void migrateSearchSiteKey(String oldKey, String newKey) {
+    List<String> swap(List<String> xs) =>
+        [for (final k in xs) k == oldKey ? newKey : k];
+    for (final k in historyWord.keys) {
+      final ks = k.toString();
+      if (!ks.startsWith(searchSelectionScopePrefix)) continue;
+      final raw = historyWord.get(k);
+      if (raw is! Map) continue;
+      final selected =
+          (raw['selected'] as List?)?.whereType<String>().toList() ??
+              <String>[];
+      final known =
+          (raw['known'] as List?)?.whereType<String>().toList() ?? <String>[];
+      if (selected.contains(oldKey) || known.contains(oldKey)) {
+        historyWord.put(k, {
+          'selected': swap(selected),
+          'known': swap(known),
+        });
+      }
+    }
+    final legacy = getLegacySearchSiteKeys();
+    if (legacy != null && legacy.contains(oldKey)) {
+      historyWord.put(LocalCacheKey.searchSiteKeys, swap(legacy));
+    }
   }
 
   /// 聚合搜索「只搜默认源」开关：新用户默认开启（未设置 = true），

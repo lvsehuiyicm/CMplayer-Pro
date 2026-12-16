@@ -194,7 +194,8 @@ abstract final class MobiImport {
     );
   }
 
-  /// 封面挑选：EXTH 201 封面 → 202 缩略图 → 图片记录区最大图。
+  /// 封面挑选：EXTH 201 封面 → 202 缩略图。不再拿图片
+  /// 记录区最大图冒充封面（审计项，正文插图会被贴上）。
   /// 偏移哨兵 0xFFFFFFFF、firstImageIndex 为 0/越界、记录不是
   /// 栅格图（KF8 资源等）都跳过继续找，不拿坏图当封面。
   static ({Uint8List bytes, String ext})? _pickCover(
@@ -207,7 +208,7 @@ abstract final class MobiImport {
     ({Uint8List bytes, String ext})? at(int index) {
       if (index < 0 || index >= numRecords) return null;
       final img = record(index);
-      if (img.length < 100 || img.length > 16 * 1024 * 1024) return null;
+      if (img.length < 100 || img.length > 8 * 1024 * 1024) return null;
       final ext = _imageExtOrNull(img);
       if (ext == null) return null;
       return (bytes: Uint8List.fromList(img), ext: ext);
@@ -218,16 +219,7 @@ abstract final class MobiImport {
       final got = at(firstImageIndex + offset);
       if (got != null) return got;
     }
-    if (firstImageIndex <= 0 || firstImageIndex >= numRecords) return null;
-    ({Uint8List bytes, String ext})? best;
-    for (var i = firstImageIndex; i < numRecords; i++) {
-      final got = at(i);
-      if (got != null &&
-          (best == null || got.bytes.length > best.bytes.length)) {
-        best = got;
-      }
-    }
-    return best;
+    return null;
   }
 
   static String? _imageExtOrNull(Uint8List img) {

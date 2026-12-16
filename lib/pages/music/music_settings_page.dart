@@ -8,6 +8,8 @@ import 'package:ds_player/pages/music/lx_source_manage_page.dart';
 import 'package:ds_player/pages/music/widgets/download_sheet.dart';
 import 'package:ds_player/services/infra/path_picker.dart';
 import 'package:ds_player/services/music/local_music_service.dart';
+import 'package:ds_player/services/music/island_overlay.dart';
+import 'package:ds_player/services/music/lx_models.dart';
 import 'package:ds_player/services/music/lx_source_service.dart';
 import 'package:ds_player/services/music/music_controller.dart';
 import 'package:ds_player/services/music/music_download_service.dart';
@@ -34,14 +36,10 @@ class MusicSettingsPage extends StatefulWidget {
 }
 
 class _MusicSettingsPageState extends State<MusicSettingsPage> {
-  static const _qualitys = ['128k', '320k', 'flac'];
-  static const _qualityLabels = {
-    '128k': '标准 128k',
-    '320k': '高品质 320k',
-    'flac': '无损 FLAC',
-  };
+  // 音质选项按当前音源声明（审计：音质与声明脱节）
+  List<String> get _qualitys => LxSourceService.to.declaredQualitys;
 
-  String _qualityLabel(String q) => _qualityLabels[q] ?? q;
+  String _qualityLabel(String q) => lxQualityLabel(q);
 
   @override
   Widget build(BuildContext context) {
@@ -167,6 +165,15 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
                 onChanged: (v) =>
                     setState(() => Pref.musicLyricFontScale = v),
               ),
+            ),
+          ]),
+          _section('后台', [
+            SwitchListTile(
+              secondary: const Icon(Icons.panorama_fish_eye_outlined),
+              title: const Text('后台灵动岛'),
+              subtitle: const Text('退到桌面时在状态栏保留音乐小岛（需悬浮窗权限）'),
+              value: Pref.musicIslandBg,
+              onChanged: (v) => unawaited(_setIslandBg(v)),
             ),
           ]),
           _section('下载', [
@@ -354,6 +361,14 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
         : updated > 0
             ? '已更新 $updated 个音源'
             : '音源已是最新');
+  }
+
+  Future<void> _setIslandBg(bool v) async {
+    setState(() => Pref.musicIslandBg = v);
+    if (v && !await IslandOverlay.isPermissionGranted()) {
+      await IslandOverlay.requestPermission();
+      SmartDialog.showToast('请允许「显示在其他应用上层」，回桌面时小岛才会出现');
+    }
   }
 
   Future<void> _pickQuality({

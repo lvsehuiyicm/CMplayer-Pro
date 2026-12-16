@@ -688,15 +688,47 @@ class T4Sub {
 /// 不剥离直接请求会因 URL 非法/防盗链 403 导致图片全挂。
 /// （协议约定收口在模型层：T4Image 海报与漫画阅读共用）
 ({String url, Map<String, String> headers}) parseT4PicUrl(String raw) {
-  final at = raw.indexOf('@');
-  if (at <= 0) return (url: raw, headers: const {});
-  final headers = <String, String>{};
-  for (final part in raw.substring(at + 1).split('@')) {
-    final eq = part.indexOf('=');
-    if (eq <= 0) continue;
-    headers[part.substring(0, eq).trim()] = part.substring(eq + 1).trim();
+  // 只认真头后缀：地址本体里的 @（userinfo、路径 @2x、
+  // 签名查询串 token@x）以前被首个 @ 硬截断，封面/海报
+  // 直接坏掉（审计严重项）。逐个 @ 候选试：其后整段必须
+  // 全是 `头名=值` 段（@ 分隔）、头名像 HTTP 头（已知头
+  // 或带连字符），且 @ 在 scheme 之后的主机/路径段，
+  // 才算防盗链尾缀；都不像就原样返回整串。
+  const known = {
+    'referer', 'referrer', 'user-agent', 'cookie', 'origin',
+    'authorization', 'accept', 'accept-language', 'host',
+    'x-requested-with', 'sec-fetch-dest', 'sec-fetch-mode',
+    'sec-fetch-site',
+  };
+  final schemeEnd = raw.indexOf('://');
+  var from = schemeEnd >= 0 ? schemeEnd + 3 : 0;
+  while (true) {
+    final at = raw.indexOf('@', from);
+    if (at <= 0) return (url: raw, headers: const {});
+    final headers = <String, String>{};
+    var valid = true;
+    for (final part in raw.substring(at + 1).split('@')) {
+      final eq = part.indexOf('=');
+      if (eq <= 0) {
+        valid = false;
+        break;
+      }
+      final name = part.substring(0, eq).trim();
+      final value = part.substring(eq + 1).trim();
+      final lower = name.toLowerCase();
+      if (value.isEmpty ||
+          !RegExp(r'^[A-Za-z][A-Za-z0-9-]*$').hasMatch(name) ||
+          !(known.contains(lower) || name.contains('-'))) {
+        valid = false;
+        break;
+      }
+      headers[name] = value;
+    }
+    if (valid && headers.isNotEmpty) {
+      return (url: raw.substring(0, at), headers: headers);
+    }
+    from = at + 1;
   }
-  return (url: raw.substring(0, at), headers: headers);
 }
 
 /// 合并分类（mergeList）线路构建（docs/t4/MERGE-LIST-DESIGN.md §二）：

@@ -1,4 +1,4 @@
-import 'dart:async' show TimeoutException, unawaited;
+import 'dart:async' show Timer, TimeoutException, unawaited;
 
 import 'package:collection/collection.dart' show IterableExtension;
 import 'package:dio/dio.dart';
@@ -10,6 +10,7 @@ import 'package:ds_player/services/book/legado_http.dart';
 import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/utils/app_colors.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -52,6 +53,9 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
 
   bool _running = false;
   bool _cancelled = false;
+  // 本轮取消令牌：停止/退出取消它，底层真断（dio/渲染/
+  // 浏览器），不再靠 .timeout 放弃等待让并发超设计
+  LegadoWebViewCancelToken? _runToken;
   bool _finished = false;
   int _done = 0;
   int _total = 0;
@@ -74,13 +78,20 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
   @override
   void dispose() {
     _cancelled = true;
+    _runToken?.cancel();
     super.dispose();
+  }
+
+  void _stop() {
+    setState(() => _cancelled = true);
+    _runToken?.cancel();
   }
 
   Future<void> _start() async {
     await _svc.ensureLoaded();
     if (!mounted) return;
     final sources = List<LegadoSource>.of(_svc.sources);
+    _runToken = LegadoWebViewCancelToken();
     setState(() {
       _running = true;
       _cancelled = false;
@@ -121,16 +132,59 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     _CheckResult done(bool ok, String reason) =>
         _CheckResult(source, ok, reason, watch.elapsedMilliseconds);
     var stage = '搜索';
+    // 每源子令牌：总时限/停止/退出取消它真断底层，
+    // 等底层退场才报超时、才取下一个源；全局闸门占槽
+    // 保证跨轮并发不超设计（审计严重项）
+    final token = LegadoWebViewCancelToken();
+    final runToken = _runToken;
+    if (runToken != null) {
+      unawaited(runToken.onCancel.then((_) => token.cancel()));
+    }
     try {
-      return await _checkChain(source, (v) => stage = v)
-          .timeout(_totalTimeout)
-          .then((reason) => done(reason == null, reason ?? '全链路通'))
-          .onError<TimeoutException>(
-              (_, _) => done(false, '$stage超时（全链路）'));
+      final reason = await LegadoBookService.batchGate.run(token, () async {
+        final timer = Timer(_totalTimeout, token.cancel);
+        try {
+          return await _checkChain(source, (v) => stage = v, token);
+        } finally {
+          timer.cancel();
+        }
+      });
+      if (token.isCancelled && !_cancelled) {
+        return done(false, '$stage超时（全链路）');
+      }
+      return done(reason == null, reason ?? '全链路通');
+    } on TimeoutException {
+      return done(false, '$stage超时');
     } catch (e) {
+      if (token.isCancelled && !_cancelled) {
+        return done(false, '$stage超时（全链路）');
+      }
       final msg = e.toString().replaceAll('\n', ' ');
       final short = msg.length > 32 ? '${msg.substring(0, 32)}…' : msg;
       return done(false, '$stage失败：$short');
+    }
+  }
+
+  /// 阶段时限：到点取消阶段子令牌真断底层，等它退场
+  /// 再抛 TimeoutException（不放弃等待）。
+  Future<T> _stage<T>(
+    LegadoWebViewCancelToken parent,
+    Future<T> Function(LegadoWebViewCancelToken token) action,
+  ) async {
+    final token = LegadoWebViewCancelToken();
+    unawaited(parent.onCancel.then((_) => token.cancel()));
+    var timedOut = false;
+    final timer = Timer(_stageTimeout, () {
+      timedOut = true;
+      token.cancel();
+    });
+    try {
+      return await action(token);
+    } catch (e) {
+      if (timedOut && !parent.isCancelled) throw TimeoutException('阶段超时');
+      rethrow;
+    } finally {
+      timer.cancel();
     }
   }
 
@@ -138,6 +192,7 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
   Future<String?> _checkChain(
     LegadoSource source,
     void Function(String) setStage,
+    LegadoWebViewCancelToken token,
   ) async {
     // 1 搜书：先用源自带校验关键词 checkKeyWord（精确书名，
     // 可能直达详情），无果换都市/修仙；不可搜索走发现首分类
@@ -151,22 +206,42 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
       };
       for (final kw in keywords) {
         // 批量校验抑制可见浏览器，几百源逐个弹页没法测
-        books = await LegadoBookService.searchOne(source, kw,
-                interactive: false, isCancelled: () => _cancelled)
-            .timeout(_stageTimeout);
+        books = await _stage(
+          token,
+          (t) => LegadoBookService.searchOne(
+            source,
+            kw,
+            interactive: false,
+            isCancelled: () => _cancelled,
+            cancelToken: t,
+          ),
+        );
         if (books.isNotEmpty) break;
       }
       if (books.isEmpty) return '搜索无结果';
     } else if (source.explorable) {
       setStage('发现');
-      final items = await LegadoBookService.exploreItems(source,
-              interactive: false, isCancelled: () => _cancelled)
-          .timeout(_stageTimeout);
+      final items = await _stage(
+        token,
+        (t) => LegadoBookService.exploreItems(
+          source,
+          interactive: false,
+          isCancelled: () => _cancelled,
+          cancelToken: t,
+        ),
+      );
       final first = items.where((e) => e.url.isNotEmpty).firstOrNull;
       if (first == null) return '发现无分类';
-      books = await LegadoBookService.exploreBooks(source, first,
-              interactive: false, isCancelled: () => _cancelled)
-          .timeout(_stageTimeout);
+      books = await _stage(
+        token,
+        (t) => LegadoBookService.exploreBooks(
+          source,
+          first,
+          interactive: false,
+          isCancelled: () => _cancelled,
+          cancelToken: t,
+        ),
+      );
       if (books.isEmpty) return '发现无结果';
     } else {
       return '无搜索/发现规则';
@@ -178,9 +253,15 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     if (book.bookUrl.isEmpty) return '搜索结果无书地址';
     // 2 详情
     setStage('详情');
-    await LegadoBookService.fetchInfo(book,
-            interactive: false, isCancelled: () => _cancelled)
-        .timeout(_stageTimeout);
+    await _stage(
+      token,
+      (t) => LegadoBookService.fetchInfo(
+        book,
+        interactive: false,
+        isCancelled: () => _cancelled,
+        cancelToken: t,
+      ),
+    );
     // 3 目录：小说至少 3 章、其余类型至少 1 章（卷不算）；
     // 文件源无目录时详情下载地址必须探活通才算过，
     // 有地址不验死活会把死链源判可用（审计小修）
@@ -190,18 +271,28 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     Future<bool> fileDownloadOk() async {
       if (!source.isFile || book.downloadUrls.isEmpty) return false;
       if (fileOk != null) return fileOk!;
-      probeFail = await _probeDownloadUrls(source, book).timeout(
-        _stageTimeout,
-        onTimeout: () => '探活超时',
-      );
+      try {
+        probeFail = await _stage(
+          token,
+          (t) => _probeDownloadUrls(source, book, t),
+        );
+      } on TimeoutException {
+        probeFail = '探活超时';
+      }
       return fileOk = probeFail == null;
     }
 
     var readable = const <LegadoChapter>[];
     try {
-      final chapters = await LegadoBookService.fetchToc(book,
-              interactive: false, isCancelled: () => _cancelled)
-          .timeout(_stageTimeout);
+      final chapters = await _stage(
+        token,
+        (t) => LegadoBookService.fetchToc(
+          book,
+          interactive: false,
+          isCancelled: () => _cancelled,
+          cancelToken: t,
+        ),
+      );
       readable = chapters.where((c) => !c.isVolume).toList();
     } catch (_) {
       if (await fileDownloadOk()) return null;
@@ -233,15 +324,18 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     var sawContent = false;
     for (final i in tries) {
       try {
-        final (text, opens) =
-            await LegadoBookService.fetchContentWithOpens(
-          source,
-          book,
-          readable[i],
-          i,
-          interactive: false,
-          isCancelled: () => _cancelled,
-        ).timeout(_stageTimeout);
+        final (text, opens) = await _stage(
+          token,
+          (t) => LegadoBookService.fetchContentWithOpens(
+            source,
+            book,
+            readable[i],
+            i,
+            interactive: false,
+            isCancelled: () => _cancelled,
+            cancelToken: t,
+          ),
+        );
         if (text.trim().isNotEmpty) sawContent = true;
         // 脚本自己 startBrowser 产出播放/下载页（批量抑制
         // 没真弹）：非小说/漫画算全链路通，不能因为正文
@@ -311,12 +405,17 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
   Future<String?> _probeDownloadUrls(
     LegadoSource source,
     LegadoBook book,
+    LegadoWebViewCancelToken token,
   ) async {
     String? lastFail;
     for (final raw in book.downloadUrls.take(3)) {
+      if (token.isCancelled) return '已取消';
       final (url, option) = LegadoHttp.splitOption(raw);
       if (url.startsWith('magnet:') || url.startsWith('ed2k://')) {
-        return null;
+        // 磁力/ed2k 无法探活：格式完整也不算全链路通
+        // （审计假阳性，以前见 magnet 直接判可用）
+        lastFail = '只有磁力链接，无法探活';
+        continue;
       }
       if (!url.startsWith('http://') && !url.startsWith('https://')) {
         lastFail = '地址格式不对';
@@ -331,13 +430,21 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
       if (optHeaders is Map) {
         optHeaders.forEach((k, v) => headers[k.toString()] = v.toString());
       }
-      lastFail = await _probeOne(url, headers);
+      lastFail = await _probeOne(url, headers, token);
       if (lastFail == null) return null;
     }
     return lastFail ?? '无可用下载地址';
   }
 
-  Future<String?> _probeOne(String url, Map<String, String> headers) async {
+  /// 探活一个下载地址：2xx/3xx 不够——HTML 错误页也
+  /// 返回 200（审计假阳性）。认文件：content-disposition
+  /// attachment、非 HTML 的 content-type、或首字节不是
+  /// HTML 文本，三者居一才算真文件。
+  Future<String?> _probeOne(
+    String url,
+    Map<String, String> headers,
+    LegadoWebViewCancelToken token,
+  ) async {
     final dio = Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 6),
@@ -347,35 +454,72 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
         maxRedirects: 5,
       ),
     );
+    final cancel = CancelToken();
+    unawaited(token.onCancel.then((_) => cancel.cancel()));
+    bool looksLikeFile(Headers h) {
+      final disposition =
+          (h.value('content-disposition') ?? '').toLowerCase();
+      if (disposition.contains('attachment')) return true;
+      final type = (h.value('content-type') ?? '').toLowerCase();
+      if (type.isEmpty) return false;
+      return !type.contains('text/html') &&
+          !type.contains('application/xhtml');
+    }
+
     try {
       final head = await dio.head<void>(
         url,
+        cancelToken: cancel,
         options: Options(headers: headers),
       );
       final code = head.statusCode ?? 0;
       if (code >= 200 &&
           code < 400 &&
-          head.headers.value('content-length') != '0') {
+          head.headers.value('content-length') != '0' &&
+          looksLikeFile(head.headers)) {
         return null;
       }
-      final cancel = CancelToken();
       try {
         final resp = await dio.get<ResponseBody>(
           url,
           cancelToken: cancel,
           options: Options(
-            headers: {...headers, 'Range': 'bytes=0-0'},
+            headers: {...headers, 'Range': 'bytes=0-511'},
             responseType: ResponseType.stream,
           ),
         );
         final code2 = resp.statusCode ?? 0;
+        if (code2 < 200 || code2 >= 400) {
+          cancel.cancel();
+          return 'HTTP $code2';
+        }
+        if (looksLikeFile(resp.headers)) {
+          cancel.cancel();
+          return null;
+        }
+        // content-type 含糊时看首字节：HTML 文本不算文件
+        final chunks = <int>[];
+        await for (final chunk in resp.data!.stream) {
+          chunks.addAll(chunk);
+          if (chunks.length >= 512) break;
+        }
         cancel.cancel();
-        if (code2 >= 200 && code2 < 400) return null;
-        return 'HTTP $code2';
+        final headText = String.fromCharCodes(
+          chunks.take(512).where((b) => b < 128),
+        ).trimLeft().toLowerCase();
+        if (headText.startsWith('<!doctype') ||
+            headText.startsWith('<html') ||
+            headText.startsWith('<head') ||
+            headText.startsWith('<body')) {
+          return '返回的是网页不是文件';
+        }
+        return chunks.isEmpty ? '空响应' : null;
       } catch (_) {
+        if (token.isCancelled) rethrow;
         return 'HTTP $code';
       }
     } catch (_) {
+      if (token.isCancelled) rethrow;
       return '连接失败';
     } finally {
       dio.close(force: true);
@@ -484,7 +628,7 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
               child: _running
                   ? OutlinedButton(
-                      onPressed: () => setState(() => _cancelled = true),
+                      onPressed: _stop,
                       child: const Text('停止校验'),
                     )
                   : Row(

@@ -1,4 +1,4 @@
-import 'dart:async' show Timer;
+import 'dart:async' show Timer, unawaited;
 
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/music/music_library_page.dart';
@@ -140,6 +140,14 @@ class _MusicOverlayHostState extends State<MusicOverlayHost> {
   }
 
   void _onSectionChanged() {
+    // 切影视暂停音乐（审计：pauseForVideo 全仓零调用，切影视
+    // 音乐照响与视频叠声）；只暂停不藏贴边钮，回来不自动
+    // 恢复。离影视清视频前台标记，挂件回显。
+    if (ProSection.current.value == ProSection.film) {
+      unawaited(MusicController.to.pauseForVideo(hideWidget: false));
+    } else {
+      MusicController.to.videoStopped();
+    }
     if (mounted) setState(() {});
   }
 

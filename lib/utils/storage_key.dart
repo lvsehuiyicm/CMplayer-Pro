@@ -603,7 +603,8 @@ abstract final class LocalCacheKey {
   static const String searchHistory = 'searchHistory';
   static const String lastSiteKey = 'lastSiteKey';
 
-  /// 聚合搜索勾选的站点 key 列表（空 = 全部可搜索站点）
+  /// 聚合搜索勾选旧版全局 key（已按作用域分键
+  /// `searchSiteKeys:scope:<作用域>`，此键仅供迁移读取）
   static const String searchSiteKeys = 'searchSiteKeys';
 
   /// 聚合搜索「只搜默认源」开关（开 = 只搜当前选中站点）
@@ -631,9 +632,10 @@ abstract final class SiteBoxKey {
   /// 按域名匹配不绑源，FongMi RuleConfig 对齐，2026-10-12）
   static const String sniffGlobalRules = 'sniffGlobalRules';
 
-  /// Node 兜底引擎记忆（`Map<siteKey, api 指纹>`）：QuickJS 报错后
-  /// 换 Node 跑通的 js 源记在这里，下次直接走 Node；api 变更指纹
-  /// 失配自动失效（见 qjs_plugin/node_engine_client.dart）。
+  /// Node 兜底引擎记忆（`Map<siteKey\n指纹, 指纹>`，指纹含
+  /// api+ext）：QuickJS 报错后换 Node 非空跑通的 js 源记在这里，
+  /// 下次直接走 Node；api/ext 变更指纹失配自动失效
+  /// （见 qjs_plugin/node_engine_client.dart）。
   static const String nodeEngineSites = 'nodeEngineSites';
 }
 

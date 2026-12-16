@@ -227,4 +227,30 @@ void main() {
       expect(T4Vod.fromJson({'vod_id': '456'}).msearchKeyword, isNull);
     });
   });
+
+  group('parseT4PicUrl 防盗链头后缀', () {
+    test('真头后缀拆头', () {
+      final r = parseT4PicUrl(
+        'https://a.com/c.jpg@Referer=https://a.com/@User-Agent=Mozilla',
+      );
+      expect(r.url, 'https://a.com/c.jpg');
+      expect(r.headers['Referer'], 'https://a.com/');
+      expect(r.headers['User-Agent'], 'Mozilla');
+    });
+
+    test('地址本体 @ 不截断', () {
+      expect(
+        parseT4PicUrl('https://a.com/c@2x.jpg').url,
+        'https://a.com/c@2x.jpg',
+      );
+      expect(
+        parseT4PicUrl('https://user:pass@a.com/c.jpg').url,
+        'https://user:pass@a.com/c.jpg',
+      );
+      expect(
+        parseT4PicUrl('https://a.com/c.jpg?token=x@y').url,
+        'https://a.com/c.jpg?token=x@y',
+      );
+    });
+  });
 }

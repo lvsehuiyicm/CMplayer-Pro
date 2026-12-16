@@ -1748,6 +1748,20 @@ class _ComicImageItemState extends State<_ComicImageItem> {
   }
 
   @override
+  void didUpdateWidget(_ComicImageItem oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 换章后同 index 复用 State：地址/头变了清旧图重拉，
+    // 不再第一张还显示上一章的图（审计项）
+    if (oldWidget.image.url != widget.image.url ||
+        oldWidget.image.headers.toString() !=
+            widget.image.headers.toString()) {
+      _bytes = null;
+      _failed = false;
+      unawaited(_load());
+    }
+  }
+
+  @override
   void dispose() {
     // 离屏项取消在途下载（快速滑动时沿途几十项全部构建又销毁，
     // 不取消就让它们占满下载槽位，真正要看的那张永远排在队尾转圈）

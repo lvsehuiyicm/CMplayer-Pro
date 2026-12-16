@@ -27,12 +27,6 @@ class LxSearchPage extends StatefulWidget {
 }
 
 class _LxSearchPageState extends State<LxSearchPage> {
-  static const _qualitys = ['128k', '320k', 'flac'];
-  static const _qualityLabels = {
-    '128k': '标准 128k',
-    '320k': '高品质 320k',
-    'flac': '无损 FLAC',
-  };
 
   final _keyword = TextEditingController();
   // 平台与推荐页源切换共用同一真源
@@ -45,6 +39,10 @@ class _LxSearchPageState extends State<LxSearchPage> {
   int _page = 1;
   bool _hasMore = false;
   String _lastKeyword = '';
+  String _lastPlatform = '';
+
+  /// 搜索代际：切平台/改词重搜后旧结果回来不许覆盖新结果
+  int _searchSeq = 0;
   final _history = RxList<String>(Pref.musicSearchHistory);
 
   @override
@@ -54,29 +52,37 @@ class _LxSearchPageState extends State<LxSearchPage> {
   }
 
   Future<void> _search({bool more = false}) async {
-    final kw = _keyword.text.trim();
-    if (kw.isEmpty || _searching.value) return;
+    // 加载更多严格用上次搜索的平台+关键词（审计：改词后点
+    // 加载更多把新词结果拼到旧列表）；新搜用当前输入
+    final kw = more ? _lastKeyword : _keyword.text.trim();
+    final platform = more ? _lastPlatform : _platform.value;
+    if (kw.isEmpty || platform.isEmpty) return;
+    if (more && _searching.value) return;
+    final seq = ++_searchSeq;
     if (!more) _history.assignAll(Pref.addMusicSearchHistory(kw));
     _searching.value = true;
     _error.value = '';
     try {
       final page = more ? _page + 1 : 1;
-      final list = await LxSearchService.search(_platform.value, kw,
-          page: page);
+      final list = await LxSearchService.search(platform, kw, page: page);
+      if (seq != _searchSeq) return; // 已切平台/重搜，旧结果丢弃
       _page = page;
       _lastKeyword = kw;
+      _lastPlatform = platform;
       _hasMore = list.length >= LxSearchService.pageSize;
       if (more) {
-        _results.addAll(list);
+        // 拼页去重（平台分页重叠/本地重复的兜底）
+        final seen = _results.map((e) => e.dedupeKey).toSet();
+        _results.addAll(list.where((e) => seen.add(e.dedupeKey)));
       } else {
         _results.assignAll(list);
       }
       _results.refresh();
       if (!more && list.isEmpty) _error.value = '没有搜到相关歌曲';
     } catch (e) {
-      _error.value = '$e';
+      if (seq == _searchSeq) _error.value = '$e';
     } finally {
-      _searching.value = false;
+      if (seq == _searchSeq) _searching.value = false;
     }
   }
 
@@ -206,7 +212,12 @@ class _LxSearchPageState extends State<LxSearchPage> {
               chip(LxSourceService.to.declaredNameOf(p), platform == p, () {
                 if (_platform.value == p) return;
                 _platform.value = p;
-                if (_lastKeyword.isNotEmpty) unawaited(_search());
+                // 切平台用输入框当前词立即重搜（审计：改词后切
+                // 平台被吞——旧实现 searching 中直接 return、
+                // 且只认上次关键词）；代际守卫丢弃旧平台结果
+                if (_keyword.text.trim().isNotEmpty) {
+                  unawaited(_search());
+                }
               }),
                   ],
                 ),
@@ -220,8 +231,8 @@ class _LxSearchPageState extends State<LxSearchPage> {
                 Pref.lxMusicQuality = q;
               },
               itemBuilder: (_) => [
-                for (final q in _qualitys)
-                  PopupMenuItem(value: q, child: Text(_qualityLabels[q]!)),
+                for (final q in LxSourceService.to.declaredQualitys)
+                  PopupMenuItem(value: q, child: Text(lxQualityLabel(q))),
               ],
               child: Container(
                 padding:
@@ -236,7 +247,7 @@ class _LxSearchPageState extends State<LxSearchPage> {
                     Icon(Icons.high_quality_outlined,
                         size: 15, color: AppColors.text2),
                     const SizedBox(width: 4),
-                    Text(_qualityLabels[quality] ?? quality,
+                    Text(lxQualityLabel(quality),
                         style: TextStyle(
                             fontSize: 12.5, color: AppColors.text2)),
                   ],

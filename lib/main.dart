@@ -341,10 +341,19 @@ Future<void> _bootstrap() async {
   // 后台灵动岛悬浮窗随退/回切换（岛形胶囊形态 + 后台开关开时呈现，融合篇 §七）
   AppLifecycleListener(
     // L1 防损层统一拍点（G3）：全部备份实例退后台各拍一次快照
-    onHide: DataGuard.snapshotAll,
-    // 单语句 lambda 直接 tearoff（unnecessary_lambdas）
+    onHide: () {
+      DataGuard.snapshotAll();
+      // 后台灵动岛（审计：灵动岛未接通——syncIslandOverlay
+      // 此前零调用，开关/原生桥都在就是没人触发）
+      if (Get.isRegistered<MusicController>()) {
+        MusicController.to.syncIslandOverlay(true);
+      }
+    },
     onPause: DataGuard.snapshotAll,
     onResume: () {
+      if (Get.isRegistered<MusicController>()) {
+        MusicController.to.syncIslandOverlay(false);
+      }
       if (PlatformUtils.isMobile) _recoverSystemBars();
       // sdcard/cmplayer pro .nomedia 守卫：被误删后回前台自动补（utils/nomedia_guard.dart）
       unawaited(ensureDsPlayerNoMedia());

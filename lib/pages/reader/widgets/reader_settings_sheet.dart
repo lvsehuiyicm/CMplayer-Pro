@@ -74,9 +74,13 @@ class ReaderSettingsPreview extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         child: Stack(
           children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 96),
-              child: Padding(
+            SizedBox(
+              height: 96,
+              child: ClipRect(
+                child: OverflowBox(
+                  alignment: Alignment.topCenter,
+                  maxHeight: double.infinity,
+                  child: Padding(
                 padding: EdgeInsets.fromLTRB(
                     settings.pageMargin, 8, settings.pageMargin, 8),
                 child: Column(
@@ -103,6 +107,8 @@ class ReaderSettingsPreview extends StatelessWidget {
                       style: style,
                     ),
                   ],
+                ),
+                  ),
                 ),
               ),
             ),
@@ -138,6 +144,10 @@ class ReaderSettingsSheet extends StatefulWidget {
       return Future.value();
     }
     debugPrint('[DSDEBUG] readerSheet open fresh tab=$initialTab');
+    // 原版阅读可能刚改过设置，先与落盘对齐再开面板
+    if (Get.isRegistered<ReaderController>()) {
+      Get.find<ReaderController>().reloadNovelSettingsFromStorage();
+    }
     // 弹层高度 =「其他」tab 自然内容高（用户拍板：62% 固定比例导致字体/
     // 排版/主题 tab 大片留白）——高度锚在面板内部（Offstage misc 内容
     // 撑高）；外层只留 85% 上限保护横屏矮视口防溢出
@@ -336,19 +346,6 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _stepRow(reader, s),
-        // 字距紧跟字号下（排版 tab 行距之上）：0–2.0 逻辑像素、
-        // 步进 0.1、默认 0 不改变现有排版；预览与正文共用
-        // NovelReaderSettings.letterSpacing 即时生效
-        _SliderRow(
-          label: '字距',
-          value: s.letterSpacing,
-          min: 0,
-          max: 2.0,
-          step: 0.1,
-          display: s.letterSpacing.toStringAsFixed(1),
-          onChanged: (v) =>
-              update2(reader, (n) => n.copyWith(letterSpacing: v)),
-        ),
         _SwitchRow(
           label: '加粗',
           value: s.bold,
@@ -442,6 +439,18 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // 字距与行距同列（排版 tab，字距在行距上）：旧版字距
+        // 在字体 tab、行距在排版 tab，调一个看不到另一个
+        _SliderRow(
+          label: '字距',
+          value: s.letterSpacing,
+          min: 0,
+          max: 2.0,
+          step: 0.1,
+          display: s.letterSpacing.toStringAsFixed(1),
+          onChanged: (v) =>
+              update2(reader, (n) => n.copyWith(letterSpacing: v)),
+        ),
         _SliderRow(
           label: '行距',
           value: s.lineHeight,
@@ -1291,7 +1300,11 @@ class _PageModeSeg extends StatelessWidget {
         );
 
     Widget opt(ReaderPageMode mode, _PageModeIconKind icon, String label) {
-      final on = value == mode;
+      // txt 没有真仿真（simul 落盘值按覆盖渲染），不挂仿真
+      // 标签误导；原版设的仿真在这里显示为覆盖选中
+      final on = value == mode ||
+          (mode == ReaderPageMode.cover &&
+              value == ReaderPageMode.simul);
       return Expanded(
         child: DsFocusable(
           showBadge: false,
@@ -1329,7 +1342,6 @@ class _PageModeSeg extends StatelessWidget {
         opt(ReaderPageMode.scroll, _PageModeIconKind.scroll, '滚动'),
         opt(ReaderPageMode.horizontal, _PageModeIconKind.swipe, '左右滑动'),
         opt(ReaderPageMode.cover, _PageModeIconKind.cover, '覆盖'),
-        opt(ReaderPageMode.simul, _PageModeIconKind.book, '仿真'),
       ],
     );
   }

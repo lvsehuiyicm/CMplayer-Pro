@@ -28,7 +28,11 @@ abstract final class LxSearchService {
     int page = 1,
   }) {
     final kw = keyword.trim();
-    if (kw.isEmpty) return Future.value(const []);
+    // 本地平台空词 = 全部本地歌曲（推荐页「全部本地歌曲」卡
+    // id=kw: 走这里，旧实现空词直接回空，卡恒空——审计严重项）
+    if (kw.isEmpty && platform != LxPlatform.local) {
+      return Future.value(const []);
+    }
     return switch (platform) {
       LxPlatform.kw => _searchKw(kw, page),
       LxPlatform.tx => _searchTx(kw, page),
@@ -356,7 +360,7 @@ abstract final class LxSearchService {
   // 如实返回空，搜索页显暂无结果，不造假。
   static Future<List<LxMusicInfo>> _searchOther(
       String platform, String kw, int page) async {
-    if (platform == LxPlatform.local) return _searchLocal(kw);
+    if (platform == LxPlatform.local) return _searchLocal(kw, page);
     try {
       final via = await LxSourceService.to
           .searchViaSource(platform, kw, page)
@@ -375,11 +379,12 @@ abstract final class LxSearchService {
     }
   }
 
-  static List<LxMusicInfo> _searchLocal(String kw) {
+  static List<LxMusicInfo> _searchLocal(String kw, int page) {
     final q = kw.toLowerCase();
-    return [
+    final all = [
       for (final t in LocalMusicService.to.tracks)
-        if (t.title.toLowerCase().contains(q) ||
+        if (q.isEmpty ||
+            t.title.toLowerCase().contains(q) ||
             t.artist.toLowerCase().contains(q) ||
             t.url.toLowerCase().contains(q))
           LxMusicInfo(
@@ -390,10 +395,20 @@ abstract final class LxSearchService {
             img: t.cover ?? '',
             durationSec: t.durationMs ~/ 1000,
             interval: _interval(t.durationMs ~/ 1000),
-            qualitys: const ['128k'],
+            // 本地文件音质按后缀如实标，不恒 128k
+            qualitys: [
+              if (t.audioExt == 'flac' || t.audioExt == 'ape') 'flac',
+              '320k',
+              '128k',
+            ],
             raw: {'path': t.url, 'url': t.url},
           ),
     ];
+    // 分页切片：旧实现忽略 page 每页回全量，加载更多整表重复
+    final start = (page - 1) * pageSize;
+    if (start >= all.length) return const [];
+    final end = start + pageSize;
+    return all.sublist(start, end > all.length ? all.length : end);
   }
 
   // 咪咕 mg：LX 本体同款 scr_search_tag，musics[] 字段

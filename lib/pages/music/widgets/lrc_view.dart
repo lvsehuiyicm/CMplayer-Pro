@@ -158,7 +158,7 @@ class _LrcViewState extends State<LrcView> {
               child: text,
             );
             final onTap = widget.onTapLine;
-            if (onTap == null) return row;
+            if (onTap == null || widget.lines[i].plain) return row;
             return InkWell(
               onTap: () => onTap(widget.lines[i].timeMs),
               child: row,

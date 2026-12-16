@@ -5,6 +5,7 @@ import 'package:dio/dio.dart' show Dio, Options, ResponseType;
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
+import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_login_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_state_store.dart';
@@ -70,20 +71,18 @@ class _BookSourceLoginPageState extends State<BookSourceLoginPage> {
     _captchaLoading = true;
     try {
       final url = _captchaUrl;
-      final cookie = LegadoStateStore.cookieForUrl(
-        _source.key,
+      // 源 header/登录头/cookie 合并口径（静态 Cookie 不挡罐）
+      final headers = await LegadoBookService.downloadHeaders(
+        _source,
         url,
-        jarEnabled: true,
+        referer: _source.url,
       );
       final resp = await Dio().get<List<int>>(
         url,
         options: Options(
           responseType: ResponseType.bytes,
           receiveTimeout: const Duration(seconds: 15),
-          headers: {
-            if (cookie.isNotEmpty) 'Cookie': cookie,
-            'Referer': _source.url,
-          },
+          headers: headers,
         ),
       );
       final setCookie = resp.headers['set-cookie'];
@@ -109,11 +108,12 @@ class _BookSourceLoginPageState extends State<BookSourceLoginPage> {
     }
     setState(() => _busy = true);
     try {
-      await LegadoLoginService.runLoginJs(_source);
-      final checked = await LegadoLoginService.checkLogin(_source);
+      final ok = await LegadoLoginService.runLoginJs(_source);
       if (!mounted) return;
+      // 脚本不抛错不算登录成功：要有真值/cookie 变化/
+      // 检查通过的证据才报成功（审计假阳性）
       SmartDialog.showToast(
-        checked == false ? '登录脚本跑完了，但检查没通过，看账号密码对不对' : '登录成功',
+        ok ? '登录成功' : '登录脚本跑完了，但没确证登录上，看账号密码对不对',
       );
       setState(() {});
     } catch (e) {
@@ -148,11 +148,9 @@ class _BookSourceLoginPageState extends State<BookSourceLoginPage> {
     LegadoLoginService.saveLoginInfo(_source, _formValues());
     setState(() => _busy = true);
     try {
-      // 按钮 action 是 JS：借登录脚本通道跑（getVerificationCode
-      // 等垫片都在），跑完刷新验证码图
-      await LegadoLoginService.runLoginJs(
-        LegadoSource({..._source.raw, 'loginUrl': action}),
-      );
+      // 按钮 action 是 JS（发验证码等）：单独通道跑，
+      // 绝不标已登录，跑完刷新验证码图
+      await LegadoLoginService.runActionJs(_source, action);
       if (_captchaUrl.isNotEmpty) await _loadCaptcha();
     } catch (e) {
       if (mounted) SmartDialog.showToast('执行失败：$e');
@@ -271,8 +269,10 @@ class _BookSourceLoginPageState extends State<BookSourceLoginPage> {
                 child: OutlinedButton(
                   onPressed: _busy
                       ? null
-                      : () {
-                          LegadoLoginService.logout(_source);
+                      : () async {
+                          // 退出清全局 WebView cookie，防复活串源
+                          await LegadoLoginService.logout(_source);
+                          if (!mounted) return;
                           setState(() {});
                           SmartDialog.showToast('已退出登录');
                         },
@@ -301,28 +301,70 @@ class _BookWebLoginPage extends StatefulWidget {
 class _BookWebLoginPageState extends State<_BookWebLoginPage> {
   String _currentUrl = '';
   bool _saving = false;
+  // 打开页前全局 cookie 库基线（按 host）：完成时只存
+  // 新增/变化的，打开页面收到的访客 cookie 不算登录
+  // （审计假阳性：以前每页加载就 harvest 标已登录）
+  final _baseline = <String, Map<String, String>>{};
+  bool _baselineReady = false;
 
-  Future<void> _harvest(String url) async {
-    if (url.isEmpty) return;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_captureBaseline());
+  }
+
+  Future<Map<String, String>> _cookiesOf(String url) async {
     try {
       final list =
           await iaw.CookieManager.instance().getCookies(url: iaw.WebUri(url));
-      final cookie = list
-          .where((c) => c.name.isNotEmpty)
-          .map((c) => '${c.name}=${c.value}')
-          .join('; ');
-      LegadoLoginService.saveWebCookies(widget.source, url, cookie);
+      return {
+        for (final c in list)
+          if (c.name.isNotEmpty) c.name: c.value.toString(),
+      };
     } catch (_) {
-      // 取不到 cookie 不拦页面，用户点完成时再试
+      return const {};
     }
+  }
+
+  Future<void> _captureBaseline() async {
+    for (final url in {
+      LegadoLoginService.webLoginUrl(widget.source),
+      widget.source.url,
+    }) {
+      final host = Uri.tryParse(url)?.host ?? '';
+      if (host.isEmpty || _baseline.containsKey(host)) continue;
+      _baseline[host] = await _cookiesOf(url);
+    }
+    if (mounted) setState(() => _baselineReady = true);
+  }
+
+  Future<bool> _harvest(String url) async {
+    if (url.isEmpty) return false;
+    final current = await _cookiesOf(url);
+    if (current.isEmpty) return false;
+    final host = Uri.tryParse(url)?.host ?? '';
+    final cookie =
+        current.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    return LegadoLoginService.saveWebCookies(
+      widget.source,
+      url,
+      cookie,
+      baseline: _baseline[host] ?? const {},
+    );
   }
 
   Future<void> _done() async {
     if (_saving) return;
     _saving = true;
-    await _harvest(_currentUrl);
-    await _harvest(widget.source.url);
-    if (mounted) Navigator.of(context).pop(true);
+    var changed = await _harvest(_currentUrl);
+    changed = await _harvest(widget.source.url) || changed;
+    if (!mounted) return;
+    if (!changed) {
+      SmartDialog.showToast('没检测到新的登录状态，先在站内登录再点完成');
+      _saving = false;
+      return;
+    }
+    Navigator.of(context).pop(true);
   }
 
   @override
@@ -335,17 +377,18 @@ class _BookWebLoginPageState extends State<_BookWebLoginPage> {
           TextButton(onPressed: _done, child: const Text('完成')),
         ],
       ),
-      body: iaw.InAppWebView(
-        initialUrlRequest: iaw.URLRequest(url: iaw.WebUri(url)),
-        initialSettings: iaw.InAppWebViewSettings(
-          javaScriptEnabled: true,
-          domStorageEnabled: true,
-          thirdPartyCookiesEnabled: true,
-        ),
-        onLoadStop: (controller, loadedUrl) {
-          _currentUrl = loadedUrl?.toString() ?? _currentUrl;
-          unawaited(_harvest(_currentUrl));
-        },
+      body: !_baselineReady
+          ? const Center(child: CircularProgressIndicator())
+          : iaw.InAppWebView(
+              initialUrlRequest: iaw.URLRequest(url: iaw.WebUri(url)),
+              initialSettings: iaw.InAppWebViewSettings(
+                javaScriptEnabled: true,
+                domStorageEnabled: true,
+                thirdPartyCookiesEnabled: true,
+              ),
+              onLoadStop: (controller, loadedUrl) {
+                _currentUrl = loadedUrl?.toString() ?? _currentUrl;
+              },
         onUpdateVisitedHistory: (controller, visitedUrl, isReload) {
           _currentUrl = visitedUrl?.toString() ?? _currentUrl;
         },

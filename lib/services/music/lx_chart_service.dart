@@ -134,11 +134,17 @@ abstract final class LxChartService {
     String category = '热门',
   }) {
     return switch (platform) {
-      LxPlatform.kw => _kwPlaylists(),
+      // 酷我/酷狗无分类端点：非热门分类走该平台关键词精选卡，
+      // 分类芯片不再点了没变化（审计：分类芯片无效）
+      LxPlatform.kw => category == '热门'
+          ? _kwPlaylists()
+          : _curatedWithCovers(platform, chart: false, category: category),
       LxPlatform.tx => _txPlaylists(category),
       LxPlatform.wy => _wyPlaylists(category),
-      LxPlatform.kg => _kgPlaylistsOrCurated(),
-      _ => _curatedWithCovers(platform, chart: false),
+      LxPlatform.kg => category == '热门'
+          ? _kgPlaylistsOrCurated()
+          : _curatedWithCovers(platform, chart: false, category: category),
+      _ => _curatedWithCovers(platform, chart: false, category: category),
     };
   }
 
@@ -146,7 +152,22 @@ abstract final class LxChartService {
   static Future<List<LxMusicInfo>> fetchSongs(LxPlaylistRef ref) {
     // 精选关键词卡（id=kw:词）一律走该平台搜索，含酷狗兜底卡
     if (ref.id.startsWith('kw:')) {
-      return LxSearchService.search(ref.platform, ref.id.substring(3));
+      final word = ref.id.substring(3);
+      if (ref.platform == LxPlatform.local) {
+        // 全部本地歌曲取全量（本地搜索分页 30/页，逐页拼齐）
+        return () async {
+          final out = <LxMusicInfo>[];
+          for (var page = 1;; page++) {
+            final batch = await LxSearchService.search(
+                ref.platform, word,
+                page: page);
+            out.addAll(batch);
+            if (batch.length < LxSearchService.pageSize) break;
+          }
+          return out;
+        }();
+      }
+      return LxSearchService.search(ref.platform, word);
     }
     return switch (ref.platform) {
       LxPlatform.kw => ref.isChart ? _kwBangSongs(ref.id) : _kwPlaylistSongs(ref.id),
@@ -163,7 +184,7 @@ abstract final class LxChartService {
   /// 点开走该平台搜索（音源 search 动作/公开端点/本地过滤），
   /// 页面有内容、能播，不再报错。local 入口搜本地曲目。
   static List<LxPlaylistRef> _curatedRefs(String platform,
-      {required bool chart}) {
+      {required bool chart, String category = '热门'}) {
     if (platform == LxPlatform.local) {
       return const [
         LxPlaylistRef(
@@ -175,9 +196,12 @@ abstract final class LxChartService {
       ];
     }
     final name = LxPlatform.nameOf(platform);
+    // 分类芯片选中的词排第一且只出该类精选，芯片才真有效
     final words = chart
         ? const ['热门歌曲', '流行音乐', '抖音热歌', '经典老歌', '伤感情歌']
-        : const ['热门', '短视频', '经典', '情歌', '伤感', '怀旧'];
+        : category == '热门'
+            ? const ['热门', '短视频', '经典', '情歌', '伤感', '怀旧']
+            : [category, '$category歌曲', '$category音乐', '$category歌单'];
     return [
       for (final w in words)
         LxPlaylistRef(
@@ -199,11 +223,38 @@ abstract final class LxChartService {
   /// 失败，卡片仍灰）：兜底链 本平台搜词首条图 → 跨平台
   /// 酷我/网易/QQ 并行搜同词首条图 → 仍无则 UI 层彩色
   /// 渐变封面卡（LxCoverBox），绝不再灰色音符占位。
+  /// 精选封面后台补齐完成回调（页面层注册，补到封面后刷新
+  /// 卡片；首屏不等封面——审计：精选首屏封面拖住，旧实现
+  /// 每卡串行搜图最坏十几秒才出列表）
+  static void Function()? onCuratedCoversFilled;
+
   static Future<List<LxPlaylistRef>> _curatedWithCovers(String platform,
-      {required bool chart}) async {
-    final refs = _curatedRefs(platform, chart: chart);
+      {required bool chart, String category = '热门'}) async {
+    final refs = _curatedRefs(platform, chart: chart, category: category);
     if (platform == LxPlatform.local) return refs;
+    // 缓存命中的封面直接带上，其余先出渐变卡、后台补
+    final immediate = [
+      for (final ref in refs)
+        (_coverCache[ref.id.substring(3)] ?? '').isEmpty
+            ? ref
+            : ref.withCover(_coverCache[ref.id.substring(3)]!),
+    ];
+    final missing = immediate.any((r) => r.cover.isEmpty);
+    if (missing) {
+      // 后台补封面进缓存后通知页面重拉（重拉走缓存即时返回）
+      () async {
+        final filled = await _fillCuratedCovers(platform, refs);
+        // 只在真补到新封面时通知，补不到不回调防重拉死循环
+        if (filled > 0) onCuratedCoversFilled?.call();
+      }();
+    }
+    return immediate;
+  }
+
+  static Future<int> _fillCuratedCovers(
+      String platform, List<LxPlaylistRef> refs) async {
     final out = List<LxPlaylistRef>.of(refs);
+    var newlyFilled = 0;
     var next = 0;
     Future<void> worker() async {
       while (next < out.length) {
@@ -220,14 +271,17 @@ abstract final class LxChartService {
             ]);
             cover = hits.firstWhere((e) => e.isNotEmpty, orElse: () => '');
           }
-          if (cover.isNotEmpty) _coverCache[word] = cover;
+          if (cover.isNotEmpty) {
+            _coverCache[word] = cover;
+            newlyFilled++;
+          }
         }
         if (cover.isNotEmpty) out[i] = ref.withCover(cover);
       }
     }
 
     await Future.wait([for (var i = 0; i < 3; i++) worker()]);
-    return out;
+    return newlyFilled;
   }
 
   /// 搜词取首条带图结果封面，失败/无图回空串不抛

@@ -4,6 +4,7 @@ import 'package:ds_player/common/t4_image.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_info_page.dart';
+import 'package:ds_player/services/book/legado_http.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -70,14 +71,61 @@ class BookSpineCover extends StatelessWidget {
 }
 
 /// 书籍封面：有封面显示真封面，没有/加载失败显示书脊卡。
-class BookCover extends StatelessWidget {
+/// 本地文件状态只在 init/didUpdate 查一次，build 不查盘
+/// （审计小项：列表滚动每帧 statSync）。
+class BookCover extends StatefulWidget {
   const BookCover({super.key, required this.coverUrl, required this.title});
 
   final String coverUrl;
   final String title;
 
   @override
+  State<BookCover> createState() => _BookCoverState();
+}
+
+class _BookCoverState extends State<BookCover> {
+  File? _file;
+  String _fileKey = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveFile();
+  }
+
+  @override
+  void didUpdateWidget(BookCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.coverUrl != widget.coverUrl) _resolveFile();
+  }
+
+  void _resolveFile() {
+    _file = null;
+    _fileKey = '';
+    final coverUrl = widget.coverUrl;
+    if (!coverUrl.startsWith('file://')) return;
+    String path;
+    try {
+      path = Uri.parse(coverUrl).toFilePath();
+    } catch (_) {
+      path = coverUrl.substring(7);
+    }
+    final file = File(path);
+    try {
+      if (!file.existsSync() || file.lengthSync() < 100) return;
+      final stat = file.statSync();
+      _file = file;
+      _fileKey =
+          '$path|${stat.size}|${stat.modified.microsecondsSinceEpoch}';
+    } catch (_) {
+      _file = null;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final coverUrl = widget.coverUrl;
+    final title = widget.title;
     if (coverUrl.isEmpty) return BookSpineCover(title: title);
     // 本地封面直读文件（0.0.44 定罪）：封面在应用私有目录
     // novels/<key>/cover.*，T4Image 走网关 /file 代理，而网关
@@ -85,31 +133,32 @@ class BookCover extends StatelessWidget {
     // 也全显书脊。file:// 不经网关，Image.file 直读；
     // key 带大小+修改时间，手动换同格式封面立即刷新。
     if (coverUrl.startsWith('file://')) {
-      String path;
-      try {
-        path = Uri.parse(coverUrl).toFilePath();
-      } catch (_) {
-        path = coverUrl.substring(7);
-      }
-      final file = File(path);
-      if (!file.existsSync() || file.lengthSync() < 100) {
-        return BookSpineCover(title: title);
-      }
-      final stat = file.statSync();
+      final file = _file;
+      if (file == null) return BookSpineCover(title: title);
       return Image.file(
         file,
-        key: ValueKey('$path|${stat.size}|${stat.modified.microsecondsSinceEpoch}'),
+        key: ValueKey(_fileKey),
         fit: BoxFit.cover,
         cacheWidth: 320,
         errorBuilder: (_, _, _) => BookSpineCover(title: title),
       );
     }
+    // legado 选项地址 ,{headers:{...}}：拆裸地址+选项头，
+    // 整串喂图片加载会被编码成假地址（审计严重项）
+    final (bare, option) = LegadoHttp.splitOption(coverUrl);
+    final optHeaders = option['headers'];
     // 不传 fallbackTitle：T4Image 失败时它优先于 placeholder
     // 显示单字彩色块，书籍失败要回落书脊卡（全书名）。
     return T4Image(
-      coverUrl,
+      bare,
       fit: BoxFit.cover,
       cacheWidth: 320,
+      headers: optHeaders is Map
+          ? {
+              for (final e in optHeaders.entries)
+                e.key.toString(): e.value.toString(),
+            }
+          : const {},
       placeholder: BookSpineCover(title: title),
     );
   }

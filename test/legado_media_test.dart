@@ -56,6 +56,32 @@ void main() {
       expect(extractMediaUrl('本章暂无音频', type: 1), isNull);
       expect(extractMediaUrl('', type: 1), isNull);
     });
+
+    test('页面/图片地址不冒充媒体（假阳性）', () {
+      expect(
+        extractMediaUrl('https://a.com/book/123.html', type: 1),
+        isNull,
+      );
+      expect(extractMediaUrl('https://a.com/cover.jpg', type: 1), isNull);
+      expect(
+        extractMediaUrl('{"url":"https://a.com/chapter/9"}', type: 4),
+        isNull,
+      );
+      expect(
+        extractMediaUrl(
+          '<a href="https://a.com/book/123">下一章</a>',
+          type: 3,
+        ),
+        isNull,
+      );
+      expect(
+        extractMediaUrl(
+          '<img src="https://a.com/cover.png">',
+          type: 4,
+        ),
+        isNull,
+      );
+    });
   });
 
   group('extractMediaUrl 视频/文件', () {

@@ -251,12 +251,54 @@ class LxLyric {
   bool get isEmpty => lyric.trim().isEmpty;
 }
 
-/// musicUrl action 解析产物：直链 + 可选附带歌词/封面
-/// （部分聚合源返回 {url, lyric, cover} 对象形态，见星海样本）。
+/// musicUrl action 解析产物：直链 + 可选附带歌词/封面/请求头
+/// （部分聚合源返回 {url, lyric, cover, headers} 对象形态，
+/// 见星海样本；headers 是防盗链凭据，丢了起播/下载直接 403）。
 class LxMusicUrlResult {
-  const LxMusicUrlResult({required this.url, this.lyric, this.pic});
+  const LxMusicUrlResult({
+    required this.url,
+    this.lyric,
+    this.pic,
+    this.headers = const {},
+  });
 
   final String url;
   final String? lyric;
   final String? pic;
+  final Map<String, String> headers;
+}
+
+/// 音质档位序（低→高）：降级挑选与菜单排序共用真源
+const lxQualityOrder = [
+  '128k', '192k', '320k', 'flac', 'flac24bit', 'hires', 'master',
+];
+
+String lxQualityLabel(String q) => switch (q) {
+      '128k' => '标准 128k',
+      '192k' => '较高 192k',
+      '320k' => '高品质 320k',
+      'flac' => '无损 FLAC',
+      'flac24bit' => 'Hi-Res FLAC',
+      'hires' => 'Hi-Res',
+      'master' => '母带 Master',
+      _ => q,
+    };
+
+/// 按曲挑音质：所选档可用就用它；不可用取不高于所选的最高档
+/// （旧实现取列表最后一档，qualitys 未排序/含更高档时会反向
+/// 升级到用户没选的档，流量与解析失败率一起涨）；全高于所选
+/// 才取最低档。qualitys 为空（未探明）原样返回所选。
+String lxPickQuality(List<String> qualitys, String wanted) {
+  if (qualitys.isEmpty || qualitys.contains(wanted)) return wanted;
+  int rank(String q) {
+    final i = lxQualityOrder.indexOf(q);
+    return i < 0 ? lxQualityOrder.length : i;
+  }
+
+  final sorted = [...qualitys]..sort((a, b) => rank(a).compareTo(rank(b)));
+  var pick = sorted.first;
+  for (final q in sorted) {
+    if (rank(q) <= rank(wanted)) pick = q;
+  }
+  return pick;
 }

@@ -3,6 +3,7 @@ import 'dart:async' show unawaited;
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/book_cover_service.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,6 +31,7 @@ class _BookCoverPageState extends State<BookCoverPage> {
   final _loading = true.obs;
   final _list = RxList<BookCoverCandidate>();
   String _applying = '';
+  LegadoWebViewCancelToken? _token;
 
   @override
   void initState() {
@@ -37,7 +39,16 @@ class _BookCoverPageState extends State<BookCoverPage> {
     unawaited(_load());
   }
 
+  @override
+  void dispose() {
+    _token?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    _token?.cancel();
+    final token = LegadoWebViewCancelToken();
+    _token = token;
     _loading.value = true;
     try {
       final list = await BookCoverService.candidates(
@@ -45,6 +56,7 @@ class _BookCoverPageState extends State<BookCoverPage> {
         widget.author,
         want: 12,
         budget: const Duration(seconds: 45),
+        cancelToken: token,
       );
       _list.assignAll(list);
     } catch (_) {
@@ -57,9 +69,16 @@ class _BookCoverPageState extends State<BookCoverPage> {
   Future<void> _pick(BookCoverCandidate c) async {
     if (_applying.isNotEmpty) return;
     setState(() => _applying = c.coverUrl);
-    final ok = await widget.onPick(c);
+    var ok = false;
+    try {
+      ok = await widget.onPick(c);
+    } catch (_) {
+      ok = false;
+    } finally {
+      // 异常也清遮罩（审计小项：以前抛错遮罩不消失）
+      if (mounted) setState(() => _applying = '');
+    }
     if (!mounted) return;
-    setState(() => _applying = '');
     if (ok) {
       SmartDialog.showToast('封面已换好');
       Get.back();

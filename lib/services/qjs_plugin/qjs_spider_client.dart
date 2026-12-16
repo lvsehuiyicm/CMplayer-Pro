@@ -46,32 +46,101 @@ class QjsSpiderClient {
 
   NodeSpiderClient get _node => NodeSpiderClient(site);
 
+  /// 记住走 Node 后连续空结果/连续失败计数（身份键）：单次空
+  /// 结果可能是合法无结果，不立刻忘；连续多次说明记忆已不成立
+  /// （源更新后 Node 拿空、QuickJS 能跑），忘掉回 QuickJS，
+  /// 不永久直走 Node 拿空（审计严重项）。失败同理迟滞，
+  /// 防 Node/QJS 每调用来回横跳双付成本（审计中等项）。
+  static final _nodeEmptyStreak = <String, int>{};
+  static final _nodeFailStreak = <String, int>{};
+  static const _forgetAfterStreak = 3;
+
+  String get _identity => NodeEngineChoice.identityOf(site);
+
+  void _forgetNode() {
+    _nodeEmptyStreak.remove(_identity);
+    _nodeFailStreak.remove(_identity);
+    NodeEngineChoice.forget(site);
+  }
+
   /// Node 兜底路由（单一收口，六方法 + action/proxy 共用）：
-  /// - 已记住走 Node：Node 先跑；Node 失败回 QuickJS 试一次，
-  ///   QuickJS 给出非空结果说明源已能在 QuickJS 跑（源更新等），
-  ///   清除记忆并返回；QuickJS 空结果原样返回但保留记忆（空是
-  ///   合法结果，Node 可能只是瞬时故障）；两者都抛错时上抛 Node
-  ///   错误（当前主引擎），Node 不可用时上抛 QuickJS 错误。
-  /// - 未记住：QuickJS 先跑；抛异常（超时/引擎起不来同属此类）
-  ///   换 Node 重跑，跑通即记住；Node 也失败上抛原 QuickJS 错误。
-  ///   空结果不触发（xu 定：空不算失败）。
+  /// - 记住的判据是非空结果：Node 返回空/缺方法不记记忆
+  ///   （旧版任何不抛错都记，缺方法返回空串被误记跑通，
+  ///   之后永久直走 Node 拿空）。
+  /// - 已记住：Node 先跑。非空直接返回；空结果回 QuickJS 核对，
+  ///   QuickJS 非空说明源已能在 QuickJS 跑，忘记忆返回其结果，
+  ///   两边都空保留记忆但累计空计数、连续 3 次忘记忆；
+  ///   Node 抛错回 QuickJS，QuickJS 非空且 Node 错误非瞬时
+  ///   （进程死亡/不可用）才忘记忆，连续失败 3 次也忘。
+  /// - 未记住：QuickJS 先跑（空结果不触发兜底，xu 定）；抛错
+  ///   换 Node，Node 非空才记记忆，Node 空结果原样返回不记，
+  ///   Node 也失败上抛原 QuickJS 错误。
+  /// - [sideEffect]（action/proxy）：任一引擎已派出执行后失败
+  ///   不换另一引擎重跑（防重复提交/一次性 token 重复消费）；
+  ///   只有派出前就不可用（NodeUnavailable 本体、QuickJS 引擎
+  ///   起不来/初始化失败）才允许换引擎。
   Future<T> _withNodeFallback<T>(
     Future<T> Function() viaQjs,
     Future<T> Function() viaNode,
-    bool Function(T result) isEmpty,
-  ) async {
+    bool Function(T result) isEmpty, {
+    bool sideEffect = false,
+  }) async {
     if (!Platform.isAndroid) return viaQjs();
     if (NodeEngineChoice.isRemembered(site)) {
       try {
-        return await viaNode();
-      } catch (nodeError) {
-        debugPrint('[node] ${site.key} 已记住走 Node 但失败，回 QuickJS: $nodeError');
-        try {
-          final result = await viaQjs();
-          if (!isEmpty(result)) NodeEngineChoice.forget(site);
+        final result = await viaNode();
+        if (!isEmpty(result)) {
+          _nodeEmptyStreak.remove(_identity);
+          _nodeFailStreak.remove(_identity);
           return result;
+        }
+        // Node 拿空：回 QuickJS 核对（sideEffect 时空结果说明
+        // Node 已执行完，不重跑 QuickJS 副作用，直接返回空）
+        if (sideEffect) return result;
+        try {
+          final qjsResult = await viaQjs();
+          if (!isEmpty(qjsResult)) {
+            debugPrint('[node] ${site.key} Node 空结果而 QuickJS 非空，忘记忆');
+            _forgetNode();
+            return qjsResult;
+          }
+        } catch (_) {
+          // QuickJS 仍抛错：Node 空结果可能是合法无结果，保留
+        }
+        final streak = (_nodeEmptyStreak[_identity] ?? 0) + 1;
+        if (streak >= _forgetAfterStreak) {
+          debugPrint('[node] ${site.key} Node 连续 $streak 次空结果，忘记忆');
+          _forgetNode();
+        } else {
+          _nodeEmptyStreak[_identity] = streak;
+        }
+        return result;
+      } catch (nodeError) {
+        if (nodeError is NodeMissingMethod) {
+          // 缺方法不是跑通也不是失败：回 QuickJS 拿它的结果，
+          // 记忆保留（其它方法可能确实只有 Node 能跑）
+          return viaQjs();
+        }
+        debugPrint('[node] ${site.key} 已记住走 Node 但失败，回 QuickJS: $nodeError');
+        final transient = nodeError is NodeUnavailable;
+        if (sideEffect && !transient) rethrow;
+        if (sideEffect && nodeError is NodeProcessDied) rethrow;
+        if (!transient) {
+          final streak = (_nodeFailStreak[_identity] ?? 0) + 1;
+          if (streak >= _forgetAfterStreak) {
+            debugPrint('[node] ${site.key} Node 连续 $streak 次失败，忘记忆');
+            _forgetNode();
+          } else {
+            _nodeFailStreak[_identity] = streak;
+          }
+        }
+        try {
+          return await viaQjs();
         } catch (qjsError) {
-          if (nodeError is NodeUnavailable) rethrow;
+          if (nodeError is NodeUnavailable &&
+              nodeError is! NodeProcessDied) {
+            rethrow;
+          }
           throw nodeError;
         }
       }
@@ -79,11 +148,16 @@ class QjsSpiderClient {
     try {
       return await viaQjs();
     } catch (qjsError) {
+      if (sideEffect && !_qjsFailedBeforeDispatch(qjsError)) rethrow;
       try {
         final result = await viaNode();
-        NodeEngineChoice.remember(site);
-        DetailTrace.line('node-fallback-ok', 'site=${site.name}');
-        debugPrint('[node] ${site.key} QuickJS 失败后 Node 跑通，已记住');
+        if (!isEmpty(result)) {
+          NodeEngineChoice.remember(site);
+          DetailTrace.line('node-fallback-ok', 'site=${site.name}');
+          debugPrint('[node] ${site.key} QuickJS 失败后 Node 非空跑通，已记住');
+        } else {
+          debugPrint('[node] ${site.key} Node 兜底返回空结果，不记记忆');
+        }
         return result;
       } catch (nodeError) {
         debugPrint('[node] ${site.key} Node 兜底也失败: $nodeError');
@@ -92,7 +166,22 @@ class QjsSpiderClient {
     }
   }
 
-  static bool _isEmptyText(String r) => r.trim().isEmpty;
+  /// QuickJS 错误是否发生在方法派出前（引擎起不来/源初始化
+  /// 失败/规则拉取失败）：这类错误下 action/proxy 本体没执行
+  /// 过，换 Node 重跑无副作用风险。方法执行中抛错/超时不在此列。
+  static bool _qjsFailedBeforeDispatch(Object e) {
+    final t = '$e';
+    return t.contains('引擎不可用') ||
+        t.contains('引擎进程启动失败') ||
+        t.contains('源初始化失败') ||
+        t.contains('规则源拉取失败') ||
+        t.contains('引擎进程崩溃');
+  }
+
+  static bool _isEmptyText(String r) {
+    final t = r.trim();
+    return t.isEmpty || t == '{}' || t == '[]' || t == 'null';
+  }
 
   Future<String> _home(bool filter) => _withNodeFallback(
         () => _dispatch(
@@ -259,7 +348,8 @@ class QjsSpiderClient {
           }
         },
         () => _node.proxyLocal(params),
-        (r) => r == null || r.isEmpty,
+        (r) => r == null || r.isEmpty || (r.length > 2 && r[2] == null),
+        sideEffect: true,
       );
 
   /// 源内动作（T4Client.action 的 qjs 分支）：走 action 档位。
@@ -277,6 +367,7 @@ class QjsSpiderClient {
         },
         () => _node.action(action),
         (r) => r == null || r.trim().isEmpty,
+        sideEffect: true,
       );
 
   // ============ 内部 ============

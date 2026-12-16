@@ -86,6 +86,17 @@ abstract final class LegadoStateStore {
       if (explicit is List) {
         state.explicitCookies.addAll(explicit.map((e) => e.toString()));
       }
+      final meta = v['cookieMeta'];
+      if (meta is Map) {
+        meta.forEach((k, val) {
+          if (val is Map) {
+            state.cookieMeta.putIfAbsent(
+              k.toString(),
+              () => Map<String, Object?>.from(val),
+            );
+          }
+        });
+      }
     });
     _loading = false;
   }
@@ -123,6 +134,7 @@ abstract final class LegadoStateStore {
         'vars': vars,
         'cookies': cookies,
         'explicitCookies': state.explicitCookies.toList(),
+        'cookieMeta': state.cookieMeta,
       };
     });
     final text = JsonUtils.encode(out);
@@ -157,7 +169,10 @@ abstract final class LegadoStateStore {
     required bool jarEnabled,
   }) {
     final state = _state(sourceKey);
-    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    final uri = Uri.tryParse(url);
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return '';
+    final reqPath = (uri?.path.isEmpty ?? true) ? '/' : uri!.path;
     final pairs = <String, String>{};
     void absorb(String cookie) {
       for (final pair in cookie.split(';')) {
@@ -168,20 +183,66 @@ abstract final class LegadoStateStore {
       }
     }
 
-    // 旧版单串 cookie（vars.__cookie）作默认罐兼容
+    bool domainMatches(String domain, bool hostOnly) =>
+        domain.isNotEmpty &&
+        (host == domain || (!hostOnly && host.endsWith('.$domain')));
+    bool pathMatches(String cookiePath) {
+      if (cookiePath.isEmpty || cookiePath == '/') return true;
+      if (reqPath == cookiePath) return true;
+      return reqPath.startsWith(cookiePath) &&
+          (cookiePath.endsWith('/') ||
+              reqPath[cookiePath.length] == '/');
+    }
+
+    // 旧版单串 cookie（vars.__cookie）作默认罐兼容：只发源站
+    // 及其子域，不再发给任意 host（跨站串 cookie，审计项）
     final legacy = state.vars['__cookie'] ?? '';
-    if (legacy.isNotEmpty) absorb(legacy);
-    state.cookies.forEach((tag, cookie) {
-      if (cookie.isEmpty) return;
-      final match = tag.isEmpty ||
-          host == tag ||
-          host.endsWith('.$tag');
-      if (!match) return;
-      if (!jarEnabled && !state.explicitCookies.contains(tag)) return;
-      absorb(cookie);
-    });
+    final sourceHost = Uri.tryParse(sourceKey)?.host.toLowerCase() ?? '';
+    if (legacy.isNotEmpty && domainMatches(sourceHost, false)) {
+      absorb(legacy);
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    var pruned = false;
+    // 先宽后窄：父域在前、子域/host-only 在后覆盖同名
+    final tags = state.cookies.keys.toList()
+      ..sort((a, b) => a.length.compareTo(b.length));
+    for (final tag in tags) {
+      final cookie = state.cookies[tag] ?? '';
+      if (cookie.isEmpty) continue;
+      if (!domainMatches(tag, false)) continue;
+      if (!jarEnabled && !state.explicitCookies.contains(tag)) continue;
+      for (final pair in cookie.split(';')) {
+        final i = pair.indexOf('=');
+        if (i <= 0) continue;
+        final name = pair.substring(0, i).trim();
+        final meta = state.cookieMeta['$tag|$name'];
+        if (meta != null) {
+          final expires = (meta['expires'] as num?)?.toInt() ?? 0;
+          if (expires > 0 && expires <= nowMs) {
+            pruned = true;
+            continue;
+          }
+          if (meta['secure'] == true && uri?.scheme != 'https') continue;
+          final domain = meta['domain']?.toString() ?? tag;
+          if (!domainMatches(domain, meta['hostOnly'] == true)) continue;
+          if (!pathMatches(meta['path']?.toString() ?? '/')) continue;
+        }
+        pairs[name] = pair.substring(i + 1).trim();
+      }
+    }
+    if (pruned) _schedulePersist();
     return pairs.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
+
+  /// 合并 Cookie 头：[base] 静态头垫底，[override] 登录罐
+  /// 同名覆盖。以前只要源 header/选项里写了静态 Cookie，
+  /// 登录罐整份被挡在外面不发（审计项）。
+  static String mergeCookieHeader(String base, String override) =>
+      mergeCookieString(base, override);
+
+  /// 该源罐里全部 host（退出登录清 WebView cookie 用）。
+  static List<String> cookieHosts(String sourceKey) =>
+      _state(sourceKey).cookies.keys.where((k) => k.isNotEmpty).toList();
 
   /// JS cookie.setCookie/setWebCookie：显式写入（合并同名覆盖）。
   /// [explicit]=false 时只进罐不标显式（WebView 自动回收走这条，
@@ -243,11 +304,15 @@ abstract final class LegadoStateStore {
       changed.entries.map((e) => '${e.key}=${e.value}').join('; '),
       remove: removed,
     );
+    for (final name in removed) {
+      state.cookieMeta.remove('$key|$name');
+    }
     if (merged.isEmpty) {
       state.cookies.remove(key);
       // 罐空了显式标记一并清，免得日后自动回收的 cookie
       // 借旧标记绕过 enabledCookieJar
       state.explicitCookies.remove(key);
+      state.cookieMeta.removeWhere((k, _) => k.startsWith('$key|'));
     } else {
       state.cookies[key] = merged;
       if (explicit && changed.isNotEmpty) {
@@ -263,16 +328,22 @@ abstract final class LegadoStateStore {
     if (tag == null || tag.trim().isEmpty) {
       state.cookies.clear();
       state.explicitCookies.clear();
+      state.cookieMeta.clear();
       state.vars['__cookie'] = '';
     } else {
       final key = cookieTag(sourceKey, tag);
       state.cookies.remove(key);
       state.explicitCookies.remove(key);
+      state.cookieMeta.removeWhere((k, _) => k.startsWith('$key|'));
     }
     _schedulePersist();
   }
 
-  /// HTTP 响应 Set-Cookie 收进罐（同名覆盖，空值/过期删除）。
+  /// HTTP 响应 Set-Cookie 收进罐：Domain/Path/Expires/
+  /// Max-Age/Secure 全认（以前只存 name=value，host-only
+  /// cookie 被发到子域、路径限定 cookie 全站发、过期
+  /// cookie 永久活着，审计项）。Domain 必须与请求 host
+  /// 同域或其父域，否则整条拒绝（防跨站种 cookie）。
   static void absorbSetCookie(
     String sourceKey,
     String url,
@@ -280,28 +351,98 @@ abstract final class LegadoStateStore {
   ) {
     if (setCookieHeaders.isEmpty) return;
     final state = _state(sourceKey);
-    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    final uri = Uri.tryParse(url);
+    final host = uri?.host.toLowerCase() ?? '';
     if (host.isEmpty) return;
-    var current = state.cookies[host] ?? '';
     for (final header in setCookieHeaders) {
-      final pair = header.split(';').first.trim();
+      final segments = header.split(';');
+      final pair = segments.first.trim();
       final i = pair.indexOf('=');
       if (i <= 0) continue;
       final name = pair.substring(0, i).trim();
       final value = pair.substring(i + 1).trim();
+      final attrs = <String, String>{};
+      for (final seg in segments.skip(1)) {
+        final t = seg.trim();
+        final eq = t.indexOf('=');
+        if (eq > 0) {
+          attrs[t.substring(0, eq).trim().toLowerCase()] =
+              t.substring(eq + 1).trim();
+        } else if (t.isNotEmpty) {
+          attrs[t.toLowerCase()] = '';
+        }
+      }
+      var domain = (attrs['domain'] ?? '').toLowerCase();
+      if (domain.startsWith('.')) domain = domain.substring(1);
+      final hostOnly = domain.isEmpty;
+      if (hostOnly) domain = host;
+      if (host != domain && !host.endsWith('.$domain')) continue;
+      // 公共后缀粗防：单段域名（com/cn 等）不许种
+      if (!hostOnly && !domain.contains('.')) continue;
+      var cookiePath = attrs['path'] ?? '';
+      if (!cookiePath.startsWith('/')) {
+        final reqPath = uri?.path ?? '/';
+        final slash = reqPath.lastIndexOf('/');
+        cookiePath = slash > 0 ? reqPath.substring(0, slash + 1) : '/';
+      }
+      int? expiresMs;
+      final maxAge = int.tryParse(attrs['max-age'] ?? '');
+      if (maxAge != null) {
+        expiresMs =
+            DateTime.now().millisecondsSinceEpoch + maxAge * 1000;
+      } else if ((attrs['expires'] ?? '').isNotEmpty) {
+        expiresMs = _parseHttpDate(attrs['expires']!)
+            ?.millisecondsSinceEpoch;
+      }
       final expired = value.isEmpty ||
-          RegExp(r'max-age\s*=\s*0\b', caseSensitive: false)
-              .hasMatch(header);
-      current = expired
-          ? mergeCookieString(current, '', remove: {name})
-          : mergeCookieString(current, '$name=$value');
-    }
-    if (current.isEmpty) {
-      state.cookies.remove(host);
-    } else {
-      state.cookies[host] = current;
+          (expiresMs != null &&
+              expiresMs <= DateTime.now().millisecondsSinceEpoch);
+      final metaKey = '$domain|$name';
+      if (expired) {
+        final current = state.cookies[domain] ?? '';
+        final next = mergeCookieString(current, '', remove: {name});
+        if (next.isEmpty) {
+          state.cookies.remove(domain);
+        } else {
+          state.cookies[domain] = next;
+        }
+        state.cookieMeta.remove(metaKey);
+        continue;
+      }
+      state.cookies[domain] = mergeCookieString(
+        state.cookies[domain] ?? '',
+        '$name=$value',
+      );
+      state.cookieMeta[metaKey] = {
+        'domain': domain,
+        'path': cookiePath,
+        'hostOnly': hostOnly,
+        'secure': attrs.containsKey('secure'),
+        if (expiresMs != null) 'expires': expiresMs,
+      };
     }
     _schedulePersist();
+  }
+
+  static DateTime? _parseHttpDate(String raw) {
+    // RFC1123: Wed, 21 Oct 2015 07:28:00 GMT
+    final m = RegExp(
+      r'(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)'
+      r'\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})',
+    ).firstMatch(raw);
+    if (m == null) return DateTime.tryParse(raw);
+    const months = {
+      'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,
+      'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12,
+    };
+    return DateTime.utc(
+      int.parse(m.group(3)!),
+      months[m.group(2)!]!,
+      int.parse(m.group(1)!),
+      int.parse(m.group(4)!),
+      int.parse(m.group(5)!),
+      int.parse(m.group(6)!),
+    );
   }
 
   /// cookie 串合并：[add] 同名覆盖，[remove] 删名。
@@ -352,6 +493,7 @@ abstract final class LegadoStateStore {
       if (value.isEmpty) {
         state.cookies.remove(tag);
         state.explicitCookies.remove(tag);
+        state.cookieMeta.removeWhere((k, _) => k.startsWith('$tag|'));
       } else {
         state.cookies[tag] = value;
         state.explicitCookies.add(tag);
@@ -361,6 +503,7 @@ abstract final class LegadoStateStore {
       if (!returned.containsKey(tag)) {
         state.cookies.remove(tag);
         state.explicitCookies.remove(tag);
+        state.cookieMeta.removeWhere((k, _) => k.startsWith('$tag|'));
         changed = true;
       }
     }
@@ -411,6 +554,10 @@ class _SourceState {
   final _PersistentVars vars;
   final cookies = <String, String>{};
   final explicitCookies = <String>{};
+
+  /// cookie 属性表：`domain|name` -> {domain,path,hostOnly,
+  /// secure,expires}，Set-Cookie 收进时记，发送时按它过滤。
+  final cookieMeta = <String, Map<String, Object?>>{};
 }
 
 /// 写即排队落盘的 vars 表。

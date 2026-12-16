@@ -20,4 +20,23 @@ void main() {
     expect(BookCoverService.scoreOf('《斗破苍穹》', '', book('斗破苍穹', '')),
         greaterThanOrEqualTo(100));
   });
+
+  test('自动补封面门槛：前缀不同书/作者不符不自动贴', () {
+    expect(
+      BookCoverService.autoAcceptable('斗破', '', book('斗破苍穹', '天蚕土豆')),
+      isFalse,
+    );
+    expect(
+      BookCoverService.autoAcceptable('斗破苍穹', '天蚕土豆', book('斗破苍穹', '别人')),
+      isFalse,
+    );
+    expect(
+      BookCoverService.autoAcceptable('斗破苍穹', '天蚕土豆', book('斗破苍穹', '天蚕土豆')),
+      isTrue,
+    );
+    expect(
+      BookCoverService.autoAcceptable('斗破苍穹', '', book('斗破苍穹', '天蚕土豆')),
+      isTrue,
+    );
+  });
 }

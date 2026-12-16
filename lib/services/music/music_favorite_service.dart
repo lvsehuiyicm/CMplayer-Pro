@@ -43,7 +43,9 @@ class MusicFavoriteService extends GetxService {
   /// 收藏（已存在返回 false 不重复写；headers 随完整轨道保留）
   Future<bool> add(MusicTrack track) async {
     if (GStorage.musicFav.containsKey(track.id)) return false;
-    await GStorage.musicFav.put(track.id, track.toJson());
+    // 新收藏不带失效标记（队列里置灰轨重新收藏后仍显失效的旧坑）
+    final json = track.toJson()..['broken'] = false;
+    await GStorage.musicFav.put(track.id, json);
     _load();
     return true;
   }
@@ -70,6 +72,16 @@ class MusicFavoriteService extends GetxService {
     _load();
   }
 
+  /// 起播成功清失效标记（审计：收藏失效不恢复——直链恢复后
+  /// 仍永久置灰）。无标记/未收藏时零写入。
+  Future<void> markOk(String id) async {
+    final raw = GStorage.musicFav.get(id);
+    if (raw is! Map || raw['broken'] != true) return;
+    final m = Map<String, dynamic>.from(raw)..['broken'] = false;
+    await GStorage.musicFav.put(id, m);
+    _load();
+  }
+
   /// 播放页/迷你条收藏按钮：返回 true=已收藏（点亮），false=已取消
   Future<bool> toggle(MusicTrack track) async {
     if (GStorage.musicFav.containsKey(track.id)) {
@@ -77,7 +89,8 @@ class MusicFavoriteService extends GetxService {
       _load();
       return false;
     }
-    await GStorage.musicFav.put(track.id, track.toJson());
+    final json = track.toJson()..['broken'] = false;
+    await GStorage.musicFav.put(track.id, json);
     _load();
     return true;
   }

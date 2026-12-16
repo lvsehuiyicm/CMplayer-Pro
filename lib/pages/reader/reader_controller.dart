@@ -8,6 +8,8 @@ import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_media.dart';
 import 'package:ds_player/services/book/legado_rule.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
+import 'package:ds_player/services/book/legado_state_store.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:ds_player/services/history_service.dart';
 import 'package:ds_player/services/site/local_source_limits.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
@@ -276,6 +278,10 @@ class ReaderController extends GetxController {
   /// 离线翻章序号：连点下一章时旧章异步结果不覆盖新章
   int _offlineOpenSeq = 0;
 
+  /// 章节抓取取消令牌：翻新章/退出阅读器取消旧抓取，
+  /// 退出后不再弹浏览器
+  LegadoWebViewCancelToken? _chapterToken;
+
   bool get isOffline => offlineKey.value.isNotEmpty;
 
   /// 离线条目是否漫画：site.sourceType==2 优先，
@@ -289,6 +295,7 @@ class ReaderController extends GetxController {
 
   /// 离线入口（书架点开）：填充本地章节表后由调用方 Get.toNamed(Routes.reader)
   void enterOffline(NovelShelfItem item) {
+    reloadNovelSettingsFromStorage();
     // 匿名统计埋点（DISCLAIMER.md §9.1）：离线阅读不经详情页，此处搭车
     TrafficStat.onFeatureUse('#reader');
     offlineItem = item;
@@ -433,6 +440,15 @@ class ReaderController extends GetxController {
     }
   }
 
+  /// 从落盘重读阅读设置：原版阅读页直接写 setting box，
+  /// 控制器内存里是旧快照时，下次 txt 改设置会整份盖回去
+  /// （原版/txt 设置打架）。进阅读/开设置面板前调用对齐。
+  void reloadNovelSettingsFromStorage() {
+    final saved = GStorage.setting.get(SettingBoxKey.readerNovelSettings);
+    if (saved == null) return;
+    novelSettings.value = NovelReaderSettings.fromJson(saved);
+  }
+
   void updateNovelSettings(NovelReaderSettings settings) {
     novelSettings.value = settings;
     GStorage.setting.put(
@@ -486,6 +502,7 @@ class ReaderController extends GetxController {
   /// detail 侧先写入章内进度再调本方法，清零会抹掉恢复值（迭代二 P0-1 实锤）；
   /// 翻章场景的清零由 openChapter 负责。
   void accept(T4PlayResult result) {
+    reloadNovelSettingsFromStorage();
     final detail = _detail;
     if (detail.lines.isNotEmpty) {
       _invalidateStalePrefetch(
@@ -519,12 +536,17 @@ class ReaderController extends GetxController {
   /// 读不到回落书地址；源还在时带源 header/登录 cookie
   /// （与文件下载同一口径），源已删只带 Referer。
   /// 失败/超时不拦看图，返回仅 Referer 的头。
-  Future<(Map<String, String>, String)> _comicHeaders(
+  Future<(List<Map<String, String>>, String)> _comicHeaders(
     NovelShelfItem? item,
     int index,
-    String firstImage,
+    List<String> images,
   ) async {
-    if (item == null) return (const <String, String>{}, '');
+    if (item == null) {
+      return (
+        [for (final _ in images) const <String, String>{}],
+        '',
+      );
+    }
     var referer = item.site['bookUrl']?.toString() ?? '';
     try {
       final file = File(
@@ -549,15 +571,38 @@ class ReaderController extends GetxController {
       await LegadoSourceService.to.ensureLoaded();
       final source = LegadoSourceService.to
           .byUrl(item.site['sourceUrl']?.toString() ?? '');
-      if (source == null) return (fallback, referer);
-      final headers = await LegadoBookService.downloadHeaders(
+      if (source == null) {
+        return ([for (final _ in images) fallback], referer);
+      }
+      final base = await LegadoBookService.downloadHeaders(
         source,
-        firstImage,
+        images.first,
         referer: referer,
-      ).timeout(const Duration(seconds: 5));
-      return (headers, referer);
+      );
+      // 每张图单独算 cookie：不同 CDN host 的后续图
+      // 不能共用第一张的 cookie（审计项：漫画图头）
+      final staticCookie = base['Cookie'] ?? '';
+      final perImage = <Map<String, String>>[];
+      for (final image in images) {
+        final resolved =
+            referer.isEmpty ? image : LegadoRule.resolveUrl(referer, image);
+        final jar = LegadoStateStore.cookieForUrl(
+          source.key,
+          resolved,
+          jarEnabled: source.cookieJar,
+        );
+        final headers = {...base};
+        if (jar.isNotEmpty) {
+          headers['Cookie'] =
+              LegadoStateStore.mergeCookieHeader(staticCookie, jar);
+        } else if (staticCookie.isEmpty) {
+          headers.remove('Cookie');
+        }
+        perImage.add(headers);
+      }
+      return (perImage, referer);
     } catch (_) {
-      return (fallback, referer);
+      return ([for (final _ in images) fallback], referer);
     }
   }
 
@@ -570,6 +615,9 @@ class ReaderController extends GetxController {
         return;
       }
       final seq = ++_offlineOpenSeq;
+      _chapterToken?.cancel();
+      final chapterToken = LegadoWebViewCancelToken();
+      _chapterToken = chapterToken;
       loading.value = true;
       error.value = '';
       String? content;
@@ -580,7 +628,10 @@ class ReaderController extends GetxController {
         // 书源在线书：缺章现抓并缓存
         try {
           content = await LegadoBookService.fetchAndCacheChapter(
-              offlineItem!, index);
+            offlineItem!,
+            index,
+            cancelToken: chapterToken,
+          );
         } catch (e) {
           loading.value = false;
           error.value = '章节加载失败：$e';
@@ -609,8 +660,8 @@ class ReaderController extends GetxController {
       final images =
           _isComicItem(offlineItem) ? extractImageUrls(content) : const <String>[];
       if (images.isNotEmpty) {
-        final (headers, referer) =
-            await _comicHeaders(offlineItem, index, images.first);
+        final (headersList, referer) =
+            await _comicHeaders(offlineItem, index, images);
         if (seq != _offlineOpenSeq) return;
         loading.value = false;
         comicPage = 0;
@@ -619,12 +670,12 @@ class ReaderController extends GetxController {
         comic.value = ComicChapterImages(
           title: offlineTitles[index],
           images: [
-            for (final u in images)
+            for (var i = 0; i < images.length; i++)
               ComicImage(
                 url: referer.isEmpty
-                    ? u
-                    : LegadoRule.resolveUrl(referer, u),
-                headers: headers,
+                    ? images[i]
+                    : LegadoRule.resolveUrl(referer, images[i]),
+                headers: headersList[i],
               ),
           ],
         );
@@ -783,6 +834,7 @@ class ReaderController extends GetxController {
     // 退页先落盘再取消防抖（Pro 0.0.28：旧版直接 cancel，
     // 最后几页进度丢了，阅读记录不跟随）
     recordProgress();
+    _chapterToken?.cancel();
     _progressDebounce?.cancel();
     _stopReadTicker();
     _keepAwakeWorker?.dispose();

@@ -5,12 +5,12 @@ import 'dart:io' show File;
 import 'package:battery_plus/battery_plus.dart';
 import 'package:ds_player/common/widgets/app_sheet.dart';
 import 'package:ds_player/pages/reader/reader_pager_js.dart';
-import 'package:ds_player/pages/reader/reader_controller.dart'
-    show NovelReaderSettings, ReaderPageMode;
+import 'package:ds_player/pages/reader/reader_controller.dart';
 import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
 import 'package:ds_player/pages/reader/widgets/reader_settings_sheet.dart'
     show ReaderSettingsPreview;
 import 'package:ds_player/services/book/reader_extras_service.dart';
+import 'package:ds_player/services/book/reader_tts_service.dart';
 import 'package:ds_player/services/book/volume_key_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/services/media/reader_font_service.dart';
@@ -61,6 +61,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
   String _embeddedFontCss = '';
   Timer? _saveTimer;
   Timer? _autoTimer;
+  int? _dragChapter;
+  bool _chapterLoading = true; // 首章加载中
   final FlutterTts _tts = FlutterTts();
   bool _ttsPlaying = false;
   int _ttsGeneration = 0;
@@ -416,6 +418,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
 
   void _loadChapter(int index, {String anchor = '', double ratio = 0}) {
     if (index < 0 || index >= _total) return;
+    _chapterLoading = true;
     setState(() {
       _chapter = index;
       _ratio = ratio;
@@ -818,7 +821,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     if (!mounted) return;
     await showAppSheetBox<void>(
       context,
-      builder: (sheetContext) => SafeArea(
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (_, setSheetState) => SafeArea(
         child: SizedBox(
           height: MediaQuery.sizeOf(sheetContext).height * 0.8,
           child: DefaultTabController(
@@ -880,9 +884,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                                       marks.removeAt(i);
                                       await NovelDownloadService
                                           .saveBookmarks(item.key, marks);
-                                      if (sheetContext.mounted) {
-                                        Navigator.of(sheetContext).pop();
-                                      }
+                                      setSheetState(() {});
                                     },
                                   ),
                                   onTap: () {
@@ -898,6 +900,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
               ],
             ),
           ),
+        ),
         ),
       ),
     );
@@ -964,7 +967,16 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
       bookKey: item.key,
       bookTitle: item.vodName,
       chapterTitles: _titles,
-      onJump: (chapter, quote) => _loadChapter(chapter),
+      onJump: (chapter, quote) => unawaited(() async {
+        final text =
+            await NovelDownloadService.readChapter(item.key, chapter);
+        var ratio = 0.0;
+        if (text != null && text.isNotEmpty && quote.trim().isNotEmpty) {
+          final at = text.indexOf(quote.trim());
+          if (at >= 0) ratio = (at / text.length).clamp(0.0, 1.0);
+        }
+        if (mounted) _loadChapter(chapter, ratio: ratio);
+      }()),
     ));
   }
 
@@ -1009,21 +1021,49 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
           });
         }
         var quotes=$quotes;
+        // 跨文本节点划线：quote 常被原书标签切成多段，旧版只在
+        // 单节点里找、重排/换章回来就消失。拼全文定位再映射回
+        // 节点区间，逐段 surround（去空白匹配兜底）
+        function textNodes(){
+          var walker=document.createTreeWalker(
+              (document.getElementById('cm-page-wrap')||document.body),
+              NodeFilter.SHOW_TEXT);
+          var nodes=[]; var node;
+          while(node=walker.nextNode()){
+            if(node.parentElement &&
+               node.parentElement.closest('mark.cm-hl')) continue;
+            nodes.push(node);
+          }
+          return nodes;
+        }
         quotes.forEach(function(q){
           if(!q) return;
-          var walker=document.createTreeWalker(
-              (document.getElementById('cm-page-wrap')||document.body), NodeFilter.SHOW_TEXT);
-          var node;
-          while(node=walker.nextNode()){
-            var at=node.nodeValue.indexOf(q);
-            if(at<0) continue;
+          var nodes=textNodes();
+          var full=''; var starts=[];
+          nodes.forEach(function(n){ starts.push(full.length); full+=n.nodeValue; });
+          var at=full.indexOf(q);
+          var end=at+q.length;
+          if(at<0){
+            var stripped=''; var map=[];
+            for(var i=0;i<full.length;i++){
+              if(!/\s/.test(full[i])){ stripped+=full[i]; map.push(i); }
+            }
+            var q2=q.replace(/\s+/g,'');
+            var at2=stripped.indexOf(q2);
+            if(at2<0 || !q2) return;
+            at=map[at2]; end=map[at2+q2.length-1]+1;
+          }
+          // 从后往前逐段包，避免偏移失效
+          for(var k=nodes.length-1;k>=0;k--){
+            var ns=starts[k], ne=ns+nodes[k].nodeValue.length;
+            var a=Math.max(at,ns), b=Math.min(end,ne);
+            if(a>=b) continue;
             var range=document.createRange();
-            range.setStart(node,at);
-            range.setEnd(node,at+q.length);
+            range.setStart(nodes[k],a-ns);
+            range.setEnd(nodes[k],b-ns);
             var mark=document.createElement('mark');
             mark.className='cm-hl';
             try{ range.surroundContents(mark); }catch(e){}
-            break;
           }
         });
       })();
@@ -1045,7 +1085,8 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
 
   Future<void> _autoPageTick() async {
     final web = _web;
-    if (web == null || !mounted) return;
+    // 章加载中不翻：旧章末尾状态会让每个 tick 都再跳一章
+    if (web == null || !mounted || _chapterLoading) return;
     if (_paged) {
       final result =
           await web.evaluateJavascript(source: 'window.__cmGo(1);');
@@ -1112,18 +1153,39 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
       await _tts.awaitSpeakCompletion(true);
       await _tts.setLanguage('zh-CN');
       var chapter = _chapter;
+      var emptyStreak = 0;
       while (gen == _ttsGeneration && chapter < _total) {
+        // 朗读中用户手动翻章：跟随当前章，不按旧位置跳章
+        if (_chapter != chapter) chapter = _chapter;
         final text =
             await NovelDownloadService.readChapter(item.key, chapter) ?? '';
-        final chunks = text
-            .split(RegExp(r'(?<=[。！？；\n])'))
-            .map((e) => e.trim())
-            .where((e) => e.isNotEmpty)
-            .toList();
+        final titles = _titles;
+        final chunks = ReaderTtsService.chunkText(
+          chapter < titles.length ? titles[chapter] : '',
+          text,
+        );
+        if (chunks.isEmpty) {
+          // 空章连跳 3 章就停，不瞬间翻完整本书
+          emptyStreak++;
+          if (emptyStreak >= 3 || chapter >= _total - 1) break;
+          await Future<void>.delayed(
+              const Duration(milliseconds: 600));
+          if (gen != _ttsGeneration) return;
+          chapter++;
+          if (mounted) _loadChapter(chapter);
+          continue;
+        }
+        emptyStreak = 0;
+        var interrupted = false;
         for (final chunk in chunks) {
           if (gen != _ttsGeneration) return;
+          if (_chapter != chapter) {
+            interrupted = true;
+            break;
+          }
           await _tts.speak(chunk);
         }
+        if (interrupted) continue; // 循环头跟随新章
         chapter++;
         if (chapter < _total && mounted) _loadChapter(chapter);
       }
@@ -1139,6 +1201,10 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
     setState(() => _settings = next);
     GStorage.setting.put(
         SettingBoxKey.readerNovelSettings, jsonEncode(next.toJson()));
+    // 同步 txt 阅读控制器内存快照，防它下次整份盖回旧设置
+    if (Get.isRegistered<ReaderController>()) {
+      Get.find<ReaderController>().novelSettings.value = next;
+    }
     unawaited(_applyCss());
     _syncAutoPage();
     _syncKeepAwake();
@@ -1256,6 +1322,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                       for (final (mode, label) in const [
                         (ReaderPageMode.scroll, '上下滚'),
                         (ReaderPageMode.horizontal, '左右滑'),
+                        (ReaderPageMode.cover, '覆盖'),
                         (ReaderPageMode.simul, '仿真翻页'),
                       ])
                         ChoiceChip(
@@ -1490,6 +1557,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                         );
                       },
                       onLoadStop: (controller, url) async {
+                        _chapterLoading = false;
                         await _applyCss(setup: false);
                         await _applyExtrasJs();
                         await controller.evaluateJavascript(source: '''
@@ -1569,6 +1637,15 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                     ),
             ),
           ),
+          if (_settings.dimLevel > 0)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color:
+                      Colors.black.withValues(alpha: _settings.dimLevel),
+                ),
+              ),
+            ),
           Positioned(
             top: 0,
             left: 0,
@@ -1658,7 +1735,7 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                           Padding(
                             padding: const EdgeInsets.only(left: 16),
                             child: Text(
-                              '${_chapter + 1}/$_total',
+                              '${(_dragChapter ?? _chapter) + 1}/$_total',
                               style: TextStyle(
                                   fontSize: 12, color: AppColors.text2),
                             ),
@@ -1667,12 +1744,21 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
                             child: Slider(
                               value: _total <= 1
                                   ? 0
-                                  : _chapter / (_total - 1),
+                                  : (_dragChapter ?? _chapter) /
+                                      (_total - 1),
+                              // 拖动只更新显示，松手才跳章
                               onChanged: _total <= 1
+                                  ? null
+                                  : (v) => setState(() =>
+                                      _dragChapter =
+                                          (v * (_total - 1)).round()),
+                              onChangeEnd: _total <= 1
                                   ? null
                                   : (v) {
                                       final target =
                                           (v * (_total - 1)).round();
+                                      setState(
+                                          () => _dragChapter = null);
                                       if (target != _chapter) {
                                         _loadChapter(target);
                                       }
@@ -1783,15 +1869,6 @@ class _OriginalReaderPageState extends State<OriginalReaderPage>
               ),
             ),
           ),
-          if (_settings.dimLevel > 0)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: ColoredBox(
-                  color:
-                      Colors.black.withValues(alpha: _settings.dimLevel),
-                ),
-              ),
-            ),
         ],
       ),
     );

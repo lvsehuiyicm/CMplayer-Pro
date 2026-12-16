@@ -28,10 +28,14 @@ class NodeEngineBridge(private val context: Context) {
 
         private var connection: ServiceConnection? = null
         private var boundKey: String? = null
+        val lock = Any()
 
         /// Activity 销毁清算：解绑 + stopService，服务端 onDestroy
-        /// 自杀整进程。未绑定为 no-op。
-        fun shutdown(context: Context) {
+        /// 自杀整进程。未绑定为 no-op。与 ensure 同锁，防
+        /// shutdown/ensure 并发时 connection 状态交错留孤儿绑定。
+        fun shutdown(context: Context) = synchronized(lock) { shutdownLocked(context) }
+
+        private fun shutdownLocked(context: Context) {
             val conn = connection
             connection = null
             boundKey = null
@@ -64,7 +68,9 @@ class NodeEngineBridge(private val context: Context) {
     /// 变了说明 Dart 要新进程：先解绑旧的（旧进程 onDestroy 自杀）
     /// 再 bind 新的。就绪性由 Dart 侧 socket hello 轮询判定，
     /// 这里只报 bind 是否发起成功。
-    private fun ensure(args: Map<*, *>?): String {
+    private fun ensure(args: Map<*, *>?): String = synchronized(lock) { ensureLocked(args) }
+
+    private fun ensureLocked(args: Map<*, *>?): String {
         val libDir = args?.get("libDir") as? String ?: ""
         val scriptPath = args?.get("scriptPath") as? String ?: ""
         val port = (args?.get("port") as? Number)?.toInt() ?: 0
@@ -77,7 +83,7 @@ class NodeEngineBridge(private val context: Context) {
         if (connection != null && boundKey == key) {
             return """{"success":true,"reused":true}"""
         }
-        if (connection != null) shutdown(context)
+        if (connection != null) shutdownLocked(context)
         val intent = Intent(context, NodeEngineService::class.java).apply {
             putExtra(NodeEngineService.EXTRA_LIB_DIR, libDir)
             putExtra(NodeEngineService.EXTRA_SCRIPT_PATH, scriptPath)

@@ -2056,6 +2056,7 @@ abstract final class Pref {
       k == 'defaultLiveUrl' ||
       k == 'webFullscreenDefaultKeys' ||
       k == 'disabledSiteKeys' ||
+      k == SiteBoxKey.nodeEngineSites ||
       k == 'prunedSitesPending' ||
       k == LocalCacheKey.lastSiteKey ||
       k.startsWith('lastSiteKey:tab:') ||
@@ -2101,7 +2102,7 @@ abstract final class Pref {
     await GStorage.video.clear();
 
     // 5) 搜索侧记忆回默认（搜索历史保留）
-    GStorage.historyWord.delete(LocalCacheKey.searchSiteKeys);
+    GStorage.clearAllSearchSelections();
     GStorage.historyWord.delete(LocalCacheKey.searchOnlyDefault);
     // historyWord 备份重拍（2.1.10）：搜索历史是保留的，只 discard 会让
     // 损坏恢复丢掉搜索历史；重拍让备份反映「历史保留、勾选回默认」的当前态

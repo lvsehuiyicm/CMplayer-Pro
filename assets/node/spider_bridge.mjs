@@ -56,17 +56,29 @@ const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const MAX_BODY = 64 * 1024 * 1024;
 function collect(resp, cb) {
   const chunks = [];
+  let total = 0;
+  let done = false;
+  const finish = (err, buf) => { if (!done) { done = true; cb(err, buf); } };
   let stream = resp;
   const enc = String(resp.headers['content-encoding'] || '').toLowerCase();
   if (enc.includes('gzip')) stream = resp.pipe(zlib.createGunzip());
   else if (enc.includes('deflate')) stream = resp.pipe(zlib.createInflate());
   else if (enc.includes('br')) stream = resp.pipe(zlib.createBrotliDecompress());
-  stream.on('data', (c) => chunks.push(c));
-  stream.on('end', () => cb(null, Buffer.concat(chunks)));
-  stream.on('error', (e) => cb(e));
-  resp.on('error', (e) => cb(e));
+  stream.on('data', (c) => {
+    total += c.length;
+    if (total > MAX_BODY) {
+      resp.destroy(new Error('response too large'));
+      finish(new Error('response too large'));
+      return;
+    }
+    chunks.push(c);
+  });
+  stream.on('end', () => finish(null, Buffer.concat(chunks)));
+  stream.on('error', (e) => finish(e));
+  resp.on('error', (e) => finish(e));
 }
 
 function headerMap(rawHeaders) {
@@ -94,13 +106,26 @@ function requestOnce(req, redirectsLeft, done) {
   if (body && !hasLen) headers['content-length'] = String(body.length);
   let finished = false;
   const finish = (err, res) => { if (!finished) { finished = true; done(err, res); } };
-  const r = lib.request(url, { method: req.method, headers }, (resp) => {
+  const timeoutMs = Math.min(Math.max(Number(req.timeoutMs) || 10000, 100), 60000);
+  const r = lib.request(url, { method: req.method, headers, maxHeaderSize: 262144 }, (resp) => {
     const status = resp.statusCode || 0;
     const loc = resp.headers.location;
     if (req.redirect && redirectsLeft > 0 && loc &&
         [301, 302, 303, 307, 308].includes(status)) {
       resp.resume();
-      const next = Object.assign({}, req, { url: new URL(loc, url).href });
+      const nextUrl = new URL(loc, url);
+      const next = Object.assign({}, req, { url: nextUrl.href });
+      // 跨域重定向（或 https 降级 http）剥验证头：Authorization/
+      // Cookie 不能带到新域（审计小项，旧版原样透传泄漏凭据）
+      if (nextUrl.origin !== url.origin) {
+        next.headers = Object.assign({}, req.headers || {});
+        for (const k of Object.keys(next.headers)) {
+          const lk = k.toLowerCase();
+          if (lk === 'authorization' || lk === 'cookie' || lk === 'host') {
+            delete next.headers[k];
+          }
+        }
+      }
       if (status === 303 || ((status === 301 || status === 302) &&
           req.method !== 'GET' && req.method !== 'HEAD')) {
         next.method = 'GET';
@@ -115,8 +140,8 @@ function requestOnce(req, redirectsLeft, done) {
     });
   });
   r.on('error', (e) => finish(e));
-  r.setTimeout(req.timeoutMs, () => {
-    r.destroy(new Error('request timeout ' + req.timeoutMs + 'ms'));
+  r.setTimeout(timeoutMs, () => {
+    r.destroy(new Error('request timeout ' + timeoutMs + 'ms'));
   });
   if (body) r.write(body);
   r.end();
@@ -128,7 +153,7 @@ parentPort.on('message', (req) => {
   const writeBack = (status, payload) => {
     const bytes = Buffer.from(JSON.stringify(payload), 'utf8');
     Atomics.store(head, 3, status);
-    Atomics.store(head, 2, bytes.length);
+    Atomics.store(head, 2, Math.min(bytes.length, bodyView.length));
     bodyView.set(bytes.subarray(0, bodyView.length));
     Atomics.store(head, 1, req.seq);
     Atomics.store(head, 0, 1);
@@ -184,8 +209,17 @@ function syncHttp(req) {
   Atomics.store(sabHead, 0, 0);
   const worker = ensureHttpWorker();
   worker.postMessage({ ...req, seq, sab });
-  const waitMs = (req.timeoutMs || 10000) + 5000;
-  const r = Atomics.wait(sabHead, 0, 0, waitMs);
+  const waitMs = Math.min(Math.max(Number(req.timeoutMs) || 10000, 100), 60000) + 5000;
+  // 迟到的旧 worker 回写（seq 不符）不能误判本次超时并杀新
+  // worker：等到 seq 对上或总截止时间到为止
+  const deadline = Date.now() + waitMs;
+  let r = Atomics.wait(sabHead, 0, 0, waitMs);
+  while (r !== 'timed-out' && Atomics.load(sabHead, 1) !== seq) {
+    const remain = deadline - Date.now();
+    if (remain <= 0) { r = 'timed-out'; break; }
+    Atomics.store(sabHead, 0, 0);
+    r = Atomics.wait(sabHead, 0, 0, remain);
+  }
   if (r === 'timed-out' || Atomics.load(sabHead, 1) !== seq) {
     out('sync http timeout, restart worker: ' + req.url);
     killHttpWorker();
@@ -366,7 +400,7 @@ function hostHttp(...args) {
       }
     }
   }
-  const timeoutMs = Number(options.timeout) || 10000;
+  const timeoutMs = Math.min(Math.max(Number(options.timeout) || 10000, 100), 60000);
   const started = Date.now();
   const res = syncHttp({
     url,
@@ -607,6 +641,34 @@ function looksLikeJson(s) {
   return t.startsWith('{') || t.startsWith('[');
 }
 
+// 手动跟随重定向：跨域时剥 Authorization，整体 30s 超时
+// （旧版 fetch 无超时，open 能无限挂到 Dart 杀进程）。
+async function fetchNoAuthLeak(url, headers) {
+  let current = url;
+  let hdrs = { ...headers };
+  for (let i = 0; i <= 5; i++) {
+    const resp = await fetch(current, {
+      headers: hdrs,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30000),
+    });
+    const loc = resp.headers.get('location');
+    if (![301, 302, 303, 307, 308].includes(resp.status) || !loc) {
+      return resp;
+    }
+    const next = new URL(loc, current);
+    if (next.origin !== new URL(current).origin) {
+      hdrs = { ...hdrs };
+      for (const k of Object.keys(hdrs)) {
+        const lk = k.toLowerCase();
+        if (lk === 'authorization' || lk === 'cookie') delete hdrs[k];
+      }
+    }
+    current = next.href;
+  }
+  throw new Error('重定向次数过多: ' + url);
+}
+
 async function fetchMainText(api, c) {
   if (/^https?:\/\//.test(api)) {
     const headers = { ...(c.headers || {}) };
@@ -616,9 +678,13 @@ async function fetchMainText(api, c) {
         headers.Authorization = c.authHeader;
       }
     } catch (_) {}
-    const resp = await fetch(api, { headers, redirect: 'follow' });
+    const resp = await fetchNoAuthLeak(api, headers);
     if (!resp.ok) throw new Error('源主模块下载失败 status=' + resp.status + ' ' + api);
-    return await resp.text();
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength > 32 * 1024 * 1024) {
+      throw new Error('源主模块过大: ' + api);
+    }
+    return new TextDecoder().decode(buf);
   }
   if (!fs.existsSync(api)) throw new Error('源文件不存在: ' + api);
   return fs.readFileSync(api, 'utf8');
@@ -766,6 +832,13 @@ async function openSession(msg) {
     fingerprint,
     queue: Promise.resolve(),
   });
+  // 会话封顶：Dart 侧从不发 close，源越开越多会无限占内存；
+  // 逐出最旧会话，Dart 拿「会话未打开」后自动重开。
+  while (sessions.size > 24) {
+    const oldest = sessions.keys().next().value;
+    if (oldest === siteKey) break;
+    sessions.delete(oldest);
+  }
   lastCfg = c;
   return { reused: false, cat, logs: drainLogs(c) };
 }
@@ -829,8 +902,8 @@ async function callSpider(session, method, args) {
     default:
       throw new Error('未知方法: ' + method);
   }
-  if (!fn) return '';
-  return resultToString(await fn(...callArgs));
+  if (!fn) return { result: '', missing: true };
+  return { result: resultToString(await fn(...callArgs)), missing: false };
 }
 
 // proxy 双协议归一（与 JsSpider.proxyLocal 同语义）：
@@ -940,6 +1013,7 @@ function enqueue(session, task) {
 let lastActivity = Date.now();
 let clientCount = 0;
 let disconnectTimer = null;
+let inFlight = 0;
 
 async function handleMessage(msg) {
   lastActivity = Date.now();
@@ -962,8 +1036,8 @@ async function handleMessage(msg) {
       if (!session) throw new Error('源会话未打开: ' + msg.siteKey);
       return await enqueue(session, () =>
         als.run(session.cfg, async () => {
-          const result = await callSpider(session, msg.method, msg.args || []);
-          return { result, logs: drainLogs(session.cfg) };
+          const r = await callSpider(session, msg.method, msg.args || []);
+          return { result: r.result, missing: r.missing, logs: drainLogs(session.cfg) };
         }),
       );
     }
@@ -973,7 +1047,7 @@ async function handleMessage(msg) {
       return await enqueue(session, () =>
         als.run(session.cfg, async () => {
           const result = await callProxy(session, msg.params || {});
-          return { result, logs: drainLogs(session.cfg) };
+          return { result, missing: result == null, logs: drainLogs(session.cfg) };
         }),
       );
     }
@@ -1004,6 +1078,10 @@ function startServer() {
     let buffer = '';
     socket.on('data', (chunk) => {
       buffer += chunk;
+      if (buffer.length > 16 * 1024 * 1024) {
+        socket.destroy();
+        return;
+      }
       let idx;
       while ((idx = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, idx);
@@ -1024,22 +1102,30 @@ function startServer() {
           }
           authed = true;
         }
+        inFlight++;
         handleMessage(msg).then(
           (result) => {
-            socket.write(
-              JSON.stringify({ id: msg.id, ok: true, result }) + '\n',
-            );
+            try {
+              socket.write(
+                JSON.stringify({ id: msg.id, ok: true, result }) + '\n',
+              );
+            } catch (_) {}
           },
           (err) => {
-            socket.write(
-              JSON.stringify({
-                id: msg.id,
-                ok: false,
-                error: String((err && err.stack) || err).slice(0, 2000),
-              }) + '\n',
-            );
+            try {
+              socket.write(
+                JSON.stringify({
+                  id: msg.id,
+                  ok: false,
+                  error: String((err && err.stack) || err).slice(0, 2000),
+                }) + '\n',
+              );
+            } catch (_) {}
           },
-        );
+        ).finally(() => {
+          inFlight--;
+          lastActivity = Date.now();
+        });
       }
     });
     socket.on('error', () => {});
@@ -1047,6 +1133,7 @@ function startServer() {
       clientCount--;
       if (clientCount <= 0) {
         disconnectTimer = setTimeout(() => {
+          if (inFlight > 0) return; // 在途调用跑完再走空闲退出
           out('client disconnected, exit');
           process.exit(0);
         }, 30000);
@@ -1061,7 +1148,7 @@ function startServer() {
     out('listening 127.0.0.1:' + PORT + ' node ' + process.version);
   });
   setInterval(() => {
-    if (Date.now() - lastActivity > 10 * 60 * 1000) {
+    if (inFlight === 0 && Date.now() - lastActivity > 10 * 60 * 1000) {
       out('idle 10min, exit');
       process.exit(0);
     }

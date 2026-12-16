@@ -2,8 +2,10 @@
 // 跑在 Node 的 hooks 线程）。职责与 QuickJS 侧 TvBoxModuleLoader +
 // _CacheModuleSource 同口径，自己写：
 // - assets:// 按 catLib 候选目录探测（剥 js/lib/ 前缀）；
-// - http/https 模块同步语义改为异步 fetch + 落盘缓存（7 天有效，
-//   文件名 sha1(url)_尾段，与 QJS 缓存同形）；
+// - http/https 模块同步语义改为异步 fetch + 落盘缓存（24 小时
+//   有效，文件名 sha1(url)_尾段，与 QJS 缓存同形；旧版 7 天
+//   让源更新一周不生效。主模块带 cmv 参数时绕过缓存直拉，
+//   下载失败回落旧缓存不断源）；
 // - 相对/绝对本地路径、裸说明符（catLib 文件名猜测）解析；
 // - pako/json5 说明符接到宿主预置全局（与 QJS preset 桩同语义）；
 // - 缺失/无效模块返回空模块桩（与 QJS「缺依赖返回空模块」同降级），
@@ -214,11 +216,16 @@ function stripCmv(url) {
 async function loadHttp(url, cfg) {
   const real = stripCmv(url);
   const cacheFile = cachePathFor(url, cfg);
+  // 主模块重开时带 cmv 强制重新求值：绕过缓存读直拉新版
+  // （旧版 cmv 只换求值键、内容仍吃 7 天缓存，源更新不生效）
+  const bypassCache = /[?&]cmv=/.test(url);
+  let stale = null;
   if (cacheFile && fs.existsSync(cacheFile)) {
     const age = Date.now() - fs.statSync(cacheFile).mtimeMs;
-    if (age < 7 * 24 * 3600 * 1000) {
+    if (!bypassCache && age < 24 * 3600 * 1000) {
       return fs.readFileSync(cacheFile, 'utf8');
     }
+    stale = fs.readFileSync(cacheFile, 'utf8');
   }
   const headers = { ...(cfg.headers || {}) };
   try {
@@ -233,16 +240,53 @@ async function loadHttp(url, cfg) {
       headers.Authorization = cfg.authHeader;
     }
   } catch (_) {}
-  const resp = await fetch(real, { headers, redirect: 'follow' });
-  if (!resp.ok) {
-    console.error('[node-hooks] 模块下载失败 ' + real + ' status=' + resp.status);
-    return null;
+  let text = null;
+  try {
+    // 手动重定向：跨域剥 Authorization；30s 超时不无限挂
+    let current = real;
+    let hdrs = headers;
+    for (let i = 0; i <= 5; i++) {
+      const resp = await fetch(current, {
+        headers: hdrs,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30000),
+      });
+      const loc = resp.headers.get('location');
+      if ([301, 302, 303, 307, 308].includes(resp.status) && loc) {
+        const next = new URL(loc, current);
+        if (next.origin !== new URL(current).origin) {
+          hdrs = { ...hdrs };
+          for (const k of Object.keys(hdrs)) {
+            const lk = k.toLowerCase();
+            if (lk === 'authorization' || lk === 'cookie') delete hdrs[k];
+          }
+        }
+        current = next.href;
+        continue;
+      }
+      if (!resp.ok) {
+        console.error(
+          '[node-hooks] 模块下载失败 ' + real + ' status=' + resp.status,
+        );
+        break;
+      }
+      text = await resp.text();
+      break;
+    }
+  } catch (e) {
+    console.error('[node-hooks] 模块下载异常 ' + real + ': ' + e);
   }
-  const text = await resp.text();
-  if (cacheFile && !isInvalidContent(text)) {
+  if (text == null || isInvalidContent(text)) {
+    // 下载失败/内容无效时回落旧缓存（哪怕已过期），不断源
+    if (stale != null && !isInvalidContent(stale)) return stale;
+    return text;
+  }
+  if (cacheFile) {
     try {
       fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-      fs.writeFileSync(cacheFile, text);
+      const tmp = cacheFile + '.tmp';
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, cacheFile);
     } catch (_) {}
   }
   return text;

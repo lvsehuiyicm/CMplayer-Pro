@@ -139,7 +139,8 @@ abstract final class PlaylistImport {
   static LxMusicInfo? _songOf(Map<dynamic, dynamic> item) {
     final source = _platformOf(_str(item, ['source', 'platform']));
     if (source.isEmpty) return null;
-    var songmid = _str(item, ['songmid', 'mid', 'id', 'hash', 'songId']);
+    var songmid = _str(item,
+        ['songmid', 'mid', 'id', 'hash', 'songId', 'copyrightId', 'bvid', 'path', 'url']);
     if (songmid.isEmpty) return null;
     // 酷我 rid 形态 MUSIC_12345 → 12345
     if (songmid.startsWith('MUSIC_')) songmid = songmid.substring(6);
@@ -166,14 +167,25 @@ abstract final class PlaylistImport {
 
   static String _platformOf(String raw) {
     final v = raw.trim().toLowerCase();
-    return switch (v) {
+    final known = switch (v) {
       'kw' || 'kuwo' || '酷我' || '酷我音乐' => LxPlatform.kw,
       'tx' || 'qq' || 'qqmusic' || 'qq音乐' => LxPlatform.tx,
       'wy' || 'netease' || '163' || '网易云' || '网易云音乐' => LxPlatform.wy,
       'kg' || 'kugou' || '酷狗' || '酷狗音乐' => LxPlatform.kg,
       'mg' || 'migu' || '咪咕' || '咪咕音乐' => LxPlatform.mg,
+      'qs' || '汽水' || '汽水音乐' => LxPlatform.qs,
+      'jo' || 'joox' => LxPlatform.joox,
+      'bl' || 'bili' || 'bilibili' || '哔哩哔哩' => LxPlatform.bl,
+      'local' || '本地' || '本地音乐' => LxPlatform.local,
+      'ytb' || 'youtube' => LxPlatform.ytb,
+      'xm' || '喜马拉雅' => LxPlatform.xm,
       _ => '',
     };
+    if (known.isNotEmpty) return known;
+    // 未知平台键原样保留（审计：歌单导入丢平台——聚合源的
+    // sd 等平台歌被整首跳过）：音源声明了就能解析，
+    // 没声明时点播如实报错，不在导入时丢歌
+    return RegExp(r'^[a-z0-9_]+$').hasMatch(v) ? v : '';
   }
 
   static String _singerOf(Map<dynamic, dynamic> item) {

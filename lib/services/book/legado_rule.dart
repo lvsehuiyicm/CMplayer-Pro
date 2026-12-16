@@ -89,12 +89,43 @@ abstract final class LegadoRule {
   }
 
   /// 相对地址补全（协议相对、根相对、目录相对都认）。
+  /// legado 地址尾部选项 `url,{headers:{...}}` 不是地址本体：
+  /// 先剥选项只补全裸地址再原样拼回，否则 Uri.resolve 会把
+  /// 选项的大括号/引号百分号编码成假地址（封面/章节/下载
+  /// 地址全坏，审计严重项）。选项只认能解析成对象的后缀，
+  /// 查询串里偶然的 `,{` 不误剥。magnet/ed2k 等非 http
+  /// scheme 原样返回，不拿 base 去 resolve。
   static String resolveUrl(String base, String url) {
     final u = url.trim();
     if (u.isEmpty) return u;
     if (u.startsWith('data:') || u.startsWith('javascript:')) return u;
+    final scheme = RegExp(r'^([a-zA-Z][a-zA-Z0-9+.-]*):').firstMatch(u);
+    if (scheme != null &&
+        scheme.group(1)!.toLowerCase() != 'http' &&
+        scheme.group(1)!.toLowerCase() != 'https') {
+      return u;
+    }
+    var bare = u;
+    var suffix = '';
+    var idx = u.lastIndexOf(',{');
+    while (idx > 0) {
+      final parsed = JsonUtils.parse(u.substring(idx + 1));
+      if (parsed is Map) {
+        bare = u.substring(0, idx);
+        suffix = u.substring(idx);
+        break;
+      }
+      idx = idx == 0 ? -1 : u.lastIndexOf(',{', idx - 1);
+    }
+    // base 本身也可能带选项（章地址当 base），剥掉再 resolve
+    var cleanBase = base.trim();
+    final baseIdx = cleanBase.lastIndexOf(',{');
+    if (baseIdx > 0 &&
+        JsonUtils.parse(cleanBase.substring(baseIdx + 1)) is Map) {
+      cleanBase = cleanBase.substring(0, baseIdx);
+    }
     try {
-      return Uri.parse(base).resolve(u).toString();
+      return '${Uri.parse(cleanBase).resolve(bare)}$suffix';
     } catch (_) {
       return u;
     }

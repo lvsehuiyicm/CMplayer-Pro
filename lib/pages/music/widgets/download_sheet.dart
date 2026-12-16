@@ -169,8 +169,11 @@ class _DownloadSheet extends StatelessWidget {
                       _statusText(t),
                       style: TextStyle(fontSize: 10, color: _statusColor(t)),
                     ),
+                    // 只显来源域名，不把带签名的直链整条贴面板
+                    // （审计小项：下载面板直链）
                     Text(
-                      '来源：${t.url}',
+                      '来源：${Uri.tryParse(t.url)?.host ?? ''}'
+                      '${t.saveName.isEmpty ? '' : ' · ${t.saveName}'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 10, color: AppColors.text3),
@@ -375,14 +378,17 @@ bool downloadedToLocal(MusicTrack track) {
   if (!track.canFavorite) return false;
   final dir = LocalMusicService.to.dir.value;
   if (dir.isEmpty) return false;
-  return File(
-    p.join(
-      dir,
-      downloadFileName(
-        title: track.title,
-        artist: track.artist,
-        ext: track.audioExt,
-      ),
-    ),
-  ).existsSync();
+  final base = downloadFileName(
+    title: track.title,
+    artist: track.artist,
+    ext: track.audioExt,
+  );
+  if (File(p.join(dir, base)).existsSync()) return true;
+  // 同名冲突时落盘名带短哈希后缀（下载服务同口径）
+  final shortKey = track.id.length > 6 ? track.id.substring(0, 6) : track.id;
+  final suffix = track.audioExt.isEmpty
+      ? '$base [$shortKey]'
+      : '${base.substring(0, base.length - track.audioExt.length - 1)}'
+          ' [$shortKey].${track.audioExt}';
+  return File(p.join(dir, suffix)).existsSync();
 }

@@ -1,28 +1,66 @@
+import 'dart:convert' show utf8;
+
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:ds_player/services/qjs_plugin/node_engine_client.dart'
     show NodeEngineChoice;
 import 'package:flutter_test/flutter_test.dart';
 
-/// Node 兜底引擎记忆判定：记住的源下次直接走 Node，api 变更失效，
-/// 同名源跨接口（api 不同）不串。
+/// Node 兜底引擎记忆判定：记住的源下次直接走 Node；api/ext 变更
+/// 失效；同名源跨接口（api 不同）各自记忆互不覆盖；旧版单键
+/// 条目仅 ext 为空时认。
 void main() {
   group('NodeEngineChoice.matches', () {
-    test('指纹一致才算记住', () {
-      final table = {
-        'cat1': NodeEngineChoice.fingerprintOf('http://x/cat.js'),
-      };
+    test('复合键指纹一致才算记住', () {
+      final fp = NodeEngineChoice.fingerprintOf('http://x/cat.js', 'ext1');
+      final table = {'cat1\n$fp': fp};
       expect(
-          NodeEngineChoice.matches(table, 'cat1', 'http://x/cat.js'), isTrue);
-      expect(NodeEngineChoice.matches(table, 'cat1', 'http://y/cat.js'),
+          NodeEngineChoice.matches(table, 'cat1', 'http://x/cat.js', 'ext1'),
+          isTrue);
+      expect(
+          NodeEngineChoice.matches(table, 'cat1', 'http://y/cat.js', 'ext1'),
           isFalse);
       expect(
-          NodeEngineChoice.matches(table, 'other', 'http://x/cat.js'), isFalse);
+          NodeEngineChoice.matches(table, 'other', 'http://x/cat.js', 'ext1'),
+          isFalse);
       expect(NodeEngineChoice.matches(const {}, 'cat1', 'http://x/cat.js'),
+          isFalse);
+    });
+
+    test('ext 变更指纹失效（旧版指纹不含 ext 会误认）', () {
+      final fp = NodeEngineChoice.fingerprintOf('http://x/cat.js', 'ext1');
+      final table = {'cat1\n$fp': fp};
+      expect(
+          NodeEngineChoice.matches(table, 'cat1', 'http://x/cat.js', 'ext2'),
+          isFalse);
+      expect(NodeEngineChoice.matches(table, 'cat1', 'http://x/cat.js'),
+          isFalse);
+    });
+
+    test('同名源跨接口两份记忆并存不覆盖', () {
+      final fpA = NodeEngineChoice.fingerprintOf('http://a/cat.js');
+      final fpB = NodeEngineChoice.fingerprintOf('http://b/cat.js');
+      final table = {'cat1\n$fpA': fpA, 'cat1\n$fpB': fpB};
+      expect(NodeEngineChoice.matches(table, 'cat1', 'http://a/cat.js'),
+          isTrue);
+      expect(NodeEngineChoice.matches(table, 'cat1', 'http://b/cat.js'),
+          isTrue);
+    });
+
+    test('旧版单键条目：ext 为空认、ext 非空不认', () {
+      final legacy =
+          crypto.sha1.convert(utf8.encode('http://x/cat.js')).toString();
+      final table = {'cat1': legacy};
+      expect(NodeEngineChoice.matches(table, 'cat1', 'http://x/cat.js'),
+          isTrue);
+      expect(
+          NodeEngineChoice.matches(table, 'cat1', 'http://x/cat.js', 'ext1'),
           isFalse);
     });
 
     test('本地路径 api 同样按指纹判定', () {
       const api = '/storage/emulated/0/cmplayer pro/spider/js/某源.js';
-      final table = {'local_js_某源': NodeEngineChoice.fingerprintOf(api)};
+      final fp = NodeEngineChoice.fingerprintOf(api);
+      final table = {'local_js_某源\n$fp': fp};
       expect(NodeEngineChoice.matches(table, 'local_js_某源', api), isTrue);
       expect(
         NodeEngineChoice.matches(

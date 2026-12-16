@@ -116,6 +116,21 @@ class LocalMusicService extends GetxService {
   /// 是否已入库（雷达去重与结果页过滤用）
   bool has(String id) => GStorage.musicLocal.containsKey(id);
 
+  /// 文件真被删才可删登记（审计：扫描权限/SD 未挂载删登记）：
+  /// 父目录不存在/列不出（SD 未挂载、权限被收）时 existsSync
+  /// 同样为假，但文件可能还在——一律保留登记，等挂载回来。
+  static bool _confirmedGone(String path) {
+    if (File(path).existsSync()) return false;
+    final parent = Directory(p.dirname(path));
+    if (!parent.existsSync()) return false;
+    try {
+      parent.listSync();
+    } catch (_) {
+      return false;
+    }
+    return true;
+  }
+
   /// v2 对账扫描（升级篇 §9.6）：①盒权威——存量逐条 existsSync 剔除失效
   /// （雷达轨与下载轨一视同仁）；②主目录浅扫（不递归）补录新文件，同目录
   /// 同名 .lrc 随轨读入（验收清单 4）。返回 (剔除数, 补录数)。
@@ -131,7 +146,7 @@ class LocalMusicService extends GetxService {
       }
       var removed = 0;
       for (final t in List<MusicTrack>.of(tracks)) {
-        if (!File(pathOf(t)).existsSync()) {
+        if (_confirmedGone(pathOf(t))) {
           await GStorage.musicLocal.delete(t.id);
           removed++;
         }
@@ -153,8 +168,11 @@ class LocalMusicService extends GetxService {
         // .part 本就不入白名单，这里兜底删除不堆积）
         for (final e in d.listSync()) {
           if (e is File && e.path.endsWith('.part')) {
+            // 只清陈年残留：在途下载的 .part 是新文件，
+            // 扫描误清会把并发下载写坏（下载完成触发扫描）
             try {
-              e.deleteSync();
+              final age = DateTime.now().difference(e.statSync().modified);
+              if (age > const Duration(hours: 24)) e.deleteSync();
             } catch (_) {}
           }
         }
@@ -293,7 +311,7 @@ class LocalMusicService extends GetxService {
           final path = pathOf(t);
           if (t.isLocal &&
               p.isWithin(folderPath, path) &&
-              !File(path).existsSync()) {
+              _confirmedGone(path)) {
             await GStorage.musicLocal.delete(t.id);
             removed++;
           }

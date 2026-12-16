@@ -205,6 +205,23 @@ class NovelDownloadService extends GetxService {
   String? _runningKey;
   bool _stopped = false;
 
+  /// 任务代次：删除/清空/改目录时 +1，在途下载 await 回来见代次
+  /// 变化即丢弃结果——不写文件、不落盘，防删掉的书复活
+  final Map<String, int> _taskGen = {};
+
+  /// 已删书墓碑：旧 item 对象的迟到 _persist（封面/进度/下载收尾）
+  /// 不得把条目写回书架；明确重新加入（下载/导入/恢复）才清除
+  final Set<String> _deletedKeys = {};
+
+  /// 在途任务完成信号（改目录前等它真正退出，防搬移中写回旧目录）
+  Future<void>? _runningDone;
+
+  int _genOf(String key) => _taskGen[key] ?? 0;
+  void _cancelTask(String key) {
+    _taskGen[key] = _genOf(key) + 1;
+    _queue.remove(key);
+  }
+
   /// 下载速度采样：key → 最近若干章完成时间戳（进度条旁速度/剩余估算）
   final Map<String, List<DateTime>> _speedStamps = {};
 
@@ -223,9 +240,17 @@ class NovelDownloadService extends GetxService {
   static bool get hasCustomDownloadDir =>
       Pref.bookDownloadDir.trim().isNotEmpty;
 
+  /// key → 目录名：正常 key（sha1/local_…）原样；含路径分隔符/
+  /// `..` 的异常 key（坏备份注入）哈希化，绝不穿出下载根目录
+  static String dirNameForKey(String key) =>
+      RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]*$').hasMatch(key)
+          ? key
+          : 'k_${sha1.convert(utf8.encode(key))}';
+
   /// 正文目录：`<下载根目录>/<key>`（每书一文件夹）
   static Directory bookDir(String key) {
-    final dir = Directory(path.join(downloadRootPath, key));
+    final dir =
+        Directory(path.join(downloadRootPath, dirNameForKey(key)));
     if (!dir.existsSync()) dir.createSync(recursive: true);
     return dir;
   }
@@ -253,8 +278,30 @@ class NovelDownloadService extends GetxService {
         ? path.join(appSupportDirPath, 'novels')
         : newRoot.trim();
     if (path.equals(oldRoot, target)) return;
-    for (final key in items.keys) {
-      pause(key);
+    // 新旧目录互为父子会套娃（搬进自己肚子里/把父目录搬走），直接拒
+    final oldNorm = path.normalize(path.absolute(oldRoot));
+    final targetNorm = path.normalize(path.absolute(target));
+    if (path.isWithin(oldNorm, targetNorm) ||
+        path.isWithin(targetNorm, oldNorm)) {
+      throw '新目录不能放在旧下载目录里面，也不能把旧目录包含进去，'
+          '请选一个不相干的文件夹';
+    }
+    // 停队并取消在途：等正在跑的那章真正退出再搬，防它 await
+    // 回来把章节写回旧目录（搬完又冒出旧文件夹/丢章）
+    for (final key in items.keys.toList()) {
+      _cancelTask(key);
+      final item = items[key];
+      if (item != null && item.status == 'downloading') {
+        item.status = 'paused';
+        _persist(item);
+      }
+    }
+    _queue.clear();
+    final running = _runningDone;
+    if (running != null) {
+      try {
+        await running;
+      } catch (_) {}
     }
     final moved = <(Directory, Directory)>[];
     try {
@@ -263,29 +310,44 @@ class NovelDownloadService extends GetxService {
       File(path.join(target, '.cm_write_test'))
         ..writeAsStringSync('1')
         ..deleteSync();
-      final oldDir = Directory(oldRoot);
-      if (oldDir.existsSync()) {
-        for (final e in oldDir.listSync()) {
-          if (e is! Directory) continue;
-          final dest = Directory(path.join(target, path.basename(e.path)));
-          if (dest.existsSync()) {
-            throw '新目录里已有同名文件夹 ${path.basename(e.path)}，未搬动';
-          }
-          try {
-            e.renameSync(dest.path);
-          } catch (_) {
-            // 跨存储 rename 不行就复制后删
-            await _copyTree(e, dest);
-            await e.delete(recursive: true);
-          }
-          moved.add((dest, e));
+      // 只搬书架里每本书自己的文件夹：自选目录里用户放的其它
+      // 文件/文件夹一律不动（旧版把根下全部子文件夹都搬走）
+      for (final key in items.keys) {
+        final src = Directory(path.join(oldRoot, dirNameForKey(key)));
+        if (!src.existsSync()) continue;
+        final dest =
+            Directory(path.join(target, dirNameForKey(key)));
+        if (dest.existsSync()) {
+          throw '新目录里已有同名文件夹 ${dirNameForKey(key)}，未搬动';
         }
+        try {
+          src.renameSync(dest.path);
+        } catch (_) {
+          // 跨存储 rename 不行就复制后删；复制中途失败清掉半成品
+          try {
+            await _copyTree(src, dest);
+          } catch (_) {
+            try {
+              if (dest.existsSync()) {
+                await dest.delete(recursive: true);
+              }
+            } catch (_) {}
+            rethrow;
+          }
+          await src.delete(recursive: true);
+        }
+        moved.add((dest, src));
       }
     } catch (err) {
       for (final (dest, back) in moved.reversed) {
         try {
           if (dest.existsSync() && !back.existsSync()) {
-            dest.renameSync(back.path);
+            try {
+              dest.renameSync(back.path);
+            } catch (_) {
+              await _copyTree(dest, back);
+              await dest.delete(recursive: true);
+            }
           }
         } catch (_) {}
       }
@@ -464,6 +526,7 @@ class NovelDownloadService extends GetxService {
   }
 
   void _persist(NovelShelfItem item) {
+    if (_deletedKeys.contains(item.key)) return; // 已删不复活
     GStorage.novelShelf.put(item.key, item.toJson());
     items[item.key] = item;
     items.refresh();
@@ -488,6 +551,7 @@ class NovelDownloadService extends GetxService {
     List<int>? indices,
   }) async {
     final key = shelfKey(tuple.key, vodId);
+    _deletedKeys.remove(key); // 明确重新下载，清墓碑
     final prev = items[key]?.chapterStatus;
     final item = items[key] ??
         NovelShelfItem(
@@ -528,7 +592,9 @@ class NovelDownloadService extends GetxService {
     item.status = 'paused';
     _persist(item);
     _queue.remove(key);
-    if (_runningKey == key) _runningKey = null; // 循环检测到即退出
+    // 不清 _runningKey：正在 await 的那章还没退出，清了队列会
+    // 立刻放行下一本并发跑（旧版并发 bug）；循环见 paused 自行
+    // 退出后由 _runTask 收尾清 running 并 pump 下一本
   }
 
   void resume(String key) {
@@ -554,29 +620,44 @@ class NovelDownloadService extends GetxService {
     _enqueue(key);
   }
 
-  /// 清空书架：停队 + 删全部记录/正文目录
+  /// 清空书架：停队 + 删全部记录，只删每本书自己的文件夹——
+  /// 自选下载目录里用户放的其它文件一律不动（旧版递归删整个根）
   Future<void> clearAll() async {
-    for (final key in items.keys.toList()) {
-      pause(key);
+    final keys = items.keys.toList();
+    for (final key in keys) {
+      _cancelTask(key);
+      _deletedKeys.add(key);
     }
+    _queue.clear();
     items.clear();
     await GStorage.novelShelf.clear();
     // 清空语义闭环（G2d）：作废 L1 备份，防「清空后下次启动书架复活」
     BoxBackups.novelShelf.discard();
     _speedStamps.clear();
-    try {
-      final root = Directory(downloadRootPath);
-      if (root.existsSync()) await root.delete(recursive: true);
-    } catch (_) {}
+    _episodes.clear();
+    _lineFlags.clear();
+    for (final key in keys) {
+      try {
+        final dir =
+            Directory(path.join(downloadRootPath, dirNameForKey(key)));
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      } catch (_) {}
+    }
   }
 
-  /// 删除任务 + 正文文件
+  /// 删除任务 + 正文文件：在途下载取消代次，await 回来丢弃结果，
+  /// 不写文件不落盘（防复活）；队列等它真正退出才放行下一本
   Future<void> remove(String key) async {
-    pause(key);
+    _cancelTask(key);
+    _deletedKeys.add(key);
     items.remove(key);
+    _episodes.remove(key);
+    _lineFlags.remove(key);
+    _speedStamps.remove(key);
     await GStorage.novelShelf.delete(key);
     try {
-      final dir = Directory(path.join(downloadRootPath, key));
+      final dir =
+          Directory(path.join(downloadRootPath, dirNameForKey(key)));
       if (dir.existsSync()) await dir.delete(recursive: true);
     } catch (_) {}
   }
@@ -646,8 +727,13 @@ class NovelDownloadService extends GetxService {
     }
   }
 
-  /// 外部服务（书源）写入/更新书架条目
-  void upsertShelfItem(NovelShelfItem item) => _persist(item);
+  /// 外部服务（书源）写入/更新书架条目。[revive]=true 仅用于
+  /// 明确重新加入书架/备份恢复（清墓碑）；封面/改名等迟到更新
+  /// 默认不复活已删的书
+  void upsertShelfItem(NovelShelfItem item, {bool revive = false}) {
+    if (revive) _deletedKeys.remove(item.key);
+    _persist(item);
+  }
 
   /// 章节正文已缓存落盘：逐章状态置 done 并同步 meta
   void markChapterCached(String key, int index) {
@@ -694,6 +780,7 @@ class NovelDownloadService extends GetxService {
     required String sourceKind,
   }) {
     final key = shelfKey(tuple.key, vodId);
+    _deletedKeys.remove(key);
     final existing = items[key];
     if (existing != null) {
       existing.favMark = true;
@@ -757,6 +844,7 @@ class NovelDownloadService extends GetxService {
         : '_${sha1.convert(utf8.encode(localPath)).toString().substring(0, 8)}';
     final key =
         'local_${DateTime.now().microsecondsSinceEpoch}_${chapters.length}$suffix';
+    _deletedKeys.remove(key);
     final item = NovelShelfItem(
       key: key,
       site: const {},
@@ -812,6 +900,7 @@ class NovelDownloadService extends GetxService {
         : '_${sha1.convert(utf8.encode(localPath)).toString().substring(0, 8)}';
     final key =
         'local_${DateTime.now().microsecondsSinceEpoch}_pdf$suffix';
+    _deletedKeys.remove(key);
     final item = NovelShelfItem(
       key: key,
       site: const {},
@@ -953,10 +1042,32 @@ class NovelDownloadService extends GetxService {
   Future<void> _saveLocalCover(
       NovelShelfItem item, List<int> bytes, String ext) async {
     if (!items.containsKey(item.key)) return; // 已删的书不复活
+    if (bytes.length > 8 * 1024 * 1024) return;
     final file = File(path.join(bookDir(item.key).path, 'cover.$ext'));
     await file.writeAsBytes(bytes, flush: true);
     item.vodPic = 'file://${file.path}';
     _persist(item);
+  }
+
+  /// 本地封面文件拷贝落盘：只读文件头验真是图片，
+  /// 不全量 readAsBytes（大文件卡，审计项）。
+  Future<bool> _copyLocalCover(NovelShelfItem item, File source) async {
+    if (!items.containsKey(item.key)) return false;
+    final size = source.lengthSync();
+    if (size < 100 || size > 8 * 1024 * 1024) return false;
+    final raf = await source.open();
+    try {
+      final head = await raf.read(16);
+      final ext = _localImageExt(head);
+      if (ext == null) return false;
+      final file = File(path.join(bookDir(item.key).path, 'cover.$ext'));
+      await source.copy(file.path);
+      item.vodPic = 'file://${file.path}';
+      _persist(item);
+      return true;
+    } finally {
+      await raf.close();
+    }
   }
 
   static String? _localImageExt(List<int> b) {
@@ -1003,13 +1114,12 @@ class NovelDownloadService extends GetxService {
           }
         }
       }
-      // 2) original 资源：封面图导入时已抽进 original/，
-      //    文件名含 cover/封面 优先，否则最大的一张图
+      // 2) original 资源：只认文件名含 cover/封面 的明确封面图，
+      //    不再拿最大图冒充封面（审计项：插图被贴成封面）；
+      //    超 8MB 不读（大文件卡），验头后文件拷贝不全量进内存
       final orig = originalDir(item.key);
       if (orig.existsSync()) {
         File? named;
-        File? biggest;
-        var biggestSize = 0;
         await for (final e in orig.list(recursive: true, followLinks: false)) {
           if (e is! File) continue;
           final lower = e.path.toLowerCase();
@@ -1017,24 +1127,16 @@ class NovelDownloadService extends GetxService {
               .any(lower.endsWith)) {
             continue;
           }
+          if (!lower.contains('cover') && !lower.contains('封面')) {
+            continue;
+          }
           final size = e.lengthSync();
-          if (size < 100) continue;
-          if (lower.contains('cover') || lower.contains('封面')) {
-            named ??= e;
-          }
-          if (size > biggestSize) {
-            biggestSize = size;
-            biggest = e;
-          }
+          if (size < 100 || size > 8 * 1024 * 1024) continue;
+          named ??= e;
+          break;
         }
-        final pick = named ?? biggest;
-        if (pick != null) {
-          final bytes = await pick.readAsBytes();
-          final ext = _localImageExt(bytes);
-          if (ext != null) {
-            await _saveLocalCover(item, bytes, ext);
-            return true;
-          }
+        if (named != null && await _copyLocalCover(item, named)) {
+          return true;
         }
       }
       // 3) 源文件还在：只提取封面 / 同名图片
@@ -1058,12 +1160,10 @@ class NovelDownloadService extends GetxService {
         final base = path.withoutExtension(item.localPath);
         for (final ext in ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp']) {
           final f = File('$base.$ext');
-          if (!f.existsSync() || f.lengthSync() < 100) continue;
-          final bytes = await f.readAsBytes();
-          final realExt = _localImageExt(bytes);
-          if (realExt == null) continue;
-          await _saveLocalCover(item, bytes, realExt);
-          return true;
+          if (!f.existsSync()) continue;
+          final size = f.lengthSync();
+          if (size < 100 || size > 8 * 1024 * 1024) continue;
+          if (await _copyLocalCover(item, f)) return true;
         }
       }
     } catch (e) {
@@ -1099,23 +1199,54 @@ class NovelDownloadService extends GetxService {
       File(path.join(bookDir(key).path, 'bookmarks.json'));
 
   /// 书签：[{chapter, ratio, label, time}]
+  /// 文件损坏时回落 .bak；保存走临时文件+rename 原子替换，
+  /// 损坏的原文件先留 .corrupt 副本，绝不一写清空全部书签
   static List<Map<String, dynamic>> loadBookmarks(String key) {
-    try {
-      final file = _bookmarksFile(key);
-      if (!file.existsSync()) return const [];
-      return [
-        for (final e in JsonUtils.parseList(file.readAsStringSync()) ?? const [])
-          if (e is Map) e.cast<String, dynamic>(),
-      ];
-    } catch (_) {
-      return const [];
+    for (final file in [
+      _bookmarksFile(key),
+      File('${_bookmarksFile(key).path}.bak'),
+    ]) {
+      try {
+        if (!file.existsSync()) continue;
+        final raw = file.readAsStringSync();
+        if (raw.trim().isEmpty) continue;
+        final list = JsonUtils.parseList(raw);
+        if (list == null) continue; // 损坏：试备份
+        return [
+          for (final e in list)
+            if (e is Map) e.cast<String, dynamic>(),
+        ];
+      } catch (_) {}
     }
+    return const [];
   }
 
   static Future<void> saveBookmarks(
       String key, List<Map<String, dynamic>> marks) async {
-    await _bookmarksFile(key)
-        .writeAsString(jsonEncode(marks), flush: true);
+    final file = _bookmarksFile(key);
+    await writeJsonListAtomic(file, jsonEncode(marks));
+  }
+
+  /// JSON 列表文件原子写（书签/划线共用）：旧文件可解析时先
+  /// 备份 .bak，损坏时留 .corrupt 副本供找回，再 tmp+rename
+  static Future<void> writeJsonListAtomic(
+      File file, String content) async {
+    try {
+      if (file.existsSync()) {
+        final raw = file.readAsStringSync();
+        if (raw.trim().isNotEmpty) {
+          if (JsonUtils.parseList(raw) != null) {
+            await file.copy('${file.path}.bak');
+          } else {
+            await file.copy(
+                '${file.path}.corrupt.${DateTime.now().millisecondsSinceEpoch}');
+          }
+        }
+      }
+    } catch (_) {}
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(content, flush: true);
+    await tmp.rename(file.path);
   }
 
   /// PDF 阅读进度回填：总页数 + 当前页（书架副标/续读共用字段）
@@ -1165,13 +1296,18 @@ class NovelDownloadService extends GetxService {
   /// 正文目录磁盘占用（字节；存储统计弹层用）
   static Future<int> shelfDiskUsage() async {
     var total = 0;
-    final root = Directory(downloadRootPath);
-    if (!root.existsSync()) return 0;
-    try {
-      await for (final entity in root.list(recursive: true, followLinks: false)) {
-        if (entity is File) total += entity.lengthSync();
-      }
-    } catch (_) {}
+    // 只算书架每本书的文件夹，自选目录里用户的其它文件不算书籍占用
+    for (final key in to.items.keys) {
+      final dir =
+          Directory(path.join(downloadRootPath, dirNameForKey(key)));
+      if (!dir.existsSync()) continue;
+      try {
+        await for (final entity
+            in dir.list(recursive: true, followLinks: false)) {
+          if (entity is File) total += entity.lengthSync();
+        }
+      } catch (_) {}
+    }
     return total;
   }
 
@@ -1202,7 +1338,8 @@ class NovelDownloadService extends GetxService {
   void _pump() {
     if (_runningKey != null || _queue.isEmpty || _stopped) return;
     _runningKey = _queue.removeAt(0);
-    unawaited(_runTask(_runningKey!));
+    _runningDone = _runTask(_runningKey!, _genOf(_runningKey!));
+    unawaited(_runningDone);
   }
 
   /// app 重启后恢复中断任务：重新 detail 拉章节表（§5.2 断点续传）
@@ -1217,6 +1354,10 @@ class NovelDownloadService extends GetxService {
             ? vod!.lines[item.lineIndex.clamp(0, vod.lines.length - 1)]
             : null;
         if (line == null || line.episodes.isEmpty) throw '章节表为空';
+        if (_deletedKeys.contains(item.key) ||
+            !items.containsKey(item.key)) {
+          continue; // 恢复期间被删，不再入队复活
+        }
         _episodes[item.key] = line.episodes;
         _lineFlags[item.key] = line.name;
         _enqueue(item.key);
@@ -1229,23 +1370,26 @@ class NovelDownloadService extends GetxService {
   }
 
   Future<void> _writeStatus(String key, NovelShelfItem item) async {
+    if (_deletedKeys.contains(key)) return;
     final names = loadChapterNames(key);
     if (names.isNotEmpty) {
       await writeChapterMeta(key, names, item.chapterStatus);
     }
   }
 
-  Future<void> _runTask(String key) async {
+  Future<void> _runTask(String key, int gen) async {
     final item = items[key];
-    if (item == null) {
-      _runningKey = null;
+    if (item == null || gen != _genOf(key)) {
+      if (_runningKey == key) _runningKey = null;
       _pump();
       return;
     }
     final episodes = _episodes[key];
     var retries = 0;
     // 逐章推进：失败章标记后**跳过继续**（不 break），收尾统一派生任务状态
-    while (items[key]?.status == 'downloading' && _runningKey == key) {
+    while (gen == _genOf(key) &&
+        items[key]?.status == 'downloading' &&
+        _runningKey == key) {
       final idx = _nextPending(item);
       if (idx == null || episodes == null || idx >= episodes.length) {
         item.status = deriveTaskStatus(item.chapterStatus);
@@ -1276,6 +1420,8 @@ class NovelDownloadService extends GetxService {
           httpFallback: const Duration(seconds: 30),
           unlimitedCap: const Duration(seconds: 120),
         );
+        // 在途期间被删/清空/改目录取消：结果丢弃，不写文件
+        if (gen != _genOf(key) || _deletedKeys.contains(key)) break;
         if (result.type != PlayType.novel) {
           throw '第 ${idx + 1} 章非小说内容';
         }
@@ -1293,6 +1439,7 @@ class NovelDownloadService extends GetxService {
         debugPrint('[DSDEBUG] shelf download ch$idx failed: $e');
         retries++;
       }
+      if (gen != _genOf(key) || _deletedKeys.contains(key)) break;
       if (retries >= 2) {
         // 重试耗尽：标记失败章并跳过继续（队列不被坏章卡死）
         _markChapter(item, idx, ChapterStatus.failed);
@@ -1300,7 +1447,7 @@ class NovelDownloadService extends GetxService {
         retries = 0;
       }
     }
-    _runningKey = null;
+    if (_runningKey == key) _runningKey = null;
     _pump();
   }
 

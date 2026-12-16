@@ -110,6 +110,13 @@ class MusicMediaHandler extends mas.BaseAudioHandler with mas.SeekHandler {
         mas.MediaControl.skipToNext,
         mas.MediaControl.stop,
       ],
+      // 紧凑通知只露前三键：上一首/播放暂停/下一首
+      // （审计：通知栏上一首不出现——不声明紧凑下标时
+      // 部分机型只露播放/下一首/关闭）
+      androidCompactActionIndices: const [0, 1, 2],
+      queueIndex: MusicController.to.index.value >= 0
+          ? MusicController.to.index.value
+          : null,
       // 锁屏/耳机/蓝牙动作全集：只声明 seek 时部分机型锁屏
       // 只出进度条不出上下首
       systemActions: const {

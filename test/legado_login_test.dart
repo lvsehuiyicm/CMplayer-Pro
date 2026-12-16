@@ -58,6 +58,38 @@ void main() {
     expect(LegadoLoginService.loginInfo(s)['账号'], 'a');
   });
 
+  test('真值判定与浏览器基线：访客 cookie 不算登录', () {
+    expect(LegadoLoginService.isTruthyResult(true), isTrue);
+    expect(LegadoLoginService.isTruthyResult('ok'), isTrue);
+    expect(LegadoLoginService.isTruthyResult({'code': 200}), isTrue);
+    expect(LegadoLoginService.isTruthyResult(false), isFalse);
+    expect(LegadoLoginService.isTruthyResult(''), isFalse);
+    expect(LegadoLoginService.isTruthyResult('<html>请登录</html>'), isFalse);
+    final s = source({'loginUrl': 'https://example.com/login'});
+    // 与打开前基线相同（访客 cookie）不标已登录
+    expect(
+      LegadoLoginService.saveWebCookies(
+        s,
+        'https://example.com/login',
+        'sid=guest',
+        baseline: const {'sid': 'guest'},
+      ),
+      isFalse,
+    );
+    expect(LegadoLoginService.hasLoginState(s), isFalse);
+    // 新增/变化才标
+    expect(
+      LegadoLoginService.saveWebCookies(
+        s,
+        'https://example.com/login',
+        'sid=real',
+        baseline: const {'sid': 'guest'},
+      ),
+      isTrue,
+    );
+    expect(LegadoLoginService.hasLoginState(s), isTrue);
+  });
+
   test('验证码图片地址从脚本字面量取', () {
     final s = source({
       'loginUrl': "function login() { java.getVerificationCode('/captcha.png'); }",

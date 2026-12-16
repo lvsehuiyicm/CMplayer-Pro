@@ -6,6 +6,7 @@ import 'package:ds_player/pages/reader/widgets/reader_extras_sheet.dart';
 import 'package:ds_player/services/book/reader_extras_service.dart';
 import 'package:ds_player/services/media/novel_download_service.dart';
 import 'package:ds_player/utils/app_colors.dart';
+
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -33,6 +34,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   /// 目录里只剩跳页——如实不装有）
   List<({String title, int page})> _outline = const [];
   Timer? _autoTimer;
+  int? _dragPage;
   bool _autoPage = false;
   double _autoSpeed = 50;
 
@@ -379,6 +381,24 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
             onPressed: () => unawaited(_addBookmark()),
           ),
           IconButton(
+            icon: const Icon(Icons.bookmarks_outlined),
+            tooltip: '书签列表',
+            onPressed: () => unawaited(showBookmarksSheet(
+              context,
+              bookKey: widget.item.key,
+              unit: '页',
+              onJump: (chapter, ratio) {
+                final c = _controller;
+                if (c == null || _totalPages <= 0) return;
+                unawaited(c.animateToPage(
+                  pageNumber: (chapter + 1).clamp(1, _totalPages),
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeOut,
+                ));
+              },
+            )),
+          ),
+          IconButton(
             icon: const Icon(Icons.note_add_outlined),
             tooltip: '写笔记',
             onPressed: () => unawaited(_addNote()),
@@ -453,12 +473,18 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                 child: Slider(
                   value: _totalPages <= 1
                       ? 0
-                      : (_page - 1) / (_totalPages - 1),
+                      : ((_dragPage ?? _page) - 1) / (_totalPages - 1),
+                  // 拖动只更新显示，松手才跳页（逐页 animate 会卡）
                   onChanged: _totalPages <= 1
+                      ? null
+                      : (v) => setState(() => _dragPage =
+                          (v * (_totalPages - 1)).round() + 1),
+                  onChangeEnd: _totalPages <= 1
                       ? null
                       : (v) {
                           final target =
                               (v * (_totalPages - 1)).round() + 1;
+                          setState(() => _dragPage = null);
                           if (target != _page) {
                             unawaited(controller.animateToPage(
                               pageNumber: target,

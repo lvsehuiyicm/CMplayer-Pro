@@ -104,6 +104,21 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   /// 只对队列传 shuffle:false、不清全局随机位，点过一次「随机」后
   /// 全局位持久粘住，播放页永远显示随机播放（2026-12-14 xu 实锤
   /// 「只能随机播放」）。「随机」= 随机播放 + 随机位起播。
+  /// 本地当前显示列表（搜索过滤后）：播放全部与点播队列
+  /// 都按这个口径（审计：本地搜索与播放全部口径不一致——
+  /// 搜出 3 首点播放全部却播全部本地歌）
+  List<MusicTrack> _localShown() {
+    final tracks = LocalMusicService.to.tracks;
+    final q = _localQuery.value.trim().toLowerCase();
+    if (q.isEmpty) return List<MusicTrack>.of(tracks);
+    return tracks
+        .where((t) =>
+            t.title.toLowerCase().contains(q) ||
+            t.artist.toLowerCase().contains(q) ||
+            t.url.toLowerCase().contains(q))
+        .toList();
+  }
+
   Future<void> _playAll({bool shuffle = false}) async {
     final c = MusicController.to;
     // 「随机」是开关：已在随机播放时再点 = 退出随机回顺序播放，
@@ -117,15 +132,23 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     if (_tab.value == 2) {
       final entries = MusicUserLibraryService.to.history;
       if (entries.isEmpty) return;
+      // 历史首曲解析失败时恢复原方式（播放失败不改全局方式）；
+      // _playHistory 内部已 toast，这里靠返回值判断成败
+      final prevMode = c.mode.value;
+      final prevShuffle = c.shuffle.value;
+      final bool ok;
       if (shuffle) {
         c.setShuffle(true, remind: false);
-        await _playHistory(Random().nextInt(entries.length));
+        ok = await _playHistory(Random().nextInt(entries.length));
       } else {
         c.selectMode(PlayRepeatMode.sequence, remind: false);
-        await _playHistory(0);
+        ok = await _playHistory(0);
+      }
+      if (!ok) {
+        c.selectPlayMode(prevMode, shuffle: prevShuffle, remind: false);
       }
     } else if (_tab.value == 1) {
-      final tracks = List<MusicTrack>.of(LocalMusicService.to.tracks);
+      final tracks = _localShown();
       if (tracks.isEmpty) return;
       // 立刻报正在播放哪首（起播前）：首曲已在播也要看得出点了
       SmartDialog.showToast(
@@ -379,10 +402,12 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 
   /// 历史整列入队播放：洛雪轨占位懒解析（点中曲先实解析，
   /// 失败当场报错），本地/收藏轨原样入队
-  Future<void> _playHistory(int index) async {
+  Future<bool> _playHistory(int index) async {
     final entries = List<MusicHistoryEntry>.of(
         MusicUserLibraryService.to.history);
-    if (entries.isEmpty || index < 0 || index >= entries.length) return;
+    if (entries.isEmpty || index < 0 || index >= entries.length) {
+      return false;
+    }
     try {
       final tapped = entries[index];
       MusicTrack? resolvedTrack;
@@ -403,8 +428,10 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       ];
       await MusicController.to.openFromTracks(tracks, startIndex: index);
       SmartDialog.showToast('正在播放：${tapped.title}');
+      return true;
     } catch (e) {
       SmartDialog.showToast('$e');
+      return false;
     }
   }
 
@@ -598,14 +625,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         );
       }
       final q = _localQuery.value.trim().toLowerCase();
-      final shown = q.isEmpty
-          ? tracks
-          : tracks
-              .where((t) =>
-                  t.title.toLowerCase().contains(q) ||
-                  t.artist.toLowerCase().contains(q) ||
-                  t.url.toLowerCase().contains(q))
-              .toList();
+      final shown = _localShown();
       return Column(
         children: [
           Padding(
@@ -793,10 +813,13 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           size: 26,
           color: isCur ? AppColors.primary : AppColors.text2,
         ),
-        onPressed: () => MusicController.to.openFromTracks(
-          List<MusicTrack>.of(LocalMusicService.to.tracks),
-          startIndex: LocalMusicService.to.tracks.indexOf(t),
-        ),
+        onPressed: () {
+          final shown = _localShown();
+          MusicController.to.openFromTracks(
+            shown,
+            startIndex: shown.indexOf(t),
+          );
+        },
       ),
     );
   }

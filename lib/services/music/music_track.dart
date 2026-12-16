@@ -231,6 +231,38 @@ class MusicTrack {
         lxQuality: lxQuality,
       );
 
+  /// 只换歌词的副本（歌词后台回填用）：dead/broken/pending
+  /// 原样保留——旧回填走 resolved() 会把已置灰/失效轨复活、
+  /// 把占位轨误标已解析（审计：歌词回填误改）
+  MusicTrack copyWithLrc(String lrc) => MusicTrack(
+        id: id,
+        url: url,
+        headers: headers,
+        title: title,
+        artist: artist,
+        cover: cover,
+        durationMs: durationMs,
+        vodKey: vodKey,
+        episodeIndex: episodeIndex,
+        audioExt: audioExt,
+        addedAt: addedAt,
+        pending: pending,
+        dead: dead,
+        broken: broken,
+        siteKey: siteKey,
+        siteName: siteName,
+        siteApi: siteApi,
+        siteExt: siteExt,
+        vodName: vodName,
+        resolveUrl: resolveUrl,
+        lineName: lineName,
+        mergeVodId: mergeVodId,
+        sourceType: sourceType,
+        lrc: lrc,
+        lxInfo: lxInfo,
+        lxQuality: lxQuality,
+      );
+
   /// 懒解析产物非音频 → 置灰副本（自动跳过）
   MusicTrack get asDead => MusicTrack(
         id: id,

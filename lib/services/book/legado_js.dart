@@ -42,7 +42,6 @@ import 'package:flutter/services.dart' show rootBundle;
 /// 复查，调用方已退出/取消的排队打开直接丢弃。
 abstract final class LegadoJs {
   static const _marker = '__LEGADO_RESULT__';
-  static const _softTimeout = Duration(seconds: 40);
 
   /// 真 Web 请求（无头渲染/可见浏览器）单次求值上限：超过
   /// 的请求给空正文让脚本自己判空继续，不再整段抛错把
@@ -75,6 +74,7 @@ abstract final class LegadoJs {
     required Object? content,
     bool interactive = true,
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
     void Function(List<Map<String, Object?>> opens)? onOpenRequests,
     bool headerEval = false,
   }) {
@@ -86,6 +86,7 @@ abstract final class LegadoJs {
           ctx: ctx,
           interactive: interactive && !headerEval,
           isCancelled: isCancelled,
+          cancelToken: cancelToken,
           onOpenRequests: onOpenRequests,
           headerEval: headerEval,
         );
@@ -99,10 +100,15 @@ abstract final class LegadoJs {
     required RuleContext ctx,
     required bool interactive,
     required bool Function()? isCancelled,
+    required LegadoWebViewCancelToken? cancelToken,
     required void Function(List<Map<String, Object?>> opens)?
         onOpenRequests,
     required bool headerEval,
   }) async {
+    bool cancelled() =>
+        (cancelToken?.isCancelled ?? false) ||
+        (isCancelled?.call() ?? false);
+    if (cancelled()) throw LegadoException('已取消');
     // java.getString("规则") / java.getElements("规则") /
     // java.getElement("规则") 字面量预求值：同步 JS 里回调不了
     // Dart，先在 Dart 侧算好注入缓存表。三类结果分表存，
@@ -199,6 +205,7 @@ abstract final class LegadoJs {
     final webCache = <Map<String, Object?>>[];
     var realWebRequests = 0;
     for (var round = 0; ; round++) {
+      if (cancelled()) throw LegadoException('已取消');
       // 每轮刷新快照：上一轮渲染收的 cookie、脚本写的变量，
       // 这一轮注入时都要在场
       final sentVarKeys = storeVars.keys.toSet();
@@ -230,9 +237,10 @@ abstract final class LegadoJs {
 
       final Map? res;
       try {
-        res = await QjsRunnerPool.instance
-            .evalScript(buf.toString())
-            .timeout(_softTimeout);
+        // 不套 .timeout 放弃等待：底层 eval 还在跑时调用方
+        // 先走会让并发超设计、取消后副作用继续。池内
+        // evalScript 自带 60s 强杀超时，等它真结束。
+        res = await QjsRunnerPool.instance.evalScript(buf.toString());
       } on TimeoutException {
         throw LegadoException('书源脚本执行超时');
       } on QjsException catch (e) {
@@ -297,6 +305,7 @@ abstract final class LegadoJs {
             baseUrl: ctx.baseUrl,
             interactive: interactive,
             isCancelled: isCancelled,
+            cancelToken: cancelToken,
           );
           entry['fp'] = req['fp']?.toString() ?? '';
         }
@@ -322,8 +331,7 @@ abstract final class LegadoJs {
       // 播放页（校验判据/正文空不报失败靠它）。
       final opens = payload['openRequests'];
       if (opens is List && opens.isNotEmpty) {
-        final cancelled = isCancelled?.call() ?? false;
-        final willOpen = interactive && !cancelled;
+        final willOpen = interactive && !cancelled();
         final normalized = <Map<String, Object?>>[
           for (final item in opens)
             if (item is Map &&
@@ -342,6 +350,7 @@ abstract final class LegadoJs {
               source,
               normalized,
               isCancelled: isCancelled,
+              cancelToken: cancelToken,
             ));
           }
         }
@@ -406,13 +415,24 @@ abstract final class LegadoJs {
       ...LegadoStateStore.loginHeaders(source.key),
       ...extra,
     };
-    if (!headers.keys.any((k) => k.toLowerCase() == 'cookie')) {
-      final cookie = LegadoStateStore.cookieForUrl(
-        source.key,
-        url,
-        jarEnabled: source.cookieJar,
+    final cookie = LegadoStateStore.cookieForUrl(
+      source.key,
+      url,
+      jarEnabled: source.cookieJar,
+    );
+    if (cookie.isNotEmpty) {
+      String? staticKey;
+      for (final k in headers.keys) {
+        if (k.toLowerCase() == 'cookie') staticKey = k;
+      }
+      final merged = LegadoStateStore.mergeCookieHeader(
+        staticKey == null ? '' : headers[staticKey]!,
+        cookie,
       );
-      if (cookie.isNotEmpty) headers['Cookie'] = cookie;
+      if (staticKey != null && staticKey != 'Cookie') {
+        headers.remove(staticKey);
+      }
+      headers['Cookie'] = merged;
     }
     return headers;
   }
@@ -461,11 +481,15 @@ abstract final class LegadoJs {
     String title = '',
     Map<String, String> headers = const {},
     bool Function()? isCancelled,
+    LegadoWebViewCancelToken? cancelToken,
     String baseUrl = '',
   }) async {
     final (url, option) = _bareUrl(source, rawUrl, baseUrl);
     if (!url.startsWith('http')) return false;
-    if (isCancelled?.call() ?? false) return false;
+    if ((cancelToken?.isCancelled ?? false) ||
+        (isCancelled?.call() ?? false)) {
+      return false;
+    }
     final key = '${source.key}|$url';
     final now = DateTime.now();
     _recentOpens.removeWhere(
@@ -477,7 +501,12 @@ abstract final class LegadoJs {
       ...headers,
     });
     try {
-      await LegadoWebView.openBrowser(source, url, title: title);
+      await LegadoWebView.openBrowser(
+        source,
+        url,
+        title: title,
+        cancelToken: cancelToken,
+      );
       return true;
     } catch (_) {
       _recentOpens.remove(key);
@@ -495,7 +524,11 @@ abstract final class LegadoJs {
     required String baseUrl,
     required bool interactive,
     required bool Function()? isCancelled,
+    required LegadoWebViewCancelToken? cancelToken,
   }) async {
+    bool cancelled() =>
+        (cancelToken?.isCancelled ?? false) ||
+        (isCancelled?.call() ?? false);
     final kind = req['kind']?.toString() ?? 'webView';
     final (url, option) =
         _bareUrl(source, req['url']?.toString() ?? '', baseUrl);
@@ -506,12 +539,14 @@ abstract final class LegadoJs {
     final script = req['js']?.toString() ??
         (option['webJs'] ?? option['js'])?.toString();
     Future<Map<String, Object?>> renderFallback() async {
+      if (cancelled()) return {'body': '', 'url': url};
       try {
         final (text, finalUrl) = await LegadoWebView.render(
           source,
           url,
           js: script == null || script.isEmpty ? null : script,
           headers: await _requestHeaders(source, url, extraHeaders),
+          cancelToken: cancelToken,
         );
         return {'body': text, 'url': finalUrl};
       } catch (_) {
@@ -520,7 +555,7 @@ abstract final class LegadoJs {
     }
 
     if (kind == 'browser') {
-      if (!interactive || (isCancelled?.call() ?? false)) {
+      if (!interactive || cancelled()) {
         // 批量校验/搜书/换源/补封面逐个弹浏览器会把用户
         // 拦死，抑制后无头渲染拿正文，cookie 照样收进罐
         return renderFallback();
@@ -535,6 +570,7 @@ abstract final class LegadoJs {
           source,
           url,
           title: req['title']?.toString() ?? '',
+          cancelToken: cancelToken,
         );
       } catch (_) {
         body = null;
@@ -562,6 +598,7 @@ abstract final class LegadoJs {
         html: html == null || html.isEmpty ? null : html,
         js: script == null || script.isEmpty ? null : script,
         headers: await _requestHeaders(source, url, extraHeaders),
+        cancelToken: cancelToken,
       );
       return {'body': text, 'url': finalUrl};
     } catch (_) {
@@ -578,15 +615,20 @@ abstract final class LegadoJs {
     LegadoSource source,
     List<Map<String, Object?>> opens, {
     required bool Function()? isCancelled,
+    required LegadoWebViewCancelToken? cancelToken,
   }) async {
     for (final item in opens) {
-      if (isCancelled?.call() ?? false) return;
+      if ((cancelToken?.isCancelled ?? false) ||
+          (isCancelled?.call() ?? false)) {
+        return;
+      }
       await openBrowserOnce(
         source,
         item['url']?.toString() ?? '',
         title: item['title']?.toString() ?? '',
         headers: _headerMap(item['headers']),
         isCancelled: isCancelled,
+        cancelToken: cancelToken,
       );
     }
   }

@@ -2116,7 +2116,11 @@ class SiteController extends GetxController {
 
   /// 当前选源作用域（2.1.15）：文件夹模式 → 文件夹路径；接口模式 →
   /// profile id；「不使用接口」→ none。排序与上次选源都按它分键存。
-  String get _siteScopeKey {
+  String get _siteScopeKey => siteScopeKey;
+
+  /// 当前选源作用域（公开口径）：聚合搜索勾选等按接口分键存的
+  /// 消费方共用同一身份，避免各算各的导致串接口。
+  String get siteScopeKey {
     if (isFolderMode) return 'folder:${activeFolder.value}';
     final p = activeProfile;
     if (p != null) return 'profile:${p.id}';
@@ -2513,12 +2517,8 @@ class SiteController extends GetxController {
       setWebFullscreenDefault(oldKey, false);
       setWebFullscreenDefault(newKey, true);
     }
-    final selected = GStorage.getSearchSiteKeys();
-    if (selected != null && selected.contains(oldKey)) {
-      GStorage.setSearchSiteKeys(
-        [for (final k in selected) k == oldKey ? newKey : k],
-      );
-    }
+    // 搜索勾选按作用域分键：全部作用域的 selected/known 一并跟随
+    GStorage.migrateSearchSiteKey(oldKey, newKey);
     // 源排序与按接口记忆（2.1.15）：改名 key 跟随，否则改名后源掉到
     // 末尾、上次选源记忆失效。扫全部作用域键（改名的源可能在任一接口
     // 的存序/记忆里）；toMap() 是快照，循环内写盘安全。

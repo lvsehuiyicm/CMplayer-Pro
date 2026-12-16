@@ -9,6 +9,7 @@ import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
+import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -31,6 +32,8 @@ class _BookExplorePageState extends State<BookExplorePage> {
   final _errors = RxMap<String, String>();
   final _cache = <String, List<LegadoExploreItem>>{};
   final _searchCtrl = TextEditingController();
+  // 退出页面取消在飞的发现加载，不再退出后弹浏览器
+  final _token = LegadoWebViewCancelToken();
 
   // 发现含全部类型源（漫画/音频/文件/视频行带类型徽标）
   List<LegadoSource> get _explorable =>
@@ -44,6 +47,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
 
   @override
   void dispose() {
+    _token.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -62,7 +66,10 @@ class _BookExplorePageState extends State<BookExplorePage> {
     _loadingKey.value = source.key;
     _errors.remove(source.key);
     try {
-      _cache[source.key] = await LegadoBookService.exploreItems(source);
+      _cache[source.key] = await LegadoBookService.exploreItems(
+        source,
+        cancelToken: _token,
+      );
     } catch (e) {
       _errors[source.key] = '$e';
     } finally {
@@ -184,9 +191,9 @@ class _BookExplorePageState extends State<BookExplorePage> {
         final loaded = LegadoSourceService.to.loaded.value;
         final query = _query.value.trim().toLowerCase();
         final expanded = _expandedKey.value;
-        // 同步段读 Rx 完成，列表构建用局部变量
-        final loadingKey = _loadingKey.value;
-        final errorCount = _errors.length;
+        // 同步段读 Rx 完成依赖注册（展开体读 loading/errors）
+        _loadingKey.value;
+        _errors.length;
         final all = _explorable;
         if (loaded && all.isEmpty) {
           return NoBookSourceHint(
@@ -261,7 +268,8 @@ class _BookExplorePageState extends State<BookExplorePage> {
                       ),
                     )
                   : ListView.builder(
-                      key: ValueKey('$expanded-$loadingKey-$errorCount'),
+                      // 不带随展开/加载变的 key：换 key 整表重建
+                      // 滚动跳顶（审计项）
                       itemCount: sources.length,
                       itemBuilder: (_, i) {
                         final source = sources[i];
@@ -335,11 +343,18 @@ class _BookExploreListPageState extends State<BookExploreListPage> {
   final _error = ''.obs;
   int _page = 1;
   bool _hasMore = false;
+  final _token = LegadoWebViewCancelToken();
 
   @override
   void initState() {
     super.initState();
     unawaited(_loadPage());
+  }
+
+  @override
+  void dispose() {
+    _token.cancel();
+    super.dispose();
   }
 
   Future<void> _loadPage({bool more = false}) async {
@@ -352,12 +367,27 @@ class _BookExploreListPageState extends State<BookExploreListPage> {
         widget.source,
         widget.item,
         page: page,
+        cancelToken: _token,
       );
       _page = page;
-      _hasMore = books.isNotEmpty;
       if (more) {
-        _books.addAll(books);
+        // 分页去重：同书地址/同名作者不重复进列，
+        // 整页无新增视为到底（审计项）
+        final seen = {
+          for (final b in _books)
+            b.bookUrl.isEmpty ? '${b.name}|${b.author}' : b.bookUrl,
+        };
+        final fresh = [
+          for (final b in books)
+            if (seen.add(
+              b.bookUrl.isEmpty ? '${b.name}|${b.author}' : b.bookUrl,
+            ))
+              b,
+        ];
+        _hasMore = fresh.isNotEmpty;
+        _books.addAll(fresh);
       } else {
+        _hasMore = books.isNotEmpty;
         _books.assignAll(books);
       }
       _books.refresh();
