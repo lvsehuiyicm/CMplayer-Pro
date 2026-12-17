@@ -36,7 +36,7 @@ class _BookMinePageState extends State<BookMinePage> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('存储占用'),
+        title: const Text('存储占用', style: TextStyle(fontSize: 25)),
         content: SizedBox(
           width: 280,
           child: FutureBuilder<(int, int)>(
@@ -67,7 +67,7 @@ class _BookMinePageState extends State<BookMinePage> {
                   const SizedBox(height: 10),
                   TextButton.icon(
                     icon: const Icon(Icons.cleaning_services, size: 18),
-                    label: const Text('清理图片缓存'),
+                    label: const Text('清理图片缓存', style: TextStyle(fontSize: 15)),
                     onPressed: () async {
                       await T4ImageCache.clear();
                       SmartDialog.showToast('图片缓存已清理');
@@ -80,7 +80,7 @@ class _BookMinePageState extends State<BookMinePage> {
           ),
         ),
         actions: [
-          TextButton(onPressed: Get.back, child: const Text('关闭')),
+          TextButton(onPressed: Get.back, child: const Text('关闭', style: TextStyle(fontSize: 15))),
         ],
       ),
     );
@@ -90,11 +90,11 @@ class _BookMinePageState extends State<BookMinePage> {
     padding: const EdgeInsets.symmetric(vertical: 3),
     child: Row(
       children: [
-        Text(label, style: const TextStyle(fontSize: 13)),
+        Text(label, style: const TextStyle(fontSize: 14)),
         const Spacer(),
         Text(
           formatBytes(bytes),
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
       ],
     ),
@@ -113,6 +113,8 @@ class _BookMinePageState extends State<BookMinePage> {
         return ListView(
           children: [
             ListTile(
+              titleTextStyle: const TextStyle(fontSize: 17),
+              subtitleTextStyle: const TextStyle(fontSize: 15),
               leading: const Icon(Icons.library_books_outlined),
               title: const Text('书源管理'),
               subtitle: Text(sourceCount == 0
@@ -124,6 +126,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
+              titleTextStyle: const TextStyle(fontSize: 17),
+              subtitleTextStyle: const TextStyle(fontSize: 15),
               leading: const Icon(Icons.download_outlined),
               title: const Text('下载管理'),
               trailing: const Icon(Icons.chevron_right),
@@ -134,6 +138,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
+              titleTextStyle: const TextStyle(fontSize: 17),
+              subtitleTextStyle: const TextStyle(fontSize: 15),
               leading: const Icon(Icons.palette_outlined),
               title: const Text('主题设置'),
               subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调'),
@@ -142,6 +148,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
+              titleTextStyle: const TextStyle(fontSize: 17),
+              subtitleTextStyle: const TextStyle(fontSize: 15),
               leading: const Icon(Icons.backup_outlined),
               title: const Text('备份与恢复'),
               subtitle: const Text('书架/进度/书签/书源/设置导出与恢复'),
@@ -150,6 +158,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
+              titleTextStyle: const TextStyle(fontSize: 17),
+              subtitleTextStyle: const TextStyle(fontSize: 15),
               leading: const Icon(Icons.storage_outlined),
               title: const Text('存储占用'),
               trailing: const Icon(Icons.chevron_right),
