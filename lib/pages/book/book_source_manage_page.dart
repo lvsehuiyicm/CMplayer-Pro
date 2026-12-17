@@ -441,7 +441,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               // 包名原样显示、字小一点尽量一行放全
-              style: TextStyle(fontSize: openPack == null ? 22 : 16),
+              style: TextStyle(fontSize: openPack == null ? 22 : 14),
             ),
             actions: [
               PopupMenuButton<String>(
@@ -491,27 +491,27 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                     const PopupMenuItem(
                       value: 'enablePackSources',
                       child: Text('启用本包全部源',
-                          style: TextStyle(fontSize: 16)),
+                          style: TextStyle(fontSize: 14)),
                     ),
                     const PopupMenuItem(
                       value: 'disablePackSources',
                       child: Text('停用本包全部源',
-                          style: TextStyle(fontSize: 16)),
+                          style: TextStyle(fontSize: 14)),
                     ),
                     const PopupMenuItem(
                       value: 'enableGroup',
                       child: Text('启用当前分组',
-                          style: TextStyle(fontSize: 16)),
+                          style: TextStyle(fontSize: 14)),
                     ),
                     const PopupMenuItem(
                       value: 'disableGroup',
                       child: Text('停用当前分组',
-                          style: TextStyle(fontSize: 16)),
+                          style: TextStyle(fontSize: 14)),
                     ),
                     const PopupMenuItem(
                       value: 'renamePack',
                       child: Text('改包名字',
-                          style: TextStyle(fontSize: 16)),
+                          style: TextStyle(fontSize: 14)),
                     ),
                   ],
                 ],
@@ -730,7 +730,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
             icon: const Icon(Icons.chevron_left, size: 20),
             label: const Text(
               '返回书源包',
-              style: TextStyle(fontSize: 17),
+              style: TextStyle(fontSize: 14),
             ),
           ),
         ),
@@ -738,10 +738,10 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
           child: ClearableTextField(
             controller: _filter,
-            style: const TextStyle(fontSize: 18),
+            style: const TextStyle(fontSize: 15),
             decoration: const InputDecoration(
               hintText: '搜索这个包里的书源',
-              hintStyle: TextStyle(fontSize: 18),
+              hintStyle: TextStyle(fontSize: 15),
               prefixIcon: Icon(Icons.search, size: 20),
             ),
             onChanged: (v) {
@@ -756,7 +756,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
             '本包共 ${pack.total} 个书源，启用 ${pack.enabledCount} 个'
             '${pack.packEnabled ? '' : '（整包已停用）'}'
             ' · 长按书源可多选删除',
-            style: TextStyle(fontSize: 14, color: BookTheme.text3),
+            style: TextStyle(fontSize: 13, color: BookTheme.text3),
           ),
         ),
         if (selecting)
@@ -770,7 +770,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                   onPressed: _exitSelecting,
                 ),
                 Text('已选 $selectedCount 个',
-                    style: const TextStyle(fontSize: 16)),
+                    style: const TextStyle(fontSize: 14)),
                 const Spacer(),
                 TextButton(
                   onPressed: () {
@@ -783,7 +783,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                     }
                   },
                   child: const Text('全选',
-                      style: TextStyle(fontSize: 16)),
+                      style: TextStyle(fontSize: 14)),
                 ),
                 TextButton(
                   onPressed: () {
@@ -792,12 +792,12 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                     }
                   },
                   child: const Text('反选',
-                      style: TextStyle(fontSize: 16)),
+                      style: TextStyle(fontSize: 14)),
                 ),
                 TextButton(
                   onPressed: selectedCount == 0 ? null : _removeSelected,
                   child: const Text('删除选中',
-                      style: TextStyle(fontSize: 16)),
+                      style: TextStyle(fontSize: 14)),
                 ),
               ],
             ),
@@ -814,7 +814,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                 if (i == 0) {
                   return ChoiceChip(
                     label: const Text('全部',
-                        style: TextStyle(fontSize: 16)),
+                        style: TextStyle(fontSize: 14)),
                     selected: _type.value == null,
                     onSelected: (_) {
                       _type.value = null;
@@ -831,7 +831,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                   _ => '小说',
                 };
                 return ChoiceChip(
-                  label: Text(label, style: const TextStyle(fontSize: 16)),
+                  label: Text(label, style: const TextStyle(fontSize: 14)),
                   selected: _type.value == t,
                   onSelected: (_) {
                     _type.value = t;
@@ -853,7 +853,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                 if (i == 0) {
                   return ChoiceChip(
                     label: const Text('全部分组',
-                        style: TextStyle(fontSize: 16)),
+                        style: TextStyle(fontSize: 14)),
                     selected: _group.value.isEmpty,
                     onSelected: (_) {
                       _group.value = '';
@@ -863,7 +863,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                 }
                 final g = groups[i - 1];
                 return ChoiceChip(
-                  label: Text(g, style: const TextStyle(fontSize: 16)),
+                  label: Text(g, style: const TextStyle(fontSize: 14)),
                   selected: _group.value == g,
                   onSelected: (_) {
                     _group.value = g;
@@ -879,7 +879,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                   child: Text(
                     '没有符合筛选的书源',
                     style:
-                        TextStyle(fontSize: 16, color: BookTheme.text3),
+                        TextStyle(fontSize: 14, color: BookTheme.text3),
                   ),
                 )
               : ListView.builder(
@@ -902,7 +902,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                         s.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 18),
+                        style: const TextStyle(fontSize: 15),
                       ),
                       subtitle: Text(
                         [
@@ -919,7 +919,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13,
                           color: BookTheme.text3,
                         ),
                       ),
@@ -973,7 +973,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                     ),
                   ),
                   style: OutlinedButton.styleFrom(
-                    textStyle: const TextStyle(fontSize: 17),
+                    textStyle: const TextStyle(fontSize: 14),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
                   icon: const Icon(Icons.fact_check_outlined, size: 20),
@@ -985,7 +985,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                 child: OutlinedButton.icon(
                   onPressed: () => _removePack(pack),
                   style: OutlinedButton.styleFrom(
-                    textStyle: const TextStyle(fontSize: 17),
+                    textStyle: const TextStyle(fontSize: 14),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
                   icon: const Icon(Icons.delete_outline, size: 20),

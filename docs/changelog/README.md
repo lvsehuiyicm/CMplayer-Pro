@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.59](v0.0.59.md) | 2026-12-17 | **CMplayer Pro 设置页与包内字体调小** | Pro 分支；产物 `cmplayer-pro-0.0.59-arm64.apk` |
 | [v0.0.58](v0.0.58.md) | 2026-12-17 | **CMplayer Pro 书源校验选包** | Pro 分支；产物 `cmplayer-pro-0.0.58-arm64.apk` |
 | [v0.0.57](v0.0.57.md) | 2026-12-17 | **CMplayer Pro 书源管理文案去括号** | Pro 分支；产物 `cmplayer-pro-0.0.57-arm64.apk` |
 | [v0.0.56](v0.0.56.md) | 2026-12-17 | **CMplayer Pro 书籍设置页字体** | Pro 分支；产物 `cmplayer-pro-0.0.56-arm64.apk` |

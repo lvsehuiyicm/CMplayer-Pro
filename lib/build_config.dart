@@ -1,11 +1,11 @@
 abstract final class BuildConfig {
   static const int versionCode = int.fromEnvironment(
     'ds.code',
-    defaultValue: 58,
+    defaultValue: 59,
   );
   static const String versionName = String.fromEnvironment(
     'ds.name',
-    defaultValue: '0.0.58',
+    defaultValue: '0.0.59',
   );
 
   static const int buildTime = int.fromEnvironment('ds.time');
