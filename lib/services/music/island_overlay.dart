@@ -1,13 +1,13 @@
 import 'package:flutter/services.dart';
 
-/// 后台灵动岛原生悬浮窗桥：退后台顶部摄像头旁小圆封面，点按展开大卡片
-/// （封面/歌名歌手/进度/上一首/暂停播放/下一首/收藏），再点收回小圆，
+/// 后台灵动岛原生悬浮窗桥：退后台顶部摄像头处黑胶囊（左小封面右声波），点按展开占满宽度大卡片
+/// （封面/歌名歌手/进度/应用图标/上一首/暂停播放/下一首/收藏/右上角关闭），再点收回胶囊，
 /// 拖动吸附。原生侧 IslandOverlay.kt；全部调用吞异常（桌面
 /// MissingPluginException / 未授权静默——调用方无需判平台）。
 abstract final class IslandOverlay {
   static const _ch = MethodChannel('com.dsplayer/island');
 
-  /// 大卡片控制动作回调（prev/play/next/fav），MusicController 装配
+  /// 大卡片控制动作回调（prev/play/next/fav/close），MusicController 装配
   static void Function(String action)? onAction;
   static bool _handlerReady = false;
 

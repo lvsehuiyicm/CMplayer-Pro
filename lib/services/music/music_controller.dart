@@ -29,11 +29,13 @@ import 'package:ds_player/services/music/music_user_library_service.dart';
 import 'package:ds_player/services/music/music_widget_spec.dart';
 import 'package:ds_player/services/t4/play_resolver.dart';
 import 'package:ds_player/services/t4/t4_client.dart';
+import 'package:ds_player/services/infra/app_shutdown.dart';
 import 'package:ds_player/services/media/traffic_stat.dart';
 import 'package:ds_player/utils/json_utils.dart';
 import 'package:ds_player/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart' show IconData, Icons;
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 
@@ -283,6 +285,10 @@ class MusicController extends GetxService {
           unawaited(playNext());
         case 'fav':
           unawaited(toggleFav().then((_) => updateIslandOverlay()));
+        case 'close':
+          // 大卡片右上角关闭（xu 2026-12-17 纠正）：就是退出应用——
+          // 停音乐、收岛、走 AppShutdown 清算后退出，不是只收岛
+          unawaited(_exitFromIsland());
       }
     };
   }
@@ -1485,36 +1491,116 @@ class MusicController extends GetxService {
   /// 曲目/播放态变化走 [updateIslandOverlay]。
   bool _islandBackgrounded = false;
 
-  void syncIslandOverlay(bool backgrounded) {
-    if (!Platform.isAndroid) return;
-    _islandBackgrounded = backgrounded;
-    // stopped（播完/熔断）不留岛：isActive 只看队列非空，
-    // 播完退后台还会挂个死岛（审计小项：灵动岛）
-    final show = backgrounded && Pref.musicIslandBg && widgetVisible;
-    if (show) {
-      IslandOverlay.show(
-        title: current?.title ?? '音乐播放中',
-        artist: current?.artist ?? '',
-        cover: current?.cover,
-        playing: isPlaying,
-        fav: isCurrentFav,
-        posMs: positionMs.value,
-        durMs: durationMs.value,
-      );
-    } else {
+  /// 暂停自动关闭（xu 2026-12-17 定）：音乐暂停超过一分钟灵动岛自动关闭，
+  /// 恢复播放重新出。[_islandPausedSince] 记暂停起点（前台暂停也计），
+  /// [_islandPauseTimer] 只在后台挂（到点收岛）；进度推送每秒进来不重置计时。
+  DateTime? _islandPausedSince;
+  Timer? _islandPauseTimer;
+  bool _islandPausedHidden = false;
+
+  /// 大卡片右上角 ✕ 退出防重入（连点不重复清算）
+  bool _islandExiting = false;
+
+  /// 大卡片右上角 ✕（xu 2026-12-17 纠正）：退出应用——先收岛，
+  /// AppShutdown 清算链第一步 stopAndClear 停音乐清队列收岛，
+  /// 随后网关/服务/插件全停、快照落盘，再 pop 退出；
+  /// pop 只是退后台进程不死，武装回前台复活（同双击返回退出）。
+  /// 与暂停一分钟自动关闭区别：那个只收岛、音乐与应用都不动。
+  Future<void> _exitFromIsland() async {
+    if (_islandExiting) return;
+    _islandExiting = true;
+    try {
+      _islandPauseTimer?.cancel();
+      _islandPauseTimer = null;
       IslandOverlay.hide();
+      await AppShutdown.run();
+      await SystemNavigator.pop();
+      AppShutdown.armReviveOnResume();
+    } finally {
+      _islandExiting = false;
     }
   }
 
-  /// 后台期间曲目切换/播放暂停跟随岛内容（未显示时原生侧 no-op）
-  void updateIslandOverlay() {
+  bool get _islandActive =>
+      isPlaying || playState.value == MusicPlayState.buffering;
+
+  void syncIslandOverlay(bool backgrounded) {
     if (!Platform.isAndroid) return;
-    if (!Pref.musicIslandBg || !widgetVisible) {
-      // 播完/清队列后收岛，不留 stale 内容
+    _islandBackgrounded = backgrounded;
+    if (!backgrounded) {
+      _islandPauseTimer?.cancel();
+      _islandPauseTimer = null;
       IslandOverlay.hide();
       return;
     }
-    if (!_islandBackgrounded) return; // 前台不挂悬浮岛
+    _presentIsland();
+  }
+
+  /// 后台期间曲目切换/播放暂停跟随岛内容；前台只记暂停起点不挂岛
+  void updateIslandOverlay() {
+    if (!Platform.isAndroid) return;
+    if (!Pref.musicIslandBg || !widgetVisible) {
+      // 播完/清队列/关开关后收岛，不留 stale 内容
+      _islandPauseTimer?.cancel();
+      _islandPauseTimer = null;
+      if (!widgetVisible) {
+        _islandPausedSince = null;
+        _islandPausedHidden = false;
+      }
+      IslandOverlay.hide();
+      return;
+    }
+    if (!_islandBackgrounded) {
+      // 前台不挂悬浮岛，但暂停起点照记：暂停久了再退后台不该再挂一分钟
+      if (_islandActive) {
+        _islandPausedSince = null;
+        _islandPausedHidden = false;
+      } else {
+        _islandPausedSince ??= DateTime.now();
+      }
+      return;
+    }
+    _presentIsland();
+  }
+
+  void _presentIsland() {
+    // ✕ 退出清算中：进度推送/生命周期补拍不许把岛自愈补出
+    if (_islandExiting) {
+      IslandOverlay.hide();
+      return;
+    }
+    // stopped（播完/熔断）不留岛：widgetVisible 已挡
+    if (!Pref.musicIslandBg || !widgetVisible) {
+      IslandOverlay.hide();
+      return;
+    }
+    if (_islandActive) {
+      _islandPausedSince = null;
+      _islandPausedHidden = false;
+      _islandPauseTimer?.cancel();
+      _islandPauseTimer = null;
+    } else {
+      final since = _islandPausedSince ??= DateTime.now();
+      final pausedFor = DateTime.now().difference(since);
+      if (_islandPausedHidden || pausedFor >= const Duration(minutes: 1)) {
+        _islandPausedHidden = true;
+        _islandPauseTimer?.cancel();
+        _islandPauseTimer = null;
+        IslandOverlay.hide();
+        return;
+      }
+      // 到点收岛；已有计时不重置（进度每秒推送进来不能把一分钟越推越远）
+      _islandPauseTimer ??= Timer(
+        const Duration(minutes: 1) - pausedFor,
+        () {
+          _islandPauseTimer = null;
+          if (_islandBackgrounded && !_islandActive) {
+            _islandPausedHidden = true;
+            IslandOverlay.hide();
+          }
+        },
+      );
+    }
     // 后台期间自愈呈现：退后台那一拍漏了（权限刚给/onHide 没到），
     // 曲目或播放态一变就补上，不再整段后台没岛
     IslandOverlay.show(
