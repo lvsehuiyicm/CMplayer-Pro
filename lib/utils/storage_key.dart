@@ -85,6 +85,8 @@ abstract final class SettingBoxKey {
   static const String bookSearchHistory = 'bookSearchHistory';
   /// 书源运行时状态（变量/cache/登录头/cookie 按源落盘，JSON）
   static const String legadoSourceState = 'legadoSourceState';
+  /// 书源校验结果（按包+源身份存可用/原因/时间，JSON）
+  static const String legadoCheckResults = 'legadoCheckResults';
   /// 音乐搜索记录（同上）
   static const String musicSearchHistory = 'musicSearchHistory';
   /// 书籍下载目录（Pro 0.0.31 下载地址管理）：'' = 默认应用目录 novels，

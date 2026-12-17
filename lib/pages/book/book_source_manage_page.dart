@@ -6,6 +6,7 @@ import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_source_check_page.dart';
 import 'package:ds_player/pages/book/book_source_login_page.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
+import 'package:ds_player/pages/book/book_widgets.dart';
 import 'package:ds_player/services/book/legado_login_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
@@ -684,7 +685,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                                           onPressed: () => unawaited(
                                               _renamePack(pack)),
                                         ),
-                                        Switch(
+                                        BookSmallSwitch(
                                           value: pack.packEnabled,
                                           onChanged: (v) => _guard(
                                               _svc.setPackEnabled(
@@ -942,7 +943,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                                       if (mounted) setState(() {});
                                     },
                                   ),
-                                Switch(
+                                BookSmallSwitch(
                                   value: s.enabled,
                                   onChanged: (v) =>
                                       _guard(_svc.setEnabled(s, v)),

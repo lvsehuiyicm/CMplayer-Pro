@@ -113,8 +113,8 @@ class _BookMinePageState extends State<BookMinePage> {
         return ListView(
           children: [
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text2),
+              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
+              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.library_books_outlined, color: BookTheme.text1),
               title: const Text('书源管理'),
               subtitle: Text(sourceCount == 0
@@ -126,8 +126,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text2),
+              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
+              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.download_outlined, color: BookTheme.text1),
               title: const Text('下载管理'),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
@@ -138,8 +138,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text2),
+              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
+              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.palette_outlined, color: BookTheme.text1),
               title: const Text('主题设置'),
               subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调'),
@@ -148,8 +148,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text2),
+              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
+              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.backup_outlined, color: BookTheme.text1),
               title: const Text('备份与恢复'),
               subtitle: const Text('书架/进度/书签/书源/设置导出与恢复'),
@@ -158,8 +158,8 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 14, color: BookTheme.text2),
+              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
+              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.storage_outlined, color: BookTheme.text1),
               title: const Text('存储占用'),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),

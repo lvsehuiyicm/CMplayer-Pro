@@ -3,6 +3,7 @@ import 'dart:io' show Directory, File;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:dio/dio.dart';
+import 'package:ds_player/services/book/legado_check_store.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_state_store.dart';
 import 'package:ds_player/services/book/legado_webview.dart';
@@ -334,6 +335,7 @@ class LegadoSourceService extends GetxService {
         }
         sources.refresh();
         await _persist();
+        LegadoCheckStore.removeKeys(stale.map((s) => s.key));
         for (final s in stale) {
           await _clearLoginState(s);
         }
@@ -468,6 +470,7 @@ class LegadoSourceService extends GetxService {
   Future<void> remove(LegadoSource source) => _mutate(() async {
         sources.removeWhere((s) => s.key == source.key);
         await _persist();
+        LegadoCheckStore.removeKeys([source.key]);
         await _clearLoginState(source);
       });
 
@@ -484,6 +487,7 @@ class LegadoSourceService extends GetxService {
         final removed = before - sources.length;
         if (removed > 0) {
           await _persist();
+          LegadoCheckStore.removeKeys(keys);
           if (clearLogin) {
             for (final t in list) {
               await _clearLoginState(t);
@@ -544,6 +548,7 @@ class LegadoSourceService extends GetxService {
           ..assignAll(list)
           ..refresh();
         await _persist();
+        LegadoCheckStore.pruneTo({for (final s in list) s.key});
         return list.length;
       });
 

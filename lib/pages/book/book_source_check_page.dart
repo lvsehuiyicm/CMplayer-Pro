@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
 import 'package:ds_player/services/book/legado_book_service.dart';
+import 'package:ds_player/services/book/legado_check_store.dart';
 import 'package:ds_player/services/book/legado_content_image.dart';
 import 'package:ds_player/services/book/legado_http.dart';
 import 'package:ds_player/services/book/legado_media.dart';
@@ -70,6 +71,10 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
   // 浏览器），不再靠 .timeout 放弃等待让并发超设计
   LegadoWebViewCancelToken? _runToken;
   bool _finished = false;
+
+  /// 显示的是上次落盘结果（没重测）；点重新校验才真测
+  bool _savedMode = false;
+  int _lastCheckedAtMs = 0;
   int _done = 0;
   int _total = 0;
   final _results = <_CheckResult>[];
@@ -100,7 +105,7 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     _runToken?.cancel();
   }
 
-  Future<void> _start() async {
+  Future<void> _start({bool force = false}) async {
     await _svc.ensureLoaded();
     // 加载期间已退出：不启动校验（退出后搜索重启同类）
     if (!mounted || _cancelled) return;
@@ -112,10 +117,44 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
             for (final id in packIds) ..._svc.sourcesInPack(id),
           ]
         : List<LegadoSource>.of(_svc.sources);
+    if (!force) {
+      // 校验结果保留（xu 2026-12-17）：有上次结果直接
+      // 显示，不重测；一个都没测过才自动开始测
+      final saved = <_CheckResult>[];
+      var lastAt = 0;
+      for (final src in sources) {
+        final rec = LegadoCheckStore.recordFor(src.key);
+        if (rec == null) continue;
+        saved.add(_CheckResult(src, rec.ok, rec.reason, rec.ms));
+        if (rec.checkedAtMs > lastAt) lastAt = rec.checkedAtMs;
+      }
+      if (saved.isNotEmpty) {
+        setState(() {
+          _running = false;
+          _cancelled = false;
+          _savedMode = true;
+          _finished = saved.length >= sources.length;
+          _done = saved.length;
+          _total = sources.length;
+          _lastCheckedAtMs = lastAt;
+          _results
+            ..clear()
+            ..addAll(saved);
+          _selected
+            ..clear()
+            ..addAll([
+              for (final r in saved)
+                if (!r.ok && !_isUncertain(r.reason)) r.source.key,
+            ]);
+        });
+        return;
+      }
+    }
     _runToken = LegadoWebViewCancelToken();
     setState(() {
       _running = true;
       _cancelled = false;
+      _savedMode = false;
       _finished = false;
       _done = 0;
       _total = sources.length;
@@ -132,6 +171,17 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
         // 已停止：未测完的源不计入结果（以前停止后在途
         // 源被计可用/不可用并默认勾删，审计严重项）
         if (_cancelled || result == null) return;
+        // 逐个落盘：中途退出已测的也保留，下次进来
+        // 直接看结果不用重测
+        LegadoCheckStore.save(
+          result.source.key,
+          LegadoCheckRecord(
+            ok: result.ok,
+            reason: result.reason,
+            ms: result.ms,
+            checkedAtMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
         setState(() {
           _done++;
           _results.add(result);
@@ -619,6 +669,12 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     }
   }
 
+  static String _fmtTime(int ms) {
+    final t = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${t.month}月${t.day}日 ${two(t.hour)}:${two(t.minute)}';
+  }
+
   Future<void> _delete(List<LegadoSource> targets, String label) async {
     if (targets.isEmpty) return;
     final ok = await confirmAction(
@@ -664,11 +720,28 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
                       ? '还没有书源'
                       : _running
                       ? '正在校验 $_done/$_total，可用 $_okCount，不可用 ${bad.length}'
+                      : _savedMode
+                      ? '上次校验结果：已测 $_done/$_total，可用 $_okCount 个，'
+                            '不可用 ${bad.length} 个'
+                            '${_lastCheckedAtMs > 0 ? '（${_fmtTime(_lastCheckedAtMs)}）' : ''}'
                       : _finished
                       ? '校验完成：共 $_total 个，可用 $_okCount 个，不可用 ${bad.length} 个'
                       : '已停止：测了 $_done/$_total，可用 $_okCount，不可用 ${bad.length}',
                   style: TextStyle(fontSize: 14, color: BookTheme.text1),
                 ),
+                if (!_running && _total > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: () =>
+                            unawaited(_start(force: true)),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('重新校验'),
+                      ),
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 LinearProgressIndicator(
                   value: _total == 0 ? 0 : _done / _total,

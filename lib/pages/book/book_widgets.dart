@@ -280,3 +280,65 @@ class NoBookSourceHint extends StatelessWidget {
     );
   }
 }
+
+/// 小开关（xu 2026-12-17）：书源包/源列表的开关做小，
+/// 高度和旁边铅笔/垃圾桶图标一样高（20），不再一大坨。
+/// 视觉 36x20，点按区上下各垫 10 好点；开=深绿带对勾
+/// 圆点靠右，关=灰底圆点靠左，状态一眼清。
+class BookSmallSwitch extends StatelessWidget {
+  const BookSmallSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      toggled: value,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onChanged(!value),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: 36,
+            height: 20,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: value
+                  ? const Color(0xFF1F5E54)
+                  : const Color(0xFFB9C2C7),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: AnimatedAlign(
+              duration: const Duration(milliseconds: 160),
+              alignment:
+                  value ? Alignment.centerRight : Alignment.centerLeft,
+              child: Container(
+                width: 16,
+                height: 16,
+                alignment: Alignment.center,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFFFFFFF),
+                  shape: BoxShape.circle,
+                ),
+                child: value
+                    ? const Icon(
+                        Icons.check,
+                        size: 11,
+                        color: Color(0xFF1F5E54),
+                      )
+                    : null,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
