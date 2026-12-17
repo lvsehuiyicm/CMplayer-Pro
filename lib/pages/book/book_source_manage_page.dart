@@ -456,7 +456,8 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
               onPressed: () =>
                   goInstant(() => const BookSourceCheckPage()),
               style: OutlinedButton.styleFrom(
-                textStyle: const TextStyle(fontSize: 18),
+                // 与上边导入胶囊一样大（xu 2026-12-17 定）
+                textStyle: const TextStyle(fontSize: 14),
                 padding: const EdgeInsets.symmetric(vertical: 13),
               ),
               icon: const Icon(Icons.fact_check_outlined, size: 20),
@@ -536,17 +537,19 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                                     Text(
                                       pack.name,
                                       softWrap: true,
-                                      style:
-                                          const TextStyle(fontSize: 15),
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        color: BookTheme.text1,
+                                      ),
                                     ),
                                     Row(
                                       children: [
                                         Expanded(
                                           child: Text(
                                             pack.packEnabled
-                                                ? '${pack.total} 个书源 · '
+                                                ? '${pack.total} 个 · '
                                                     '启用 ${pack.enabledCount} 个'
-                                                : '${pack.total} 个书源 · 整包已停用',
+                                                : '${pack.total} 个 · 整包已停用',
                                             maxLines: 1,
                                             overflow:
                                                 TextOverflow.ellipsis,

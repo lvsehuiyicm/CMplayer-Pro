@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.55](v0.0.55.md) | 2026-12-17 | **CMplayer Pro 设置页白字/校验胶囊/包计数修复** | Pro 分支；产物 `cmplayer-pro-0.0.55-arm64.apk` |
 | [v0.0.54](v0.0.54.md) | 2026-12-17 | **CMplayer Pro 书源包名字显示全** | Pro 分支；产物 `cmplayer-pro-0.0.54-arm64.apk` |
 | [v0.0.53](v0.0.53.md) | 2026-12-17 | **CMplayer Pro 书源管理/书籍设置字体** | Pro 分支；产物 `cmplayer-pro-0.0.53-arm64.apk` |
 | [v0.0.52](v0.0.52.md) | 2026-12-17 | **CMplayer Pro 书源包** | Pro 分支；产物 `cmplayer-pro-0.0.52-arm64.apk` |

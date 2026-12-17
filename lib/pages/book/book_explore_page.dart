@@ -404,10 +404,10 @@ class _BookExplorePageState extends State<BookExplorePage> {
                                         Expanded(
                                           child: Text(
                                             pack.explorableCount > 0
-                                                ? '${pack.effectiveCount} 个源 · '
-                                                    '${pack.explorableCount} 个有发现分类'
-                                                : '${pack.effectiveCount} 个源 · '
-                                                    '无发现分类，可搜书',
+                                                ? '${pack.effectiveCount} 个 · '
+                                                    '${pack.explorableCount} 个有分类'
+                                                : '${pack.effectiveCount} 个 · '
+                                                    '无分类，可搜书',
                                             maxLines: 1,
                                             overflow:
                                                 TextOverflow.ellipsis,
