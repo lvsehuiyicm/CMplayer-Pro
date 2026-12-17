@@ -95,6 +95,59 @@ abstract final class LegadoCheckStore {
     if (changed) unawaited(flushAsync());
   }
 
+  /// 书源专用备份导出：只导出指定源的校验结果。
+  static Map<String, dynamic> exportRecords(Iterable<String> sourceKeys) {
+    _ensureLoaded();
+    return {
+      for (final key in sourceKeys)
+        if (_records[key] != null)
+          key: {
+            'ok': _records[key]!.ok,
+            'reason': _records[key]!.reason,
+            'ms': _records[key]!.ms,
+            'at': _records[key]!.checkedAtMs,
+          },
+    };
+  }
+
+  /// 全部校验结果快照（书源备份恢复失败回滚用）。
+  static Map<String, dynamic> exportAllRecords() {
+    _ensureLoaded();
+    return exportRecords(_records.keys.toList());
+  }
+
+  /// 书源专用备份恢复：[keys] 是备份里全部源身份，
+  /// 这些源的结果整份换成备份里的（备份里没结果 =
+  /// 清掉现有结果）；[clearAll] 时备份外旧结果一起清。
+  static Future<void> replaceRecords(
+    Map<String, dynamic> records, {
+    required Set<String> keys,
+    bool clearAll = false,
+  }) async {
+    _ensureLoaded();
+    if (!_loaded) {
+      throw StateError('书源校验结果还没加载好，请稍后再试');
+    }
+    if (clearAll) {
+      _records.clear();
+    } else {
+      for (final key in keys) {
+        _records.remove(key);
+      }
+    }
+    for (final key in keys) {
+      final raw = records[key];
+      if (raw is! Map) continue;
+      _records[key] = LegadoCheckRecord(
+        ok: raw['ok'] == true,
+        reason: raw['reason']?.toString() ?? '',
+        ms: (raw['ms'] as num?)?.toInt() ?? 0,
+        checkedAtMs: (raw['at'] as num?)?.toInt() ?? 0,
+      );
+    }
+    await flushAsync();
+  }
+
   /// 整表替换（备份恢复）后只留还在的源的记录
   static void pruneTo(Set<String> liveKeys) {
     _ensureLoaded();

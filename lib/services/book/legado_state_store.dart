@@ -620,6 +620,112 @@ abstract final class LegadoStateStore {
     if (_states.remove(sourceKey) != null) _schedulePersist();
   }
 
+  /// 书源专用备份导出：只导出指定源的完整运行时状态
+  /// （登录信息/登录头/变量/cache + cookie 罐/显式标记/
+  /// cookie 属性）。内存缓存 cachem: 与落盘口径一致不导出，
+  /// 超长值同样不导出，避免备份恢复出落不了盘的状态。
+  static Map<String, dynamic> exportStates(Iterable<String> sourceKeys) {
+    _ensureLoaded();
+    final out = <String, dynamic>{};
+    for (final key in sourceKeys) {
+      final state = _states[key];
+      if (state == null) continue;
+      final vars = <String, String>{
+        for (final e in state.vars.entries)
+          if (!e.key.startsWith('cachem:') &&
+              e.value.length <= _maxValueChars)
+            e.key: e.value,
+      };
+      final cookies = <String, String>{
+        for (final e in state.cookies.entries)
+          if (e.value.isNotEmpty) e.key: e.value,
+      };
+      if (vars.isEmpty && cookies.isEmpty) continue;
+      out[key] = {
+        'vars': vars,
+        'cookies': cookies,
+        'explicitCookies': state.explicitCookies.toList(),
+        'cookieMeta': {
+          for (final e in state.cookieMeta.entries)
+            e.key: Map<String, Object?>.of(e.value),
+        },
+      };
+    }
+    return out;
+  }
+
+  /// 全部状态快照（书源备份恢复失败回滚用）。
+  static Map<String, dynamic> exportAllStates() {
+    _ensureLoaded();
+    return exportStates(_states.keys.toList());
+  }
+
+  /// 书源专用备份恢复：[keys] 是备份里全部源身份，
+  /// 这些源的状态整份换成备份里的（备份里没状态 =
+  /// 清掉现有登录态/变量，恢复口径与备份一致）；
+  /// [clearAll] 时连备份外源的旧状态一起清（覆盖恢复）。
+  /// 合并恢复只动 [keys]，别的包登录态不连坐。
+  static Future<void> replaceStates(
+    Map<String, dynamic> states, {
+    required Set<String> keys,
+    bool clearAll = false,
+  }) async {
+    _ensureLoaded();
+    if (!_loaded) {
+      throw StateError('书源登录状态还没加载好，请稍后再试');
+    }
+    if (clearAll) {
+      _states.clear();
+    } else {
+      for (final key in keys) {
+        _states.remove(key);
+      }
+    }
+    for (final key in keys) {
+      final raw = states[key];
+      if (raw is! Map) continue;
+      final state = _SourceState(_schedulePersist);
+      final vars = raw['vars'];
+      if (vars is Map) {
+        vars.forEach((k, v) {
+          final value = v?.toString() ?? '';
+          if (!k.toString().startsWith('cachem:') &&
+              value.length <= _maxValueChars) {
+            state.vars[k.toString()] = value;
+          }
+        });
+      }
+      final cookies = raw['cookies'];
+      if (cookies is Map) {
+        cookies.forEach((k, v) {
+          final value = v?.toString() ?? '';
+          if (value.isNotEmpty) state.cookies[k.toString()] = value;
+        });
+      }
+      final explicit = raw['explicitCookies'];
+      if (explicit is List) {
+        state.explicitCookies.addAll(explicit.map((e) => e.toString()));
+      }
+      final meta = raw['cookieMeta'];
+      if (meta is Map) {
+        meta.forEach((k, v) {
+          if (v is Map) {
+            state.cookieMeta[k.toString()] =
+                Map<String, Object?>.from(v);
+          }
+        });
+      }
+      if (state.vars.isNotEmpty || state.cookies.isNotEmpty) {
+        _states[key] = state;
+      }
+    }
+    _schedulePersist();
+    await flushAsync();
+    if (_dirty) {
+      throw StateError('书源登录状态保存失败');
+    }
+  }
+
   /// 测试隔离：换假后端并清空内存（模拟重启 = 同后端再 reset）。
   static void resetForTest(Map<String, String> backend) {
     _states.clear();

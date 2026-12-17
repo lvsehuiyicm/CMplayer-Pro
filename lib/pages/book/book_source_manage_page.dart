@@ -3,6 +3,7 @@ import 'dart:async' show unawaited;
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
 import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
+import 'package:ds_player/pages/book/book_source_backup_page.dart';
 import 'package:ds_player/pages/book/book_source_check_page.dart';
 import 'package:ds_player/pages/book/book_source_login_page.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
@@ -569,18 +570,37 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-          child: SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: () => unawaited(_pickCheckPacks(packs)),
-              style: OutlinedButton.styleFrom(
-                // 与上边导入胶囊一样大（xu 2026-12-17 定）
-                textStyle: const TextStyle(fontSize: 14),
-                padding: const EdgeInsets.symmetric(vertical: 13),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => unawaited(_pickCheckPacks(packs)),
+                  style: OutlinedButton.styleFrom(
+                    // 与上边导入胶囊一样大（xu 2026-12-17 定）
+                    textStyle: const TextStyle(fontSize: 14),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  icon: const Icon(Icons.fact_check_outlined, size: 20),
+                  label: const Text('书源校验'),
+                ),
               ),
-              icon: const Icon(Icons.fact_check_outlined, size: 20),
-              label: const Text('书源校验'),
-            ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  // 书源备份在校验旁边，一行两个等宽胶囊（xu 定）；
+                  // 点进去直接勾选包，开始备份时才选文件夹
+                  onPressed: () => goInstant(
+                    () => const BookSourceBackupPage(),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    textStyle: const TextStyle(fontSize: 14),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  icon: const Icon(Icons.backup_outlined, size: 20),
+                  label: const Text('书源备份'),
+                ),
+              ),
+            ],
           ),
         ),
         Padding(

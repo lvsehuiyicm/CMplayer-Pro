@@ -552,6 +552,72 @@ class LegadoSourceService extends GetxService {
         return list.length;
       });
 
+  /// 书源专用备份恢复：备份里的启停/整包开关/包名原样
+  /// 恢复（普通导入会保留现有启停，备份恢复不能这样）。
+  /// [replace]=true 整表换成备份；false 合并——备份里的
+  /// 源整份替换同身份旧源、备份外源不动，同包多出来的
+  /// 旧源跟随备份的包名/整包开关。登录态/校验结果由
+  /// 备份服务随后整份恢复，这里不清，失败可整体回滚。
+  /// 返回 (新增, 更新, 被覆盖删掉的旧源)。
+  Future<(int, int, List<LegadoSource>)> restoreBackupSources(
+    List<dynamic> rawList, {
+    required bool replace,
+  }) =>
+      _mutate(() async {
+        final incoming = _normalized([
+          for (final raw in rawList)
+            if (raw is Map) Map<String, dynamic>.from(raw),
+        ]);
+        if (incoming.isEmpty) {
+          throw LegadoException('备份里没有可恢复的书源');
+        }
+        final before = sources.toList();
+        final beforeKeys = {for (final s in before) s.key};
+        final incomingKeys = {for (final s in incoming) s.key};
+        var added = 0;
+        var updated = 0;
+        if (replace) {
+          added = incoming.where((s) => !beforeKeys.contains(s.key)).length;
+          updated = incoming.length - added;
+          sources
+            ..assignAll(incoming)
+            ..refresh();
+        } else {
+          final index = {for (final s in sources) s.key: s};
+          for (final src in incoming) {
+            final old = index[src.key];
+            if (old == null) {
+              sources.add(src);
+              index[src.key] = src;
+              added++;
+            } else {
+              sources[sources.indexOf(old)] = src;
+              index[src.key] = src;
+              updated++;
+            }
+          }
+          // 同包备份外旧源：包名/整包开关跟随备份，
+          // 不出现同包一半新名一半旧名、一半开一半关
+          final packMeta = <String, LegadoSource>{};
+          for (final src in incoming) {
+            packMeta.putIfAbsent(src.packId, () => src);
+          }
+          for (final src in sources) {
+            final meta = packMeta[src.packId];
+            if (meta == null || incomingKeys.contains(src.key)) continue;
+            src
+              ..packName = meta.packName
+              ..packEnabled = meta.packEnabled;
+          }
+          sources.refresh();
+        }
+        await _persist();
+        final removed = replace
+            ? before.where((s) => !incomingKeys.contains(s.key)).toList()
+            : <LegadoSource>[];
+        return (added, updated, removed);
+      });
+
   /// 落盘：写 .tmp 后 rename 原子替换，替换前把旧主文件
   /// 拷成 .bak（主文件损坏时靠它自愈）。失败向上抛，
   /// 调用方回滚内存表，不假装已保存（审计：状态落盘
