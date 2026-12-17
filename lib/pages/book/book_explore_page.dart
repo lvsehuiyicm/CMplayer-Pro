@@ -358,48 +358,76 @@ class _BookExplorePageState extends State<BookExplorePage> {
                         : _packColors[i % _packColors.length];
                     return Card(
                       margin: const EdgeInsets.only(bottom: 10),
-                      child: ListTile(
+                      child: InkWell(
                         onTap: () => _openPack(pack.id),
-                        leading: Container(
-                          width: 44,
-                          height: 44,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: color,
-                            borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                width: 44,
+                                height: 44,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: color,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Text(
+                                  '包',
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    color: Color(0xFFFFFFFF),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    // 包名原样占一整行、字体小一点，
+                                    // 一行放不下自动换行显示全
+                                    Text(
+                                      pack.name,
+                                      softWrap: true,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        color: BookTheme.text1,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            pack.explorableCount > 0
+                                                ? '${pack.effectiveCount} 个源 · '
+                                                    '${pack.explorableCount} 个有发现分类'
+                                                : '${pack.effectiveCount} 个源 · '
+                                                    '无发现分类，可搜书',
+                                            maxLines: 1,
+                                            overflow:
+                                                TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              color: BookTheme.text3,
+                                            ),
+                                          ),
+                                        ),
+                                        Icon(
+                                          Icons.chevron_right,
+                                          color: BookTheme.text3,
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          child: const Text(
-                            '包',
-                            style: TextStyle(
-                              fontSize: 18,
-                              color: Color(0xFFFFFFFF),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        title: Text(
-                          pack.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            color: BookTheme.text1,
-                          ),
-                        ),
-                        subtitle: Text(
-                          pack.explorableCount > 0
-                              ? '${pack.effectiveCount} 个源 · '
-                                  '${pack.explorableCount} 个有发现分类'
-                              : '${pack.effectiveCount} 个源 · '
-                                  '无发现分类，可搜书',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: BookTheme.text3,
-                          ),
-                        ),
-                        trailing: Icon(
-                          Icons.chevron_right,
-                          color: BookTheme.text3,
                         ),
                       ),
                     );
@@ -440,10 +468,9 @@ class _BookExplorePageState extends State<BookExplorePage> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
           child: Text(
             pack.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            softWrap: true,
             style: TextStyle(
-              fontSize: 18,
+              fontSize: 16,
               fontWeight: FontWeight.w600,
               color: BookTheme.text1,
             ),

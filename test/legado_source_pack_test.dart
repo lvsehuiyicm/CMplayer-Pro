@@ -20,7 +20,7 @@ LegadoSource src(
 
 void main() {
   group('书源包名', () {
-    test('文件名去扩展名成包名', () {
+    test('文件名去扩展名成包名，名字原样不去前头', () {
       expect(
         legadoPackNameFromFileName('bookSource_全部合并待校验版.json'),
         'bookSource_全部合并待校验版',
@@ -39,6 +39,24 @@ void main() {
         legadoPackNameFromLink('https://example.com/'),
         'example.com',
       );
+    });
+
+    test('已有包名字原样显示，不自动去 bookSource_ 前头', () {
+      final legacy = LegadoSource({
+        'bookSourceName': '源',
+        'bookSourceUrl': 'https://a.com',
+        '_cmPackId': 'pack:bookSource_全部合并待校验版',
+        '_cmPackName': 'bookSource_全部合并待校验版',
+      });
+      expect(legacy.packName, 'bookSource_全部合并待校验版');
+      expect(legacy.packId, 'pack:bookSource_全部合并待校验版');
+      final renamed = LegadoSource({
+        'bookSourceName': '源',
+        'bookSourceUrl': 'https://a.com',
+        '_cmPackId': 'pack:bookSource_全部合并待校验版',
+        '_cmPackName': 'bookSource_我自己的包',
+      });
+      expect(renamed.packName, 'bookSource_我自己的包');
     });
 
     test('同名包同身份，未分组身份为空', () {

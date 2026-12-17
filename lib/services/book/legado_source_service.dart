@@ -268,9 +268,9 @@ class LegadoSourceService extends GetxService {
         final name = packName == null
             ? null
             : legadoNormalizePackName(packName);
-        final packId = name == null ? null : legadoPackIdForName(name);
-        // 更新同名包时整包开关沿用旧值，不因重导入被打开
-        final oldPack = packId == null ? null : packById(packId);
+        final derivedId = name == null ? null : legadoPackIdForName(name);
+        final oldPack = derivedId == null ? null : packById(derivedId);
+        final packId = oldPack?.id ?? derivedId;
         final oldPackSwitch = oldPack?.packEnabled ?? true;
         // 包被改过名：同名文件重导入更新内容，不把名字改回去
         final displayName = oldPack?.name ?? name;

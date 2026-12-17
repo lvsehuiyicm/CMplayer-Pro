@@ -322,7 +322,8 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
               openPack?.name ?? '书源管理',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 22),
+              // 包名原样显示、字小一点尽量一行放全
+              style: TextStyle(fontSize: openPack == null ? 22 : 16),
             ),
             actions: [
               PopupMenuButton<String>(
@@ -497,62 +498,89 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                     final pack = packs[i];
                     return Card(
                       margin: const EdgeInsets.only(bottom: 10),
-                      child: ListTile(
+                      child: InkWell(
                         onTap: () => _openPack(pack.id),
                         onLongPress: () => unawaited(_renamePack(pack)),
-                        leading: Container(
-                          width: 44,
-                          height: 44,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: _packColor(pack, i),
-                            borderRadius: BorderRadius.circular(12),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                width: 44,
+                                height: 44,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: _packColor(pack, i),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Text(
+                                  '包',
+                                  style: TextStyle(
+                                    fontSize: 19,
+                                    color: Color(0xFFFFFFFF),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    // 名字原样占一整行、字体小一点，
+                                    // 一行放不下自动换行显示全
+                                    // （xu 2026-12-17 纠正：不去
+                                    // bookSource_ 前头）
+                                    Text(
+                                      pack.name,
+                                      softWrap: true,
+                                      style:
+                                          const TextStyle(fontSize: 15),
+                                    ),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            pack.packEnabled
+                                                ? '${pack.total} 个书源 · '
+                                                    '启用 ${pack.enabledCount} 个'
+                                                : '${pack.total} 个书源 · 整包已停用',
+                                            maxLines: 1,
+                                            overflow:
+                                                TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              color: BookTheme.text3,
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          icon: const Icon(
+                                              Icons.edit_outlined,
+                                              size: 20),
+                                          tooltip: '改包名字',
+                                          onPressed: () => unawaited(
+                                              _renamePack(pack)),
+                                        ),
+                                        Switch(
+                                          value: pack.packEnabled,
+                                          onChanged: (v) => _guard(
+                                              _svc.setPackEnabled(
+                                                  pack.id, v)),
+                                        ),
+                                        Icon(
+                                          Icons.chevron_right,
+                                          color: BookTheme.text3,
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          child: const Text(
-                            '包',
-                            style: TextStyle(
-                              fontSize: 19,
-                              color: Color(0xFFFFFFFF),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        title: Text(
-                          pack.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 18),
-                        ),
-                        subtitle: Text(
-                          pack.packEnabled
-                              ? '${pack.total} 个书源 · '
-                                  '启用 ${pack.enabledCount} 个'
-                              : '${pack.total} 个书源 · 整包已停用',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: BookTheme.text3,
-                          ),
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.edit_outlined,
-                                  size: 20),
-                              tooltip: '改包名字',
-                              onPressed: () =>
-                                  unawaited(_renamePack(pack)),
-                            ),
-                            Switch(
-                              value: pack.packEnabled,
-                              onChanged: (v) =>
-                                  _guard(_svc.setPackEnabled(pack.id, v)),
-                            ),
-                            Icon(
-                              Icons.chevron_right,
-                              color: BookTheme.text3,
-                            ),
-                          ],
                         ),
                       ),
                     );

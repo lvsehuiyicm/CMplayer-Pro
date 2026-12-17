@@ -55,6 +55,8 @@ class LegadoSource {
   set packId(String v) => raw['_cmPackId'] = v;
   String get packName {
     final n = _s('_cmPackName').trim();
+    // 导入时名字是什么就显示什么（xu 2026-12-17 纠正：
+    // 不许自动去掉 bookSource_ 前头），已有包同样原样。
     return n.isEmpty ? legadoUngroupedPackName : n;
   }
 
@@ -128,7 +130,7 @@ String legadoPackIdForName(String name) {
   return n == legadoUngroupedPackName ? '' : 'pack:$n';
 }
 
-/// 本地文件名 → 包名：去目录去扩展名
+/// 本地文件名 → 包名：只去目录去扩展名，名字原样保留
 /// （bookSource_全部合并待校验版.json → bookSource_全部合并待校验版）。
 String legadoPackNameFromFileName(String fileName) {
   var n = fileName.replaceAll('\\', '/').split('/').last.trim();
