@@ -12,9 +12,9 @@ LegadoSource src(
     'bookSourceName': name,
     'bookSourceUrl': url,
     'enabled': enabled,
-    if (pack != null) '_cmPackId': legadoPackIdForName(pack),
-    if (pack != null) '_cmPackName': pack,
-    if (pack != null) '_cmPackEnabled': packEnabled,
+    '_cmPackId': ?(pack == null ? null : legadoPackIdForName(pack)),
+    '_cmPackName': ?pack,
+    '_cmPackEnabled': ?(pack == null ? null : packEnabled),
   });
 }
 
