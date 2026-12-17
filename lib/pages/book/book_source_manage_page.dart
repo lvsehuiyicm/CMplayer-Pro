@@ -147,6 +147,124 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     }
   }
 
+
+  /// 点「书源校验」先选包（xu 2026-12-17 定）：列全部
+  /// 书源包可勾选、全选/全不选，开始后只校验选中包的源。
+  Future<void> _pickCheckPacks(List<LegadoSourcePack> packs) async {
+    if (packs.isEmpty) {
+      SmartDialog.showToast('还没有书源，先导入书源包');
+      return;
+    }
+    final checked = {for (final pack in packs) pack.id};
+    final picked = await showDialog<List<String>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final count = packs
+              .where((pack) => checked.contains(pack.id))
+              .fold<int>(0, (sum, pack) => sum + pack.total);
+          return AlertDialog(
+            title: const Text('选择要校验的书源包',
+                style: TextStyle(fontSize: 18)),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      TextButton(
+                        onPressed: () => setLocal(() {
+                          checked
+                            ..clear()
+                            ..addAll(packs.map((pack) => pack.id));
+                        }),
+                        child: const Text('全选',
+                            style: TextStyle(fontSize: 15)),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            setLocal(() => checked.clear()),
+                        child: const Text('全不选',
+                            style: TextStyle(fontSize: 15)),
+                      ),
+                      const Spacer(),
+                      Text('已选 ${checked.length} 个包 · $count 个源',
+                          style: TextStyle(
+                              fontSize: 13, color: BookTheme.text3)),
+                    ],
+                  ),
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: packs.length,
+                      itemBuilder: (_, i) {
+                        final pack = packs[i];
+                        return CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity:
+                              ListTileControlAffinity.leading,
+                          value: checked.contains(pack.id),
+                          onChanged: (v) => setLocal(() {
+                            if (v == true) {
+                              checked.add(pack.id);
+                            } else {
+                              checked.remove(pack.id);
+                            }
+                          }),
+                          title: Text(pack.name,
+                              style: TextStyle(
+                                  fontSize: 15,
+                                  color: BookTheme.text1)),
+                          subtitle: Text('${pack.total} 个书源',
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  color: BookTheme.text3)),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Get.back<List<String>>(),
+                child:
+                    const Text('取消', style: TextStyle(fontSize: 16)),
+              ),
+              FilledButton(
+                onPressed: checked.isEmpty
+                    ? null
+                    : () => Get.back<List<String>>(
+                          result: [
+                            for (final pack in packs)
+                              if (checked.contains(pack.id)) pack.id,
+                          ],
+                        ),
+                child: const Text('开始校验',
+                    style: TextStyle(fontSize: 16)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    final names = [
+      for (final pack in packs)
+        if (picked.contains(pack.id)) pack.name,
+    ];
+    goInstant(
+      () => BookSourceCheckPage(
+        packIds: picked,
+        packName: names.length == 1 ? names.first : '${names.length} 个包',
+      ),
+    );
+  }
+
   Future<void> _renamePack(LegadoSourcePack pack) async {
     final controller = TextEditingController(text: pack.name);
     final name = await showDialog<String>(
@@ -453,22 +571,21 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
           child: SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
-              onPressed: () =>
-                  goInstant(() => const BookSourceCheckPage()),
+              onPressed: () => unawaited(_pickCheckPacks(packs)),
               style: OutlinedButton.styleFrom(
                 // 与上边导入胶囊一样大（xu 2026-12-17 定）
                 textStyle: const TextStyle(fontSize: 14),
                 padding: const EdgeInsets.symmetric(vertical: 13),
               ),
               icon: const Icon(Icons.fact_check_outlined, size: 20),
-              label: const Text('书源校验（测全部源，删不可用的）'),
+              label: const Text('书源校验'),
             ),
           ),
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
           child: Text(
-            '已导入的书源包（点哪个看哪个）',
+            '已导入的书源包',
             style: TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.w600,

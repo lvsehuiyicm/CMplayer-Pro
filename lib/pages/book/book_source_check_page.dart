@@ -39,11 +39,20 @@ class _CheckResult {
 /// 总超时，进度实时显示。测完列出不可用源，删除与否由
 /// 用户点选（删选中 / 删全部不可用 / 保留），不自动删。
 class BookSourceCheckPage extends StatefulWidget {
-  const BookSourceCheckPage({super.key, this.packId, this.packName});
+  const BookSourceCheckPage({
+    super.key,
+    this.packId,
+    this.packName,
+    this.packIds,
+  });
 
-  /// 只测这一个包（null = 全部源）
+  /// 只测这一个包（包内「校验这个包」）
   final String? packId;
   final String? packName;
+
+  /// 只测选中的几个包（书源校验选包窗勾的）；与 packId
+  /// 都为空 = 全部源
+  final List<String>? packIds;
 
   @override
   State<BookSourceCheckPage> createState() => _BookSourceCheckPageState();
@@ -95,9 +104,14 @@ class _BookSourceCheckPageState extends State<BookSourceCheckPage> {
     await _svc.ensureLoaded();
     // 加载期间已退出：不启动校验（退出后搜索重启同类）
     if (!mounted || _cancelled) return;
-    final sources = widget.packId == null
-        ? List<LegadoSource>.of(_svc.sources)
-        : _svc.sourcesInPack(widget.packId!);
+    final packIds = widget.packIds;
+    final sources = widget.packId != null
+        ? _svc.sourcesInPack(widget.packId!)
+        : packIds != null
+        ? [
+            for (final id in packIds) ..._svc.sourcesInPack(id),
+          ]
+        : List<LegadoSource>.of(_svc.sources);
     _runToken = LegadoWebViewCancelToken();
     setState(() {
       _running = true;
