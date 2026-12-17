@@ -349,7 +349,13 @@ Future<void> _bootstrap() async {
         MusicController.to.syncIslandOverlay(true);
       }
     },
-    onPause: DataGuard.snapshotAll,
+    onPause: () {
+      DataGuard.snapshotAll();
+      // onHide 有些机型/切法不触发，onPause 再补一拍呈现小岛
+      if (Get.isRegistered<MusicController>()) {
+        MusicController.to.syncIslandOverlay(true);
+      }
+    },
     onResume: () {
       if (Get.isRegistered<MusicController>()) {
         MusicController.to.syncIslandOverlay(false);

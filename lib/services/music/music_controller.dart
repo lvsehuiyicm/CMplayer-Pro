@@ -1469,8 +1469,11 @@ class MusicController extends GetxService {
   /// [backgrounded]=true 退后台 → 开关开 + 岛形胶囊 + 队列活跃则呈现悬浮岛；
   /// false 回前台 → 收岛（前台由自绘 IslandCapsule 接管，同位同形）。
   /// 曲目/播放态变化走 [updateIslandOverlay]。
+  bool _islandBackgrounded = false;
+
   void syncIslandOverlay(bool backgrounded) {
     if (!Platform.isAndroid) return;
+    _islandBackgrounded = backgrounded;
     // stopped（播完/熔断）不留岛：isActive 只看队列非空，
     // 播完退后台还会挂个死岛（审计小项：灵动岛）
     final show = backgrounded && Pref.musicIslandBg && widgetVisible;
@@ -1493,7 +1496,10 @@ class MusicController extends GetxService {
       IslandOverlay.hide();
       return;
     }
-    IslandOverlay.update(
+    if (!_islandBackgrounded) return; // 前台不挂悬浮岛
+    // 后台期间自愈呈现：退后台那一拍漏了（权限刚给/onHide 没到），
+    // 曲目或播放态一变就补上，不再整段后台没岛
+    IslandOverlay.show(
       title: current?.title ?? '音乐播放中',
       cover: current?.cover,
       playing: isPlaying,

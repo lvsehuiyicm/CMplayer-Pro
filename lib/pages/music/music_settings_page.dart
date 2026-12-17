@@ -35,7 +35,36 @@ class MusicSettingsPage extends StatefulWidget {
   State<MusicSettingsPage> createState() => _MusicSettingsPageState();
 }
 
-class _MusicSettingsPageState extends State<MusicSettingsPage> {
+class _MusicSettingsPageState extends State<MusicSettingsPage>
+    with WidgetsBindingObserver {
+  bool _islandPermPending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从悬浮窗授权页回来：查一次授权结果明说，不让用户猜给了没给
+    if (state != AppLifecycleState.resumed || !_islandPermPending) return;
+    _islandPermPending = false;
+    unawaited(() async {
+      final ok = await IslandOverlay.isPermissionGranted();
+      if (!mounted) return;
+      SmartDialog.showToast(
+        ok ? '悬浮窗已允许，播放音乐时退到桌面小岛会出现' : '还没允许悬浮窗，小岛出不来，点开关可再去允许',
+      );
+    }());
+  }
+
   // 音质选项按当前音源声明（审计：音质与声明脱节）
   List<String> get _qualitys => LxSourceService.to.declaredQualitys;
 
@@ -169,7 +198,6 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
           ]),
           _section('后台', [
             SwitchListTile(
-              secondary: const Icon(Icons.panorama_fish_eye_outlined),
               title: const Text('后台灵动岛'),
               subtitle: const Text('退到桌面时在状态栏保留音乐小岛（需悬浮窗权限）'),
               value: Pref.musicIslandBg,
@@ -369,9 +397,17 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
 
   Future<void> _setIslandBg(bool v) async {
     setState(() => Pref.musicIslandBg = v);
-    if (v && !await IslandOverlay.isPermissionGranted()) {
+    if (!v) {
+      // 关开关立即收岛，不等下次退后台
+      await IslandOverlay.hide();
+      return;
+    }
+    if (!await IslandOverlay.isPermissionGranted()) {
+      _islandPermPending = true;
       await IslandOverlay.requestPermission();
       SmartDialog.showToast('请允许「显示在其他应用上层」，回桌面时小岛才会出现');
+    } else {
+      SmartDialog.showToast('已开启，播放音乐时退到桌面小岛会出现');
     }
   }
 
