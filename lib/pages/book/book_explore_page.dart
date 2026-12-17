@@ -162,9 +162,21 @@ class _BookExplorePageState extends State<BookExplorePage> {
     if (items.every((e) => e.url.isEmpty)) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-        child: Text(
-          '这个书源没有发现分类',
-          style: TextStyle(fontSize: 13, color: BookTheme.text3),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '这个书源没有发现分类',
+                style: TextStyle(fontSize: 13, color: BookTheme.text3),
+              ),
+            ),
+            TextButton(
+              onPressed: () => unawaited(goInstant(
+                () => BookSearchPage(source: source),
+              )),
+              child: const Text('在这个源里搜书'),
+            ),
+          ],
         ),
       );
     }
@@ -349,6 +361,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                   ),
                 )
               : ListView.builder(
+                  key: ValueKey('packs-$query'),
                   padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
                   itemCount: visible.length,
                   itemBuilder: (_, i) {
@@ -497,6 +510,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
                   ),
                 )
               : ListView.builder(
+                  key: ValueKey('sources-${pack.id}-$query'),
                   itemCount: sources.length,
                   itemBuilder: (_, i) {
                     final source = sources[i];
@@ -505,9 +519,10 @@ class _BookExplorePageState extends State<BookExplorePage> {
                       if (source.group.isNotEmpty) source.group,
                       source.explorable
                           ? '点开看发现分类'
-                          : '无发现分类 · 点进去搜书',
+                          : '无发现分类 · 点进这个源搜书',
                     ].join(' · ');
                     return Column(
+                      key: ValueKey(source.key),
                       children: [
                         ListTile(
                           title: Row(
@@ -541,8 +556,9 @@ class _BookExplorePageState extends State<BookExplorePage> {
                             if (source.explorable) {
                               unawaited(_toggle(source));
                             } else {
+                              // 点源进这个源：只搜它，不进全部源搜索
                               unawaited(goInstant(
-                                () => const BookSearchPage(),
+                                () => BookSearchPage(source: source),
                               ));
                             }
                           },

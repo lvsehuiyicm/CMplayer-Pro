@@ -15,10 +15,13 @@ import 'package:material_ui/material_ui.dart';
 
 /// 书籍搜索：启用书源并发搜，结果逐源出现，可取消。
 /// [initialKeyword] 非空时打开即按书名/作者自动搜（发现页入口）。
+/// [source] 非空时只搜这个源（发现页点进某个源，xu
+/// 2026-12-17：点源应该进去这个书源，不是全部源搜索）。
 class BookSearchPage extends StatefulWidget {
-  const BookSearchPage({super.key, this.initialKeyword = ''});
+  const BookSearchPage({super.key, this.initialKeyword = '', this.source});
 
   final String initialKeyword;
+  final LegadoSource? source;
 
   @override
   State<BookSearchPage> createState() => _BookSearchPageState();
@@ -39,6 +42,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   String _kw = '';
   final _scroll = ScrollController();
   final _history = RxList<String>(Pref.bookSearchHistory);
+  final _error = ''.obs;
 
   @override
   void initState() {
@@ -79,10 +83,38 @@ class _BookSearchPageState extends State<BookSearchPage> {
     if (!mounted || run != _runId || _cancelled) return;
     _seenKeys.clear();
     _results.clear();
+    _error.value = '';
     _done.value = 0;
-    _total.value = LegadoSourceService.to.searchable.length;
+    final only = widget.source;
+    _total.value =
+        only == null ? LegadoSourceService.to.searchable.length : 1;
     _searching.value = true;
     try {
+      if (only != null) {
+        // 只搜点进来的这个源：单源允许开浏览器过登录/验证码
+        try {
+          final books = await LegadoBookService.searchOne(
+            only,
+            kw,
+            interactive: true,
+            isCancelled: () => _cancelled || run != _runId,
+            cancelToken: token,
+          );
+          if (run == _runId && !_cancelled) {
+            _results
+              ..assignAll(books)
+              ..sort(_byRelevance)
+              ..refresh();
+            if (books.isEmpty) _error.value = '这个书源没有搜到「$kw」';
+          }
+        } catch (e) {
+          if (run == _runId && !_cancelled) {
+            _error.value = '这个书源搜失败：$e';
+          }
+        }
+        _done.value = 1;
+        return;
+      }
       await LegadoBookService.searchAll(
         kw,
         // 批量搜书抑制可见浏览器，逐源弹页会拦死搜索
@@ -220,7 +252,11 @@ class _BookSearchPageState extends State<BookSearchPage> {
       backgroundColor: BookTheme.scaffoldColor,
       appBar: AppBar(
         toolbarHeight: 48,
-        title: const Text('搜书'),
+        title: Text(
+          widget.source == null ? '搜书' : widget.source!.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
             icon: const Icon(Icons.library_books_outlined),
@@ -238,7 +274,10 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 Expanded(
                   child: ClearableTextField(
                     controller: _keyword,
-                    decoration: const InputDecoration(hintText: '书名、作者或粘贴书籍链接'),
+                    decoration: InputDecoration(
+                        hintText: widget.source == null
+                            ? '书名、作者或粘贴书籍链接'
+                            : '在这个书源里搜书名、作者'),
                     onSubmitted: (_) => _search(),
                   ),
                 ),
@@ -265,11 +304,17 @@ class _BookSearchPageState extends State<BookSearchPage> {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  searching
-                      ? '正在搜 $done/$total 个书源，已找到 $count 本…'
-                      : stopped
-                          ? '已停止：搜了 $done/$total 个书源，找到 $count 本'
-                          : '搜完 $total 个书源，共 $count 本',
+                  widget.source != null
+                      ? searching
+                          ? '正在这个书源里搜，已找到 $count 本…'
+                          : stopped
+                              ? '已停止，找到 $count 本'
+                              : '在这个书源里搜完，共 $count 本'
+                      : searching
+                          ? '正在搜 $done/$total 个书源，已找到 $count 本…'
+                          : stopped
+                              ? '已停止：搜了 $done/$total 个书源，找到 $count 本'
+                              : '搜完 $total 个书源，共 $count 本',
                   style: TextStyle(fontSize: 12, color: BookTheme.text3),
                 ),
               ),
@@ -279,12 +324,26 @@ class _BookSearchPageState extends State<BookSearchPage> {
             child: Obx(() {
               final loaded = LegadoSourceService.to.loaded.value;
               final svc = LegadoSourceService.to;
-              final hasSource = svc.searchable.isNotEmpty;
+              final only = widget.source;
+              final hasSource =
+                  only == null ? svc.searchable.isNotEmpty : only.searchable;
+              final error = _error.value;
               final results = List.of(_results);
               final searching = _searching.value;
               if (loaded && !hasSource) {
                 // 真没源才引导导入；源都在但停用/无搜索
                 // 规则说实话，不误报没书源
+                if (only != null) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        '这个书源没有搜索规则，搜不了书',
+                        style: TextStyle(color: BookTheme.text3),
+                      ),
+                    ),
+                  );
+                }
                 return NoBookSourceHint(
                   message: svc.sources.isEmpty
                       ? '还没有书源，先导入书源包就能搜书看书'
@@ -300,6 +359,15 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 );
               }
               if (results.isEmpty) {
+                if (error.isNotEmpty && !searching) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(error,
+                          style: TextStyle(color: BookTheme.text3)),
+                    ),
+                  );
+                }
                 if (searching) {
                   return Center(
                     child: Text('正在搜索…',
