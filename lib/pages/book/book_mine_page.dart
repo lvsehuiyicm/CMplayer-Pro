@@ -113,23 +113,22 @@ class _BookMinePageState extends State<BookMinePage> {
         return ListView(
           children: [
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.library_books_outlined, color: BookTheme.text1),
-              title: const Text('书源管理'),
-              subtitle: Text(sourceCount == 0
-                  ? '导入「阅读」书源包后可以搜书看书'
-                  : '共 $packCount 个包，$sourceCount 个源，'
-                      '启用 $enabledCount 个'),
+              title: Text('书源管理', style: TextStyle(fontSize: 18, color: BookTheme.text1)),
+              subtitle: Text(
+                sourceCount == 0
+                    ? '导入「阅读」书源包后可以搜书看书'
+                    : '共 $packCount 个包，$sourceCount 个源，'
+                        '启用 $enabledCount 个',
+                style: TextStyle(fontSize: 18, color: BookTheme.text2),
+              ),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: () => goInstant(() => const BookSourceManagePage()),
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.download_outlined, color: BookTheme.text1),
-              title: const Text('下载管理'),
+              title: Text('下载管理', style: TextStyle(fontSize: 18, color: BookTheme.text1)),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: () => goInstant<void>(
                 () => const DownloadsPage(),
@@ -138,30 +137,24 @@ class _BookMinePageState extends State<BookMinePage> {
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.palette_outlined, color: BookTheme.text1),
-              title: const Text('主题设置'),
-              subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调'),
+              title: Text('主题设置', style: TextStyle(fontSize: 18, color: BookTheme.text1)),
+              subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调', style: TextStyle(fontSize: 18, color: BookTheme.text2)),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: () => goInstant(() => const BookThemePage()),
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.backup_outlined, color: BookTheme.text1),
-              title: const Text('备份与恢复'),
-              subtitle: const Text('书架/进度/书签/书源/设置导出与恢复'),
+              title: Text('备份与恢复', style: TextStyle(fontSize: 18, color: BookTheme.text1)),
+              subtitle: Text('书架/进度/书签/书源/设置导出与恢复', style: TextStyle(fontSize: 18, color: BookTheme.text2)),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: () => goInstant(() => const BookBackupPage()),
             ),
             const Divider(height: 1),
             ListTile(
-              titleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text1),
-              subtitleTextStyle: TextStyle(fontSize: 16, color: BookTheme.text2),
               leading: Icon(Icons.storage_outlined, color: BookTheme.text1),
-              title: const Text('存储占用'),
+              title: Text('存储占用', style: TextStyle(fontSize: 18, color: BookTheme.text1)),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: _showStorageStat,
             ),
