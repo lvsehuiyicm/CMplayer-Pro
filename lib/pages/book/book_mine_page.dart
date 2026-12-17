@@ -120,7 +120,7 @@ class _BookMinePageState extends State<BookMinePage> {
                     ? '导入「阅读」书源包后可以搜书看书'
                     : '共 $packCount 个包，$sourceCount 个源，'
                         '启用 $enabledCount 个',
-                style: TextStyle(fontSize: 18, color: BookTheme.text2),
+                style: TextStyle(fontSize: 14, color: BookTheme.text2),
               ),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: () => goInstant(() => const BookSourceManagePage()),
@@ -139,7 +139,7 @@ class _BookMinePageState extends State<BookMinePage> {
             ListTile(
               leading: Icon(Icons.palette_outlined, color: BookTheme.text1),
               title: Text('主题设置', style: TextStyle(fontSize: 18, color: BookTheme.text1)),
-              subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调', style: TextStyle(fontSize: 18, color: BookTheme.text2)),
+              subtitle: Text('当前：${BookTheme.toneName}，背景和书脊同色调', style: TextStyle(fontSize: 14, color: BookTheme.text2)),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: () => goInstant(() => const BookThemePage()),
             ),
@@ -147,7 +147,7 @@ class _BookMinePageState extends State<BookMinePage> {
             ListTile(
               leading: Icon(Icons.backup_outlined, color: BookTheme.text1),
               title: Text('备份与恢复', style: TextStyle(fontSize: 18, color: BookTheme.text1)),
-              subtitle: Text('书架/进度/书签/书源/设置导出与恢复', style: TextStyle(fontSize: 18, color: BookTheme.text2)),
+              subtitle: Text('书架/进度/书签/书源/设置导出与恢复', style: TextStyle(fontSize: 14, color: BookTheme.text2)),
               trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
               onTap: () => goInstant(() => const BookBackupPage()),
             ),
