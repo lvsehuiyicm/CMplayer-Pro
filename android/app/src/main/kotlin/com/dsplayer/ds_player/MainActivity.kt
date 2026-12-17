@@ -996,7 +996,13 @@ class MainActivity : AudioServiceActivity() {
             }
         // 后台灵动岛悬浮窗桥（docs/music/MUSIC-BALL-FUSION-DESIGN.md §七）：权限探测/
         // 授权跳转 + 退后台呈现/回前台收岛 + 后台期间曲目与播放态跟随
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.dsplayer/island")
+        val islandChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.dsplayer/island")
+        // 大卡片控制动作回 Dart（prev/play/next/fav 接现有播放器/我喜欢）
+        IslandOverlay.actionHandler = { action ->
+            islandChannel.invokeMethod("action", action)
+        }
+        islandChannel
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "isPermission" -> result.success(IslandOverlay.isPermission(this))
@@ -1006,12 +1012,22 @@ class MainActivity : AudioServiceActivity() {
                     }
                     "show", "update" -> {
                         val title = call.argument<String>("title") ?: ""
+                        val artist = call.argument<String>("artist") ?: ""
                         val cover = call.argument<String>("cover")
                         val playing = call.argument<Boolean>("playing") ?: false
+                        val fav = call.argument<Boolean>("fav") ?: false
+                        val posMs = (call.argument<Number>("posMs") ?: 0).toLong()
+                        val durMs = (call.argument<Number>("durMs") ?: 0).toLong()
                         if (call.method == "show") {
-                            IslandOverlay.show(applicationContext, title, cover, playing)
+                            IslandOverlay.show(
+                                applicationContext, title, artist, cover,
+                                playing, fav, posMs, durMs,
+                            )
                         } else {
-                            IslandOverlay.update(applicationContext, title, cover, playing)
+                            IslandOverlay.update(
+                                applicationContext, title, artist, cover,
+                                playing, fav, posMs, durMs,
+                            )
                         }
                         result.success(true)
                     }

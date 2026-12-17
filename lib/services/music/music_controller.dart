@@ -271,6 +271,20 @@ class MusicController extends GetxService {
       Pref.musicRepeatMode = PlayRepeatMode.sequence.index;
     }
     widgetForm.value = _loadWidgetForm();
+    // 后台灵动岛大卡片控制（prev/play/next/fav）接现有播放器/我喜欢
+    IslandOverlay.ensureActionHandler();
+    IslandOverlay.onAction = (action) {
+      switch (action) {
+        case 'prev':
+          unawaited(playPrev());
+        case 'play':
+          unawaited(playPause());
+        case 'next':
+          unawaited(playNext());
+        case 'fav':
+          unawaited(toggleFav().then((_) => updateIslandOverlay()));
+      }
+    };
   }
 
   /// 形态装载：新键优先；未写入（老版本升级）→ 旧双开关迁移
@@ -1480,8 +1494,12 @@ class MusicController extends GetxService {
     if (show) {
       IslandOverlay.show(
         title: current?.title ?? '音乐播放中',
+        artist: current?.artist ?? '',
         cover: current?.cover,
         playing: isPlaying,
+        fav: isCurrentFav,
+        posMs: positionMs.value,
+        durMs: durationMs.value,
       );
     } else {
       IslandOverlay.hide();
@@ -1501,8 +1519,12 @@ class MusicController extends GetxService {
     // 曲目或播放态一变就补上，不再整段后台没岛
     IslandOverlay.show(
       title: current?.title ?? '音乐播放中',
+      artist: current?.artist ?? '',
       cover: current?.cover,
       playing: isPlaying,
+      fav: isCurrentFav,
+      posMs: positionMs.value,
+      durMs: durationMs.value,
     );
   }
 
@@ -1545,7 +1567,7 @@ class MusicController extends GetxService {
       positionMs: positionMs.value,
       durationMs: durationMs.value,
     );
-    if (force) updateIslandOverlay(); // 播放态切换跟随岛（进度不用逐秒推）
+    updateIslandOverlay(); // 播放态/进度跟随岛（本函数已 1s 节流，前台内部短路）
   }
 
   /// 海报落本地文件（设计 §八：系统通知不拉网络图）→ 回填后重发布

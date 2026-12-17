@@ -1,11 +1,26 @@
 import 'package:flutter/services.dart';
 
-/// 后台灵动岛原生悬浮窗桥（docs/music/MUSIC-BALL-FUSION-DESIGN.md §七）：
-/// 形态=岛形胶囊 + 后台开关开时，app 退后台/桌面在状态栏挖孔位置保留黑胶囊岛。
-/// 原生侧 IslandOverlay.kt；全部调用吞异常（桌面 MissingPluginException /
-/// 未授权 BadTokenException 静默——调用方无需判平台）。
+/// 后台灵动岛原生悬浮窗桥：退后台顶部摄像头旁小圆封面，点按展开大卡片
+/// （封面/歌名歌手/进度/上一首/暂停播放/下一首/收藏），再点收回小圆，
+/// 拖动吸附。原生侧 IslandOverlay.kt；全部调用吞异常（桌面
+/// MissingPluginException / 未授权静默——调用方无需判平台）。
 abstract final class IslandOverlay {
   static const _ch = MethodChannel('com.dsplayer/island');
+
+  /// 大卡片控制动作回调（prev/play/next/fav），MusicController 装配
+  static void Function(String action)? onAction;
+  static bool _handlerReady = false;
+
+  static void ensureActionHandler() {
+    if (_handlerReady) return;
+    _handlerReady = true;
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'action') {
+        onAction?.call(call.arguments as String? ?? '');
+      }
+      return null;
+    });
+  }
 
   static Future<bool> isPermissionGranted() async {
     try {
@@ -22,33 +37,74 @@ abstract final class IslandOverlay {
     } catch (_) {}
   }
 
+  static Map<String, Object?> _args({
+    required String title,
+    required String artist,
+    String? cover,
+    required bool playing,
+    required bool fav,
+    required int posMs,
+    required int durMs,
+  }) =>
+      {
+        'title': title,
+        'artist': artist,
+        'cover': cover,
+        'playing': playing,
+        'fav': fav,
+        'posMs': posMs,
+        'durMs': durMs,
+      };
+
   /// 退后台呈现（已显示则仅更新内容）
   static Future<void> show({
     required String title,
+    required String artist,
     String? cover,
     required bool playing,
+    required bool fav,
+    required int posMs,
+    required int durMs,
   }) async {
     try {
-      await _ch.invokeMethod('show', {
-        'title': title,
-        'cover': cover,
-        'playing': playing,
-      });
+      await _ch.invokeMethod(
+        'show',
+        _args(
+          title: title,
+          artist: artist,
+          cover: cover,
+          playing: playing,
+          fav: fav,
+          posMs: posMs,
+          durMs: durMs,
+        ),
+      );
     } catch (_) {}
   }
 
-  /// 曲目/播放态变化跟随（未显示时原生侧 no-op）
+  /// 曲目/播放态/进度跟随（未显示时原生侧 no-op）
   static Future<void> update({
     required String title,
+    required String artist,
     String? cover,
     required bool playing,
+    required bool fav,
+    required int posMs,
+    required int durMs,
   }) async {
     try {
-      await _ch.invokeMethod('update', {
-        'title': title,
-        'cover': cover,
-        'playing': playing,
-      });
+      await _ch.invokeMethod(
+        'update',
+        _args(
+          title: title,
+          artist: artist,
+          cover: cover,
+          playing: playing,
+          fav: fav,
+          posMs: posMs,
+          durMs: durMs,
+        ),
+      );
     } catch (_) {}
   }
 
