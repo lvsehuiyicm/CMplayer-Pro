@@ -44,11 +44,13 @@ void main() {
     LegadoCheckStore.debugSetTestBackend({});
     final service = LegadoSourceService.to;
     service.loaded.value = true;
-    service.sources.assignAll([
-      src('源一', 'https://a.com', '可用版'),
-      src('源二', 'https://b.com', '可用版', enabled: false),
-      src('别的源', 'https://c.com', '待校验版'),
-    ]);
+    service.sources
+      ..clear()
+      ..addAll([
+        src('源一', 'https://a.com', '可用版'),
+        src('源二', 'https://b.com', '可用版', enabled: false),
+        src('别的源', 'https://c.com', '待校验版'),
+      ]);
   });
 
   tearDown(() {
@@ -170,7 +172,7 @@ void main() {
     expect(LegadoCheckStore.recordFor(other.key), isNull);
   });
 
-  test('不是书源备份文件明确拒绝', () async {
+  test('不是书源备份文件明确拒绝', () {
     final file = File(path.join(temp.path, 'bad.zip'))
       ..writeAsStringSync('{"kind":"book-backup","sources":[]}');
     expect(

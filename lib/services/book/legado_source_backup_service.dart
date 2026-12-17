@@ -1,5 +1,5 @@
 import 'dart:convert' show utf8;
-import 'dart:io' show Directory, File, Platform;
+import 'dart:io' show Directory, File, FileSystemException, Platform;
 
 import 'package:archive/archive.dart' show ArchiveFile, ZipDecoder;
 import 'package:archive/archive_io.dart' show ZipFileEncoder;
@@ -124,8 +124,7 @@ abstract final class LegadoSourceBackupService {
     if (bytes.length > _maxBackupBytes) {
       throw LegadoException('书源备份内容过大（超过 64MB），请少选几个包分开备份');
     }
-    final dir = Directory(dirPath);
-    dir.createSync(recursive: true);
+    Directory(dirPath).createSync(recursive: true);
     final baseName = backupFileName();
     final stem = path.basenameWithoutExtension(baseName);
     File? file;
