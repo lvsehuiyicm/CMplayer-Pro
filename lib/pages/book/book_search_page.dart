@@ -278,12 +278,23 @@ class _BookSearchPageState extends State<BookSearchPage> {
           Expanded(
             child: Obx(() {
               final loaded = LegadoSourceService.to.loaded.value;
-              final hasSource =
-                  LegadoSourceService.to.searchable.isNotEmpty;
+              final svc = LegadoSourceService.to;
+              final hasSource = svc.searchable.isNotEmpty;
               final results = List.of(_results);
               final searching = _searching.value;
               if (loaded && !hasSource) {
+                // 真没源才引导导入；源都在但停用/无搜索
+                // 规则说实话，不误报没书源
                 return NoBookSourceHint(
+                  message: svc.sources.isEmpty
+                      ? '还没有书源，先导入书源包就能搜书看书'
+                      : svc.enabled.isEmpty
+                          ? '书源都停用了（或整包停用），'
+                              '去书源管理开启就能搜书'
+                          : '启用着的书源都没有搜索规则，'
+                              '去书源管理换个包或开启别的源',
+                  buttonLabel:
+                      svc.sources.isEmpty ? '去导入书源' : '去书源管理',
                   onManage: () =>
                       goInstant(() => const BookSourceManagePage()),
                 );

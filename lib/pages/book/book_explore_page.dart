@@ -13,11 +13,11 @@ import 'package:ds_player/services/book/legado_webview.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 书籍发现（xu 2026-12-15 照阅读录屏）：顶部搜索框过滤书源
-/// 列表；输入后下方先出「按书名/作者搜」入口（xu 2026-12-16：
-/// 不光能搜源，还要按书名和作者也能搜），点它或按键盘搜索键
-/// 进搜书页自动搜；下方启用书源逐行（>），点一个源原地展开
-/// 它的发现分类 chips，点 chip 进书单页。
+/// 书籍发现（0.0.52 按书源包，xu 看图定）：先列启用的
+/// 书源包，点哪个包只看该包的源，不混；包内有发现分类
+/// 的源点开看分类 chips，无发现分类的标明并点进搜书
+/// （以前无发现分类的源被全滤掉、空态误报没书源）。
+/// 顶部搜索框过滤包/源，输入后出「按书名/作者搜」入口。
 class BookExplorePage extends StatefulWidget {
   const BookExplorePage({super.key});
 
@@ -27,6 +27,9 @@ class BookExplorePage extends StatefulWidget {
 
 class _BookExplorePageState extends State<BookExplorePage> {
   final _query = ''.obs;
+
+  /// 当前打开的包 id；null = 包列表
+  final _openPackId = RxnString();
   final _expandedKey = RxnString();
   final _loadingKey = RxnString();
   final _errors = RxMap<String, String>();
@@ -35,9 +38,28 @@ class _BookExplorePageState extends State<BookExplorePage> {
   // 退出页面取消在飞的发现加载，不再退出后弹浏览器
   final _token = LegadoWebViewCancelToken();
 
-  // 发现含全部类型源（漫画/音频/文件/视频行带类型徽标）
-  List<LegadoSource> get _explorable =>
-      LegadoSourceService.to.enabled.where((s) => s.explorable).toList();
+  void _openPack(String packId) {
+    _openPackId.value = packId;
+    _expandedKey.value = null;
+    _searchCtrl.clear();
+    _query.value = '';
+  }
+
+  void _closePack() {
+    _openPackId.value = null;
+    _expandedKey.value = null;
+    _searchCtrl.clear();
+    _query.value = '';
+  }
+
+  static const _packColors = [
+    Color(0xFF16A35A),
+    Color(0xFFF58C1E),
+    Color(0xFF466EE6),
+    Color(0xFF9650C8),
+    Color(0xFF0E9594),
+    Color(0xFFD64570),
+  ];
 
   @override
   void initState() {
@@ -185,139 +207,327 @@ class _BookExplorePageState extends State<BookExplorePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: BookTheme.scaffoldColor,
-      body: SafeArea(bottom: false, child: Obx(() {
-        final loaded = LegadoSourceService.to.loaded.value;
-        final query = _query.value.trim().toLowerCase();
-        final expanded = _expandedKey.value;
-        // 同步段读 Rx 完成依赖注册（展开体读 loading/errors）
-        _loadingKey.value;
-        _errors.length;
-        final all = _explorable;
-        if (loaded && all.isEmpty) {
-          return NoBookSourceHint(
-            onManage: () => goInstant(() => const BookSourceManagePage()),
-          );
-        }
-        final sources = query.isEmpty
-            ? all
-            : all
-                  .where(
-                    (s) =>
-                        s.name.toLowerCase().contains(query) ||
-                        s.group.toLowerCase().contains(query),
-                  )
-                  .toList();
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-              child: ClearableTextField(
-                controller: _searchCtrl,
-                onChanged: (v) => _query.value = v,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (v) {
-                  final kw = v.trim();
-                  if (kw.isNotEmpty) {
-                    unawaited(goInstant(
-                      () => BookSearchPage(initialKeyword: kw),
-                    ));
-                  }
-                },
-                decoration: InputDecoration(
-                  hintText: '搜书源、书名或作者',
-                  prefixIcon: const Icon(Icons.search, size: 20),
-                  isDense: true,
-                  filled: true,
-                  fillColor: BookTheme.surface,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-              ),
-            ),
-            // 按书名/作者搜书入口：输入即出现，源过滤照常在下方
-            if (query.isNotEmpty)
-              ListTile(
-                leading: Icon(Icons.menu_book_outlined,
-                    color: BookTheme.text2),
-                title: Text(
-                  '按书名/作者搜「${_query.value.trim()}」',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 15, color: BookTheme.text1),
-                ),
-                subtitle: const Text('在全部启用书源里搜这本书'),
-                trailing:
-                    Icon(Icons.chevron_right, color: BookTheme.text3),
-                onTap: () => unawaited(goInstant(
-                  () => BookSearchPage(
-                    initialKeyword: _query.value.trim(),
-                  ),
-                )),
-              ),
-            if (query.isNotEmpty) const Divider(height: 1, indent: 16),
-            Expanded(
-              child: sources.isEmpty
-                  ? Center(
-                      child: Text(
-                        loaded ? '没有匹配的书源' : '正在加载书源…',
-                        style: TextStyle(color: BookTheme.text3),
-                      ),
-                    )
-                  : ListView.builder(
-                      // 不带随展开/加载变的 key：换 key 整表重建
-                      // 滚动跳顶（审计项）
-                      itemCount: sources.length,
-                      itemBuilder: (_, i) {
-                        final source = sources[i];
-                        final isOpen = source.key == expanded;
-                        return Column(
-                          children: [
-                            ListTile(
-                              title: Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      source.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        color: BookTheme.text1,
-                                      ),
-                                    ),
-                                  ),
-                                  BookTypeBadge(source: source),
-                                ],
-                              ),
-                              subtitle: source.group.isEmpty
-                                  ? null
-                                  : Text(
-                                      source.group,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                              trailing: Icon(
-                                isOpen
-                                    ? Icons.expand_less
-                                    : Icons.chevron_right,
-                                color: BookTheme.text3,
-                              ),
-                              onTap: () => unawaited(_toggle(source)),
+    return Obx(() {
+      final svc = LegadoSourceService.to;
+      final loaded = svc.loaded.value;
+      final query = _query.value.trim().toLowerCase();
+      final expanded = _expandedKey.value;
+      final openId = _openPackId.value;
+      // 同步段读 Rx 完成依赖注册（展开体读 loading/errors）
+      _loadingKey.value;
+      _errors.length;
+      final packs = svc.packs;
+      final openPack = openId == null ? null : svc.packById(openId);
+      return PopScope(
+        canPop: openPack == null,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _closePack();
+        },
+        child: Scaffold(
+          backgroundColor: BookTheme.scaffoldColor,
+          body: SafeArea(
+            bottom: false,
+            child: !loaded
+                ? const Center(child: CircularProgressIndicator())
+                : svc.sources.isEmpty
+                    ? NoBookSourceHint(
+                        onManage: () => goInstant(
+                          () => const BookSourceManagePage(),
+                        ),
+                      )
+                    : svc.enabled.isEmpty
+                        ? NoBookSourceHint(
+                            message: '书源都停用了（或整包停用），'
+                                '去书源管理开启就能搜书看书',
+                            buttonLabel: '去开启书源',
+                            onManage: () => goInstant(
+                              () => const BookSourceManagePage(),
                             ),
-                            if (isOpen) _expandedBody(source),
-                            const Divider(height: 1, indent: 16),
-                          ],
-                        );
-                      },
-                    ),
+                          )
+                        : openPack == null
+                            ? _packList(packs, query)
+                            : _packDetail(openPack, query, expanded),
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _searchField(String hint) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: ClearableTextField(
+        controller: _searchCtrl,
+        onChanged: (v) => _query.value = v,
+        textInputAction: TextInputAction.search,
+        onSubmitted: (v) {
+          final kw = v.trim();
+          if (kw.isNotEmpty) {
+            unawaited(goInstant(
+              () => BookSearchPage(initialKeyword: kw),
+            ));
+          }
+        },
+        decoration: InputDecoration(
+          hintText: hint,
+          prefixIcon: const Icon(Icons.search, size: 20),
+          isDense: true,
+          filled: true,
+          fillColor: BookTheme.surface,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(24),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _searchBookEntry() {
+    final kw = _query.value.trim();
+    return Column(
+      children: [
+        ListTile(
+          leading:
+              Icon(Icons.menu_book_outlined, color: BookTheme.text2),
+          title: Text(
+            '按书名/作者搜「$kw」',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 15, color: BookTheme.text1),
+          ),
+          subtitle: const Text('在全部启用书源里搜这本书'),
+          trailing: Icon(Icons.chevron_right, color: BookTheme.text3),
+          onTap: () => unawaited(goInstant(
+            () => BookSearchPage(initialKeyword: kw),
+          )),
+        ),
+        const Divider(height: 1, indent: 16),
+      ],
+    );
+  }
+
+  /// 包列表：只列启用的包（整包开着且包内有启用源），
+  /// 搜索框按包名或包内源名/分组过滤包。
+  Widget _packList(List<LegadoSourcePack> packs, String query) {
+    final enabledPacks = packs
+        .where((p) => p.packEnabled && p.effectiveCount > 0)
+        .toList();
+    final visible = query.isEmpty
+        ? enabledPacks
+        : enabledPacks.where((p) {
+            if (p.name.toLowerCase().contains(query)) return true;
+            return p.sources.any(
+              (s) =>
+                  s.effectiveEnabled &&
+                  (s.name.toLowerCase().contains(query) ||
+                      s.group.toLowerCase().contains(query)),
+            );
+          }).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _searchField('搜书名、作者，或找书源包'),
+        if (query.isNotEmpty) _searchBookEntry(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: Text(
+            '书源包（点哪个看哪个）',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: BookTheme.text1,
             ),
-          ],
-        );
-      })),
+          ),
+        ),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
+                  child: Text(
+                    '没有匹配的书源包',
+                    style: TextStyle(color: BookTheme.text3),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
+                  itemCount: visible.length,
+                  itemBuilder: (_, i) {
+                    final pack = visible[i];
+                    final color = pack.id.isEmpty
+                        ? const Color(0xFF969696)
+                        : _packColors[i % _packColors.length];
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        onTap: () => _openPack(pack.id),
+                        leading: Container(
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: color,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Text(
+                            '包',
+                            style: TextStyle(
+                              fontSize: 18,
+                              color: Color(0xFFFFFFFF),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        title: Text(
+                          pack.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 16,
+                            color: BookTheme.text1,
+                          ),
+                        ),
+                        subtitle: Text(
+                          pack.explorableCount > 0
+                              ? '${pack.effectiveCount} 个源 · '
+                                  '${pack.explorableCount} 个有发现分类'
+                              : '${pack.effectiveCount} 个源 · '
+                                  '无发现分类，可搜书',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: BookTheme.text3,
+                          ),
+                        ),
+                        trailing: Icon(
+                          Icons.chevron_right,
+                          color: BookTheme.text3,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  /// 包内源列表：只看这个包启用着的源，有发现分类的
+  /// 点开看分类，无发现分类的标明并点进搜书。
+  Widget _packDetail(
+    LegadoSourcePack pack,
+    String query,
+    String? expanded,
+  ) {
+    final enabledSources =
+        pack.sources.where((s) => s.effectiveEnabled).toList();
+    // 有发现分类的排前面（稳定分区，不打乱包内原序）
+    final ordered = [
+      ...enabledSources.where((s) => s.explorable),
+      ...enabledSources.where((s) => !s.explorable),
+    ];
+    final sources = query.isEmpty
+        ? ordered
+        : ordered
+            .where(
+              (s) =>
+                  s.name.toLowerCase().contains(query) ||
+                  s.group.toLowerCase().contains(query),
+            )
+            .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: Text(
+            pack.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: BookTheme.text1,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 2, 16, 0),
+          child: TextButton.icon(
+            onPressed: _closePack,
+            icon: const Icon(Icons.chevron_left, size: 20),
+            label: const Text('返回书源包'),
+          ),
+        ),
+        _searchField('找这个包里的书源'),
+        if (query.isNotEmpty) _searchBookEntry(),
+        Expanded(
+          child: sources.isEmpty
+              ? Center(
+                  child: Text(
+                    enabledSources.isEmpty
+                        ? '这个包里的源都停用了，去书源管理开启'
+                        : '没有匹配的书源',
+                    style: TextStyle(color: BookTheme.text3),
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: sources.length,
+                  itemBuilder: (_, i) {
+                    final source = sources[i];
+                    final isOpen = source.key == expanded;
+                    final subtitle = [
+                      if (source.group.isNotEmpty) source.group,
+                      source.explorable
+                          ? '点开看发现分类'
+                          : '无发现分类 · 点进去搜书',
+                    ].join(' · ');
+                    return Column(
+                      children: [
+                        ListTile(
+                          title: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  source.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    color: BookTheme.text1,
+                                  ),
+                                ),
+                              ),
+                              BookTypeBadge(source: source),
+                            ],
+                          ),
+                          subtitle: Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: Icon(
+                            isOpen
+                                ? Icons.expand_less
+                                : Icons.chevron_right,
+                            color: BookTheme.text3,
+                          ),
+                          onTap: () {
+                            if (source.explorable) {
+                              unawaited(_toggle(source));
+                            } else {
+                              unawaited(goInstant(
+                                () => const BookSearchPage(),
+                              ));
+                            }
+                          },
+                        ),
+                        if (isOpen) _expandedBody(source),
+                        const Divider(height: 1, indent: 16),
+                      ],
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }

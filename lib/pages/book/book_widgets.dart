@@ -239,9 +239,19 @@ class BookTypeBadge extends StatelessWidget {
 
 /// 无书源引导（搜索/发现共用）。
 class NoBookSourceHint extends StatelessWidget {
-  const NoBookSourceHint({super.key, required this.onManage});
+  const NoBookSourceHint({
+    super.key,
+    required this.onManage,
+    this.message = '还没有书源，先导入书源包就能搜书看书',
+    this.buttonLabel = '去导入书源',
+  });
 
   final VoidCallback onManage;
+
+  /// 真没源才说没书源；源都在但都停用/不能搜时
+  /// 调用方传实话，不误报（0.0.52）
+  final String message;
+  final String buttonLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -255,14 +265,14 @@ class NoBookSourceHint extends StatelessWidget {
                 size: 52, color: BookTheme.text3),
             const SizedBox(height: 14),
             Text(
-              '还没有书源，先导入书源包就能搜书看书',
+              message,
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 15, color: BookTheme.text2),
             ),
             const SizedBox(height: 16),
             FilledButton(
               onPressed: onManage,
-              child: const Text('去导入书源'),
+              child: Text(buttonLabel),
             ),
           ],
         ),

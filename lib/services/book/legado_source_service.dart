@@ -103,7 +103,7 @@ class LegadoSourceService extends GetxService {
           list = null;
         }
         if (list != null) {
-          sources.assignAll(list.map(LegadoSource.new));
+          sources.assignAll(_normalized(list));
           try {
             await _persist();
           } catch (_) {
@@ -129,7 +129,7 @@ class LegadoSourceService extends GetxService {
         sources.clear();
         return;
       }
-      sources.assignAll(list.map(LegadoSource.new));
+      sources.assignAll(_normalized(list));
     } finally {
       loaded.value = true;
     }
@@ -149,7 +149,7 @@ class LegadoSourceService extends GetxService {
         return await action();
       } catch (_) {
         sources
-          ..assignAll(snapshot.map(LegadoSource.new))
+          ..assignAll(_normalized(snapshot))
           ..refresh();
         rethrow;
       }
@@ -158,8 +158,23 @@ class LegadoSourceService extends GetxService {
     return run;
   }
 
+  /// 真正能用的源：整包开着且单个源开着（搜书/发现/
+  /// 换源/补封面统一口径，停用包的源不混进来）
   List<LegadoSource> get enabled =>
-      sources.where((s) => s.enabled).toList();
+      sources.where((s) => s.effectiveEnabled).toList();
+
+  /// 全部书源包（导入顺序，未分组垫底）
+  List<LegadoSourcePack> get packs => groupLegadoPacks(sources);
+
+  List<LegadoSource> sourcesInPack(String packId) =>
+      sources.where((s) => s.packId == packId).toList();
+
+  LegadoSourcePack? packById(String packId) {
+    for (final pack in packs) {
+      if (pack.id == packId) return pack;
+    }
+    return null;
+  }
 
   /// 可搜索源（含小说/音频/漫画/文件/视频全部类型，排序不变）
   List<LegadoSource> get searchable =>
@@ -169,9 +184,13 @@ class LegadoSourceService extends GetxService {
           return w != 0 ? w : a.customOrder.compareTo(b.customOrder);
         });
 
-  List<String> get groups {
+  List<String> get groups => groupsInPack(null);
+
+  /// 某包内的分组（packId 为 null = 全部源）
+  List<String> groupsInPack(String? packId) {
     final set = <String>{};
     for (final s in sources) {
+      if (packId != null && s.packId != packId) continue;
       for (final g in s.group.split(',')) {
         final t = g.trim();
         if (t.isNotEmpty) set.add(t);
@@ -180,46 +199,160 @@ class LegadoSourceService extends GetxService {
     return set.toList()..sort();
   }
 
-  LegadoSource? byUrl(String url) {
+  /// 按地址找源：书架条目带了包 id 就先认那个包里的
+  /// 那份（同源跨包不串）；包已删/旧条目没包信息时
+  /// 回落任一同址源，优先真正能用的。
+  LegadoSource? byUrl(String url, {String packId = ''}) {
+    LegadoSource? fallback;
     for (final s in sources) {
-      if (s.url == url) return s;
+      if (s.url != url) continue;
+      if (packId.isNotEmpty && s.packId == packId) return s;
+      if (s.effectiveEnabled) fallback ??= s;
+      fallback ??= s;
     }
-    return null;
+    return fallback;
+  }
+
+  /// 归一源表：包字段补齐（有包名没 id 按名补 id、
+  /// 有 id 没包名用 id 后段）、同包整包开关统一成
+  /// 首现值、同身份（包+地址）重复只留第一份。
+  static List<LegadoSource> _normalized(
+    List<Map<String, dynamic>> list,
+  ) {
+    final out = <LegadoSource>[];
+    final seen = <String>{};
+    final packSwitch = <String, bool>{};
+    for (final raw in list) {
+      final src = LegadoSource(raw);
+      if (src.url.isEmpty || src.name.isEmpty) continue;
+      if (src.packId.isEmpty &&
+          !raw.containsKey('_cmPackId') &&
+          src.packName != legadoUngroupedPackName) {
+        src.packId = legadoPackIdForName(src.packName);
+      }
+      if (src.packId.isNotEmpty &&
+          raw['_cmPackName']?.toString().trim().isEmpty != false) {
+        src.packName = src.packId.startsWith('pack:')
+            ? src.packId.substring(5)
+            : src.packId;
+      }
+      final sw = packSwitch.putIfAbsent(
+        src.packId,
+        () => src.packEnabled,
+      );
+      src.packEnabled = sw;
+      if (!seen.add(src.key)) continue;
+      out.add(src);
+    }
+    return out;
   }
 
   /// 导入一段书源 JSON 文本（单个对象或数组）。返回 (新增, 更新)。
-  Future<(int, int)> importText(String text) => _mutate(() async {
+  ///
+  /// [packName] 非空 = 这次导入单独成一个包（名=文件名/
+  /// 链接名）：同名包重复导入是更新这一包——包内同址源
+  /// 更新（保留启停/整包开关）、新源加入、新版里没了的
+  /// 旧源移出这一包，不重复堆第二份；别的包同址源不动。
+  /// [preservePack] = 备份合并恢复：源自带的包信息原样
+  /// 保留（旧备份没包信息进未分组），不整包替换。
+  Future<(int, int)> importText(
+    String text, {
+    String? packName,
+    bool preservePack = false,
+  }) =>
+      _mutate(() async {
         final (packOk, list) = await compute(_parsePackChecked, text);
         if (!packOk || list.isEmpty) {
           throw LegadoException('没有识别到书源，请确认是「阅读」格式的 json');
         }
+        final name = packName == null
+            ? null
+            : legadoNormalizePackName(packName);
+        final packId = name == null ? null : legadoPackIdForName(name);
+        // 更新同名包时整包开关沿用旧值，不因重导入被打开
+        final oldPack = packId == null ? null : packById(packId);
+        final oldPackSwitch = oldPack?.packEnabled ?? true;
+        // 包被改过名：同名文件重导入更新内容，不把名字改回去
+        final displayName = oldPack?.name ?? name;
         var added = 0;
         var updated = 0;
         final index = {for (final s in sources) s.key: s};
+        final incomingKeys = <String>{};
+        // 已有包的整包开关（备份合并时新源跟随现有包开关，
+        // 不出现同包一半开一半关）
+        final existingSwitch = {
+          for (final pack in packs) pack.id: pack.packEnabled,
+        };
         for (final raw in list) {
           final src = LegadoSource(raw);
           if (src.url.isEmpty || src.name.isEmpty) continue;
+          if (name != null && packId != null) {
+            src
+              ..packId = packId
+              ..packName = displayName!
+              ..packEnabled = oldPackSwitch;
+          } else if (preservePack) {
+            final sw = existingSwitch[src.packId];
+            if (sw != null) src.packEnabled = sw;
+          } else {
+            // 没指定包又不保留：按未分组导入，清掉文本里
+            // 可能夹带的包标记，不冒充已有包
+            raw
+              ..remove('_cmPackId')
+              ..remove('_cmPackName')
+              ..remove('_cmPackEnabled');
+          }
+          if (!incomingKeys.add(src.key)) continue;
           final old = index[src.key];
           if (old == null) {
             sources.add(src);
             index[src.key] = src;
             added++;
           } else {
-            // 更新保留用户启停选择
+            // 更新保留用户启停选择（单个 + 整包）
             raw['enabled'] = old.enabled;
+            src.packEnabled = old.packEnabled;
             sources[sources.indexOf(old)] = src;
             index[src.key] = src;
             updated++;
           }
         }
+        if (added + updated == 0) {
+          throw LegadoException('没有识别到书源，请确认是「阅读」格式的 json');
+        }
+        // 同名包更新：新版文件里没了的旧源移出这一包
+        // （只动这一包，别的包同址源与登录态不连坐）
+        final stale = <LegadoSource>[];
+        if (packId != null) {
+          stale.addAll(sources.where(
+            (s) => s.packId == packId && !incomingKeys.contains(s.key),
+          ));
+          if (stale.isNotEmpty) {
+            final staleKeys = {for (final s in stale) s.key};
+            sources.removeWhere((s) => staleKeys.contains(s.key));
+          }
+        }
         sources.refresh();
         await _persist();
+        for (final s in stale) {
+          await _clearLoginState(s);
+        }
         return (added, updated);
       });
 
-  Future<(int, int)> importFile(String filePath) async {
+  /// 本地文件导入：包名取文件名（[displayName] 是选择器
+  /// 给的原名，路径可能是缓存副本名，以原名为准）。
+  Future<(int, int)> importFile(
+    String filePath, {
+    String? displayName,
+  }) async {
     final bytes = await File(filePath).readAsBytes();
-    return importText(decodeTxtBytes(bytes));
+    return importText(
+      decodeTxtBytes(bytes),
+      packName: legadoPackNameFromFileName(
+        displayName ?? path.basename(filePath),
+      ),
+    );
   }
 
   Future<(int, int)> importLink(String url) async {
@@ -244,7 +377,10 @@ class LegadoSourceService extends GetxService {
       }
     }
     if (bytes.isEmpty) throw LegadoException('链接下载为空');
-    return importText(decodeTxtBytes(Uint8List.fromList(bytes)));
+    return importText(
+      decodeTxtBytes(Uint8List.fromList(bytes)),
+      packName: legadoPackNameFromLink(url),
+    );
   }
 
   Future<void> setEnabled(LegadoSource source, bool enabled) =>
@@ -254,9 +390,14 @@ class LegadoSourceService extends GetxService {
         await _persist();
       });
 
-  Future<void> setGroupEnabled(String group, bool enabled) =>
+  Future<void> setGroupEnabled(
+    String group,
+    bool enabled, {
+    String? packId,
+  }) =>
       _mutate(() async {
         for (final s in sources) {
+          if (packId != null && s.packId != packId) continue;
           if (s.group.split(',').map((g) => g.trim()).contains(group)) {
             s.enabled = enabled;
           }
@@ -265,9 +406,33 @@ class LegadoSourceService extends GetxService {
         await _persist();
       });
 
+  /// 整包开关：只动包开关，包内单个源启停选择保留
+  Future<void> setPackEnabled(String packId, bool enabled) =>
+      _mutate(() async {
+        for (final s in sources) {
+          if (s.packId == packId) s.packEnabled = enabled;
+        }
+        sources.refresh();
+        await _persist();
+      });
+
+  /// 本包全部源单个启停（不动整包开关）
+  Future<void> setPackSourcesEnabled(String packId, bool enabled) =>
+      _mutate(() async {
+        for (final s in sources) {
+          if (s.packId == packId) s.enabled = enabled;
+        }
+        sources.refresh();
+        await _persist();
+      });
+
+  /// 全部启用/停用：整包开关与单个开关一起动，
+  /// 不出现「全启用了却因整包关着搜不到」
   Future<void> setAllEnabled(bool enabled) => _mutate(() async {
         for (final s in sources) {
-          s.enabled = enabled;
+          s
+            ..enabled = enabled
+            ..packEnabled = enabled;
         }
         sources.refresh();
         await _persist();
@@ -281,7 +446,13 @@ class LegadoSourceService extends GetxService {
     final owned = LegadoStateStore.cookiePairsByHost(source.key);
     LegadoStateStore.clearSource(source.key);
     await LegadoStateStore.flushAsync();
-    await LegadoWebView.clearOwnedCookies(owned);
+    // 同址源在别的包里还在：全局 cookie 可能正是那份
+    // 登录在用，不连坐清掉（同源跨包不串）
+    final sameUrlRemains =
+        sources.any((s) => s.url == source.url && s.key != source.key);
+    if (!sameUrlRemains) {
+      await LegadoWebView.clearOwnedCookies(owned);
+    }
   }
 
   /// 备份覆盖恢复删掉的旧源清登录态（整表替换本身不
@@ -322,21 +493,53 @@ class LegadoSourceService extends GetxService {
         return removed;
       });
 
+  /// 改包名：只改显示名，包身份不变（登录态/变量/
+  /// 书架条目认的包 id 都不丢）；与别的包重名拒绝。
+  /// 改名后同名文件重导入仍更新这一包且不改回旧名。
+  Future<void> renamePack(String packId, String newName) =>
+      _mutate(() async {
+        final name = legadoNormalizePackName(newName);
+        final current = packById(packId);
+        if (current == null) throw LegadoException('这个书源包不存在了');
+        if (name == current.name) return;
+        if (packId.isNotEmpty && name == legadoUngroupedPackName) {
+          throw LegadoException('这个名字是未分组包专用的，换个名字');
+        }
+        final derivedId = legadoPackIdForName(name);
+        for (final pack in packs) {
+          if (pack.id == packId) continue;
+          if (pack.name == name || pack.id == derivedId) {
+            throw LegadoException('已有同名书源包「$name」，换个名字');
+          }
+        }
+        for (final s in sources) {
+          if (s.packId == packId) {
+            s
+              ..packId = packId
+              ..packName = name;
+          }
+        }
+        sources.refresh();
+        await _persist();
+      });
+
+  /// 删除整个包：只删这一包的源（别的包同址源不动），
+  /// 返回删掉个数。
+  Future<int> removePack(String packId) =>
+      removeMany(sourcesInPack(packId));
+
   /// 备份恢复/回滚专用：整表替换为 [rawList] 并落盘，
   /// 不清任何源的登录态（回滚把全部源删了再导入会把
   /// 登录态全清掉，审计严重项）。[rawList] 为空即清空。
   /// 返回实际写入个数（无效条目跳过）。
   Future<int> replaceAllForRestore(List<dynamic> rawList) =>
       _mutate(() async {
-        final list = <LegadoSource>[];
-        final seen = <String>{};
-        for (final raw in rawList) {
-          if (raw is! Map) continue;
-          final src = LegadoSource(Map<String, dynamic>.from(raw));
-          if (src.url.isEmpty || src.name.isEmpty) continue;
-          if (!seen.add(src.key)) continue;
-          list.add(src);
-        }
+        // 包信息随 raw 恢复（旧备份没包字段进未分组），
+        // 同身份去重、整包开关归一与加载同口径
+        final list = _normalized([
+          for (final raw in rawList)
+            if (raw is Map) Map<String, dynamic>.from(raw),
+        ]);
         sources
           ..assignAll(list)
           ..refresh();

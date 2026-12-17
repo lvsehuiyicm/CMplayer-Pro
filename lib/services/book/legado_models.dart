@@ -47,6 +47,27 @@ class LegadoSource {
   int get customOrder => (raw['customOrder'] as num?)?.toInt() ?? 0;
   bool get enabled => raw['enabled'] != false;
   set enabled(bool v) => raw['enabled'] = v;
+
+  /// 所属书源包（0.0.52，xu：导入哪个包点哪个包看，
+  /// 不混在一起）：包信息随源原始 JSON 落盘/备份，
+  /// 旧源/旧备份没有这两个字段 = 未分组，不丢。
+  String get packId => _s('_cmPackId');
+  set packId(String v) => raw['_cmPackId'] = v;
+  String get packName {
+    final n = _s('_cmPackName').trim();
+    return n.isEmpty ? legadoUngroupedPackName : n;
+  }
+
+  set packName(String v) => raw['_cmPackName'] = v;
+
+  /// 整包开关（与单个源启停分开记：关包再开包，
+  /// 包内单个源原来的启停选择还在）
+  bool get packEnabled => raw['_cmPackEnabled'] != false;
+  set packEnabled(bool v) => raw['_cmPackEnabled'] = v;
+
+  /// 真正能用的源：整包开着且单个源开着。搜书/发现/
+  /// 换源/补封面一律按这个口径，不混停用包的源。
+  bool get effectiveEnabled => packEnabled && enabled;
   bool get enabledExplore => raw['enabledExplore'] != false;
   bool get cookieJar => raw['enabledCookieJar'] == true;
   String get searchUrl => _s('searchUrl');
@@ -66,8 +87,10 @@ class LegadoSource {
   String get jsLib => _s('jsLib');
   String get concurrentRate => _s('concurrentRate');
 
-  /// 唯一键：源地址（同址重复导入以新替旧）
-  String get key => url;
+  /// 唯一键：包 + 源地址。同一个源在不同包里是两份，
+  /// 启停/登录态/变量/cookie 互不串（身份含包）；
+  /// 未分组旧源键仍是纯地址，旧登录态不丢。
+  String get key => packId.isEmpty ? url : '$packId\n$url';
 
   bool get searchable => searchUrl.isNotEmpty && _rule('ruleSearch', 'bookList').isNotEmpty;
   bool get explorable =>
@@ -86,6 +109,93 @@ class LegadoSource {
     final v = ruleMap(section)[field];
     return v?.toString() ?? '';
   }
+}
+
+
+/// 未分组包名：0.0.52 以前导入混在一起的旧源归这里。
+const String legadoUngroupedPackName = '以前导入的（未分组）';
+
+/// 包名归一：去首尾空白；空名回落未分组。
+String legadoNormalizePackName(String name) {
+  final n = name.trim();
+  return n.isEmpty ? legadoUngroupedPackName : n;
+}
+
+/// 包身份由包名定：重复导入同名包是更新同一包，
+/// 不重复堆一份。未分组包 id 为空（旧源键不变）。
+String legadoPackIdForName(String name) {
+  final n = legadoNormalizePackName(name);
+  return n == legadoUngroupedPackName ? '' : 'pack:$n';
+}
+
+/// 本地文件名 → 包名：去目录去扩展名
+/// （bookSource_全部合并待校验版.json → bookSource_全部合并待校验版）。
+String legadoPackNameFromFileName(String fileName) {
+  var n = fileName.replaceAll('\\', '/').split('/').last.trim();
+  final dot = n.lastIndexOf('.');
+  if (dot > 0) n = n.substring(0, dot);
+  return legadoNormalizePackName(n);
+}
+
+/// 在线链接 → 包名：取路径最后一段去扩展名并解码，
+/// 没有文件名就用域名（链接名）。
+String legadoPackNameFromLink(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return legadoUngroupedPackName;
+  final segs = uri.pathSegments.where((e) => e.trim().isNotEmpty).toList();
+  if (segs.isNotEmpty) {
+    var last = segs.last;
+    try {
+      last = Uri.decodeComponent(last);
+    } catch (_) {}
+    final name = legadoPackNameFromFileName(last);
+    if (name != legadoUngroupedPackName) return name;
+  }
+  return legadoNormalizePackName(uri.host);
+}
+
+/// 一个书源包的汇总（管理页/发现页包列表共用）。
+class LegadoSourcePack {
+  const LegadoSourcePack({
+    required this.id,
+    required this.name,
+    required this.sources,
+  });
+
+  final String id;
+  final String name;
+  final List<LegadoSource> sources;
+
+  int get total => sources.length;
+  bool get packEnabled =>
+      sources.isEmpty || sources.first.packEnabled;
+  int get enabledCount => sources.where((s) => s.enabled).length;
+  int get effectiveCount =>
+      sources.where((s) => s.effectiveEnabled).length;
+  int get explorableCount => sources
+      .where((s) => s.effectiveEnabled && s.explorable)
+      .length;
+}
+
+/// 按包分组：包按首次出现顺序（导入顺序），未分组垫底。
+List<LegadoSourcePack> groupLegadoPacks(List<LegadoSource> sources) {
+  final order = <String>[];
+  final byId = <String, List<LegadoSource>>{};
+  final names = <String, String>{};
+  for (final s in sources) {
+    if (!byId.containsKey(s.packId)) {
+      order.add(s.packId);
+      byId[s.packId] = [];
+      names[s.packId] = s.packName;
+    }
+    byId[s.packId]!.add(s);
+  }
+  // 未分组垫底（不用 sort：Dart sort 不稳定会打乱包顺序）
+  if (order.remove('')) order.add('');
+  return [
+    for (final id in order)
+      LegadoSourcePack(id: id, name: names[id]!, sources: byId[id]!),
+  ];
 }
 
 /// 搜索/发现结果里的一本书（尚未拉详情）。

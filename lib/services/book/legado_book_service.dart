@@ -1233,6 +1233,7 @@ abstract final class LegadoBookService {
     await _chaptersFile(key).writeAsString(
       JsonUtils.encode({
         'sourceUrl': book.source.url,
+        'sourcePackId': book.source.packId,
         'sourceType': book.source.type,
         'bookUrl': book.bookUrl,
         'tocUrl': book.tocUrl,
@@ -1257,6 +1258,7 @@ abstract final class LegadoBookService {
       site: {
         'legado': true,
         'sourceUrl': book.source.url,
+        'sourcePackId': book.source.packId,
         'sourceName': book.source.name,
         // 类型随条目落盘：书架打开分发（阅读/详情）与
         // 阅读器漫画判定都靠它，源删了也知道原本是什么
@@ -1314,7 +1316,10 @@ abstract final class LegadoBookService {
     final meta = JsonUtils.parseMap(metaRaw);
     if (meta == null) throw LegadoException('章节信息丢失，请重新加入书架');
     final sourceUrl = meta['sourceUrl']?.toString() ?? '';
-    final source = LegadoSourceService.to.byUrl(sourceUrl);
+    final source = LegadoSourceService.to.byUrl(
+      sourceUrl,
+      packId: meta['sourcePackId']?.toString() ?? '',
+    );
     if (source == null) {
       throw LegadoException('原书源已被删除，请重新导入书源或换源');
     }
@@ -1425,6 +1430,7 @@ abstract final class LegadoBookService {
     LegadoWebViewCancelToken? cancelToken,
   }) async {
     final currentSourceUrl = item.site['sourceUrl']?.toString() ?? '';
+    final currentPackId = item.site['sourcePackId']?.toString() ?? '';
     final wantType = shelfSourceType(item);
     final found = <LegadoBook>[];
     await searchAll(
@@ -1437,7 +1443,12 @@ abstract final class LegadoBookService {
       onBatch: (books) {
         final matched = books.where((b) {
           if (b.source.type != wantType) return false;
-          if (b.source.url == currentSourceUrl) return false;
+          // 只排除当前那一份（包+地址）；别的包里同址
+          // 的新版规则可以当换源候选
+          if (b.source.url == currentSourceUrl &&
+              b.source.packId == currentPackId) {
+            return false;
+          }
           if (b.name.trim() != item.vodName.trim()) return false;
           if (item.author.isEmpty || b.author.isEmpty) return true;
           return b.author.contains(item.author) ||

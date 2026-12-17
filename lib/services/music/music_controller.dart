@@ -717,6 +717,11 @@ class MusicController extends GetxService {
     for (final item in NovelDownloadService.to.items.values) {
       if (item.kind != ShelfKind.legado) continue;
       if (item.site['sourceUrl']?.toString() != sourceUrl) continue;
+      final packId = meta['sourcePackId']?.toString() ?? '';
+      if (packId.isNotEmpty &&
+          item.site['sourcePackId']?.toString() != packId) {
+        continue;
+      }
       if ((item.site['bookUrl']?.toString() ?? item.vodId) != bookUrl) {
         continue;
       }
@@ -738,7 +743,10 @@ class MusicController extends GetxService {
       final chapterUrl = meta['chapterUrl']?.toString() ?? '';
       if (sourceUrl.isEmpty || chapterUrl.isEmpty) return null;
       await LegadoSourceService.to.ensureLoaded();
-      final source = LegadoSourceService.to.byUrl(sourceUrl);
+      final source = LegadoSourceService.to.byUrl(
+        sourceUrl,
+        packId: meta['sourcePackId']?.toString() ?? '',
+      );
       if (source == null) return null;
       final book = LegadoBook(
         source: source,

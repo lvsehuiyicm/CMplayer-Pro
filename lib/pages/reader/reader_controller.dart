@@ -579,8 +579,10 @@ class ReaderController extends GetxController {
       // 无超时，整章漫画堵在 loading 约一分钟才出来
       Future<(List<Map<String, String>>, String)> load() async {
         await LegadoSourceService.to.ensureLoaded();
-        final source = LegadoSourceService.to
-            .byUrl(item.site['sourceUrl']?.toString() ?? '');
+        final source = LegadoSourceService.to.byUrl(
+          item.site['sourceUrl']?.toString() ?? '',
+          packId: item.site['sourcePackId']?.toString() ?? '',
+        );
         if (source == null) {
           return ([for (final _ in images) fallback], referer);
         }

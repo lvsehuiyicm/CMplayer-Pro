@@ -54,8 +54,20 @@ abstract final class BookBackupService {
             'chapterNames': NovelDownloadService.loadChapterNames(item.key),
           },
       },
+      // 书源 raw 里带包信息（_cmPackId/Name/Enabled），
+      // 恢复后包还在；另附包清单方便看清备份里有哪几包
       'bookSources': [
-        for (final s in LegadoSourceService.to.sources) s.raw,
+        for (final s in LegadoSourceService.to.sources)
+          Map<String, dynamic>.of(s.raw),
+      ],
+      'bookSourcePacks': [
+        for (final pack in LegadoSourceService.to.packs)
+          {
+            'id': pack.id,
+            'name': pack.name,
+            'enabled': pack.packEnabled,
+            'count': pack.total,
+          },
       ],
       'settings': {
         SettingBoxKey.readerNovelSettings:
@@ -206,7 +218,9 @@ abstract final class BookBackupService {
     };
     final legado = LegadoSourceService.to;
     await legado.ensureLoaded();
-    final sourcesSnapshot = [for (final src in legado.sources) src.raw];
+    final sourcesSnapshot = [
+      for (final src in legado.sources) Map<String, dynamic>.of(src.raw),
+    ];
     final settingsSnapshot = {
       for (final k in _settingWhitelist)
         k: GStorage.setting.get(k),
@@ -242,8 +256,12 @@ abstract final class BookBackupService {
           beforeSources.where((src) => !keepKeys.contains(src.key)),
         );
       } else if (sourcesRaw.isNotEmpty) {
-        final (added, updated) =
-            await legado.importText(JsonUtils.encode(sourcesRaw));
+        // 合并恢复保留备份里的包信息（旧备份没包字段
+        // 进未分组），不把全部源并成一个新包
+        final (added, updated) = await legado.importText(
+          JsonUtils.encode(sourcesRaw),
+          preservePack: true,
+        );
         sourceCount = added + updated;
       }
 

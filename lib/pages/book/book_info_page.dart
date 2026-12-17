@@ -214,6 +214,7 @@ class _BookInfoPageState extends State<BookInfoPage> {
         vodName: book.name,
         resolveUrl: JsonUtils.encode({
           'sourceUrl': book.source.url,
+          'sourcePackId': book.source.packId,
           'bookUrl': book.bookUrl,
           'tocUrl': book.tocUrl,
           'chapterUrl': c.url,

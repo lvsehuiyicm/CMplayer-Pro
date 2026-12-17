@@ -109,6 +109,7 @@ class _BookMinePageState extends State<BookMinePage> {
       body: SafeArea(bottom: false, child: Obx(() {
         final sourceCount = LegadoSourceService.to.sources.length;
         final enabledCount = LegadoSourceService.to.enabled.length;
+        final packCount = LegadoSourceService.to.packs.length;
         return ListView(
           children: [
             ListTile(
@@ -116,7 +117,8 @@ class _BookMinePageState extends State<BookMinePage> {
               title: const Text('书源管理'),
               subtitle: Text(sourceCount == 0
                   ? '导入「阅读」书源包后可以搜书看书'
-                  : '共 $sourceCount 个，启用 $enabledCount 个'),
+                  : '共 $packCount 个包，$sourceCount 个源，'
+                      '启用 $enabledCount 个'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => goInstant(() => const BookSourceManagePage()),
             ),

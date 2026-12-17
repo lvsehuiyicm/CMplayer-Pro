@@ -72,7 +72,10 @@ Future<void> openShelfBook(
                   .toList() ??
               const [],
         );
-        var source = LegadoSourceService.to.byUrl(sourceUrl);
+        var source = LegadoSourceService.to.byUrl(
+          sourceUrl,
+          packId: item.site['sourcePackId']?.toString() ?? '',
+        );
         if (source == null) {
           // 文件书兜底：原书源已删、但条目存了下载地址的，
           // 用占位源进详情照常展示/下载已存地址，不让地址

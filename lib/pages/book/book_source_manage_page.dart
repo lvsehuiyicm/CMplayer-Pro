@@ -1,11 +1,11 @@
 import 'dart:async' show unawaited;
 
 import 'package:ds_player/common/widgets/clearable_text_field.dart';
+import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/common/widgets/instant_route.dart';
 import 'package:ds_player/pages/book/book_source_check_page.dart';
 import 'package:ds_player/pages/book/book_source_login_page.dart';
 import 'package:ds_player/pages/book/book_theme.dart';
-import 'package:ds_player/common/widgets/confirm.dart';
 import 'package:ds_player/services/book/legado_login_service.dart';
 import 'package:ds_player/services/book/legado_models.dart';
 import 'package:ds_player/services/book/legado_source_service.dart';
@@ -14,8 +14,12 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 书源管理：导入「阅读」书源包（本地 json / 在线链接）、
-/// 按分组筛选、启停、删除。书源全部由用户自己导入，不内置。
+/// 书源管理（0.0.52 书源包，xu 定）：导入哪个文件就是
+/// 哪个包，先列包、点哪个包只看那个包的源，不混在一起。
+/// 包可整包开关/改名/校验/删除；包内搜索/类型/分组筛选、
+/// 启停、登录、长按多选删除。旧源进「以前导入的（未分组）」。
+/// 字体（xu 2026-12-17）：最上面两个导入胶囊小一号（15），
+/// 面板其余字体大一号。
 class BookSourceManagePage extends StatefulWidget {
   const BookSourceManagePage({super.key});
 
@@ -27,15 +31,17 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
   final _filter = TextEditingController();
   final _keyword = ''.obs;
   final _group = ''.obs;
+  final _type = Rxn<int>();
 
-  /// 多选删除（xu 2026-12-16 定）：长按一个书源进入多选，
-  /// 每行前边出小方框勾选，可全选删全部
+  /// 当前打开的包 id；null = 包列表
+  final _openPackId = RxnString();
+
+  /// 多选删除（xu 2026-12-16 定）：长按一个书源进入多选
   final _selecting = false.obs;
   final _selected = <String>{}.obs;
 
   LegadoSourceService get _svc => LegadoSourceService.to;
 
-  /// 启停落盘失败如实提示（内存已回滚，开关会弹回）
   void _guard(Future<void> future) {
     unawaited(future.catchError((Object e) {
       SmartDialog.showToast('保存失败：$e');
@@ -54,6 +60,24 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     super.dispose();
   }
 
+  void _openPack(String packId) {
+    _openPackId.value = packId;
+    _filter.clear();
+    _keyword.value = '';
+    _group.value = '';
+    _type.value = null;
+    _exitSelecting();
+  }
+
+  void _closePack() {
+    _openPackId.value = null;
+    _filter.clear();
+    _keyword.value = '';
+    _group.value = '';
+    _type.value = null;
+    _exitSelecting();
+  }
+
   Future<void> _importLocal() async {
     final res = await FilePicker.pickFiles(
       type: FileType.custom,
@@ -67,7 +91,8 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
       for (final f in res) {
         final path = f.path;
         if (path == null) continue;
-        final (a, u) = await _svc.importFile(path);
+        // 每个文件单独成包，包名=文件名
+        final (a, u) = await _svc.importFile(path, displayName: f.name);
         added += a;
         updated += u;
       }
@@ -84,25 +109,27 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     final url = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('在线导入书源'),
+        title: const Text('在线导入书源', style: TextStyle(fontSize: 21)),
         content: ClearableTextField(
           controller: controller,
           autofocus: true,
           keyboardType: TextInputType.url,
+          style: const TextStyle(fontSize: 17),
           decoration: const InputDecoration(
             hintText: '粘贴书源 json 链接（https://…）',
+            hintStyle: TextStyle(fontSize: 17),
           ),
           onSubmitted: (v) => Get.back<String>(result: v.trim()),
         ),
         actions: [
           TextButton(
             onPressed: () => Get.back<String>(),
-            child: const Text('取消'),
+            child: const Text('取消', style: TextStyle(fontSize: 15)),
           ),
           FilledButton(
             onPressed: () =>
                 Get.back<String>(result: controller.text.trim()),
-            child: const Text('导入'),
+            child: const Text('导入', style: TextStyle(fontSize: 15)),
           ),
         ],
       ),
@@ -120,6 +147,45 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     }
   }
 
+  Future<void> _renamePack(LegadoSourcePack pack) async {
+    final controller = TextEditingController(text: pack.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('改书源包名字', style: TextStyle(fontSize: 21)),
+        content: ClearableTextField(
+          controller: controller,
+          autofocus: true,
+          style: const TextStyle(fontSize: 17),
+          decoration: const InputDecoration(
+            hintText: '输入新名字',
+            hintStyle: TextStyle(fontSize: 17),
+          ),
+          onSubmitted: (v) => Get.back<String>(result: v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Get.back<String>(),
+            child: const Text('取消', style: TextStyle(fontSize: 15)),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Get.back<String>(result: controller.text.trim()),
+            child: const Text('保存', style: TextStyle(fontSize: 15)),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (name == null || name.isEmpty || name == pack.name) return;
+    try {
+      await _svc.renamePack(pack.id, name);
+      SmartDialog.showToast('已改名为「$name」');
+    } catch (e) {
+      SmartDialog.showToast('$e');
+    }
+  }
+
   void _enterSelecting(LegadoSource source) {
     _selecting.value = true;
     _selected.add(source.key);
@@ -134,8 +200,6 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     if (!_selected.remove(source.key)) _selected.add(source.key);
   }
 
-  /// 筛选变化后已选只留可见的（审计项：多选含不可见，
-  /// 删除会删掉看不见的源）
   void _pruneSelected() {
     final visibleKeys = {for (final s in _visible()) s.key};
     _selected.removeWhere((k) => !visibleKeys.contains(k));
@@ -146,17 +210,15 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     final targets =
         _visible().where((s) => _selected.contains(s.key)).toList();
     if (targets.isEmpty) return;
-    final all = targets.length == _svc.sources.length;
     final ok = await confirmAction(
       context,
-      content: all
-          ? '删除全部 ${targets.length} 个书源？删了要重新导入才能回来。'
-          : '删除选中的 ${targets.length} 个书源？',
+      content: '删除选中的 ${targets.length} 个书源？',
     );
     if (!ok) return;
     final removed = await _svc.removeMany(targets);
     _exitSelecting();
     SmartDialog.showToast('已删除 $removed 个书源');
+    _closeIfPackGone();
   }
 
   Future<void> _remove(LegadoSource source) async {
@@ -167,12 +229,34 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     if (!ok) return;
     await _svc.remove(source);
     SmartDialog.showToast('已删除「${source.name}」');
+    _closeIfPackGone();
+  }
+
+  Future<void> _removePack(LegadoSourcePack pack) async {
+    final ok = await confirmAction(
+      context,
+      content: '删除整个书源包「${pack.name}」共 ${pack.total} 个书源？'
+          '删了要重新导入才能回来。',
+    );
+    if (!ok) return;
+    final removed = await _svc.removePack(pack.id);
+    _closePack();
+    SmartDialog.showToast('已删除「${pack.name}」$removed 个书源');
+  }
+
+  void _closeIfPackGone() {
+    final id = _openPackId.value;
+    if (id != null && _svc.packById(id) == null) _closePack();
   }
 
   List<LegadoSource> _visible() {
+    final packId = _openPackId.value;
+    if (packId == null) return const [];
     final kw = _keyword.value.trim();
     final group = _group.value;
-    return _svc.sources.where((s) {
+    final type = _type.value;
+    return _svc.sourcesInPack(packId).where((s) {
+      if (type != null && s.type != type) return false;
       if (group.isNotEmpty &&
           !s.group.split(',').map((g) => g.trim()).contains(group)) {
         return false;
@@ -187,300 +271,583 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
     }).toList();
   }
 
+  static const _packColors = [
+    Color(0xFF16A35A),
+    Color(0xFFF58C1E),
+    Color(0xFF466EE6),
+    Color(0xFF9650C8),
+    Color(0xFF0E9594),
+    Color(0xFFD64570),
+  ];
+
+  Color _packColor(LegadoSourcePack pack, int index) =>
+      pack.id.isEmpty
+          ? const Color(0xFF969696)
+          : _packColors[index % _packColors.length];
+
   @override
   Widget build(BuildContext context) {
-    return Obx(
-      () => PopScope(
-        canPop: !_selecting.value,
+    return Obx(() {
+      // 同步段读全部 Rx 注册依赖
+      final loaded = _svc.loaded.value;
+      final packs = _svc.packs;
+      final openId = _openPackId.value;
+      final selecting = _selecting.value;
+      _keyword.value;
+      _group.value;
+      _type.value;
+      _selected.length;
+      final openPack =
+          openId == null ? null : _svc.packById(openId);
+      return PopScope(
+        canPop: !selecting && openPack == null,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _exitSelecting();
+          if (didPop) return;
+          if (selecting) {
+            _exitSelecting();
+          } else {
+            _closePack();
+          }
         },
         child: Scaffold(
-      backgroundColor: BookTheme.scaffoldColor,
-      appBar: AppBar(
-        title: const Text('书源管理'),
-        actions: [
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert),
-            onSelected: (v) {
-              if (v == 'enableAll') _guard(_svc.setAllEnabled(true));
-              if (v == 'disableAll') {
-                _guard(_svc.setAllEnabled(false));
-              }
-              if (v == 'enableGroup' && _group.value.isNotEmpty) {
-                _guard(_svc.setGroupEnabled(_group.value, true));
-              }
-              if (v == 'disableGroup' && _group.value.isNotEmpty) {
-                _guard(_svc.setGroupEnabled(_group.value, false));
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'enableAll', child: Text('全部启用')),
-              PopupMenuItem(value: 'disableAll', child: Text('全部停用')),
-              PopupMenuItem(
-                  value: 'enableGroup', child: Text('启用当前分组')),
-              PopupMenuItem(
-                  value: 'disableGroup', child: Text('停用当前分组')),
+          backgroundColor: BookTheme.scaffoldColor,
+          appBar: AppBar(
+            leading: openPack == null
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.arrow_back),
+                    onPressed: selecting ? _exitSelecting : _closePack,
+                  ),
+            title: Text(
+              openPack?.name ?? '书源管理',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 21),
+            ),
+            actions: [
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert),
+                onSelected: (v) {
+                  if (v == 'enableAll') _guard(_svc.setAllEnabled(true));
+                  if (v == 'disableAll') {
+                    _guard(_svc.setAllEnabled(false));
+                  }
+                  if (openPack != null && v == 'enablePackSources') {
+                    _guard(
+                        _svc.setPackSourcesEnabled(openPack.id, true));
+                  }
+                  if (openPack != null && v == 'disablePackSources') {
+                    _guard(
+                        _svc.setPackSourcesEnabled(openPack.id, false));
+                  }
+                  if (openPack != null &&
+                      v == 'enableGroup' &&
+                      _group.value.isNotEmpty) {
+                    _guard(_svc.setGroupEnabled(_group.value, true,
+                        packId: openPack.id));
+                  }
+                  if (openPack != null &&
+                      v == 'disableGroup' &&
+                      _group.value.isNotEmpty) {
+                    _guard(_svc.setGroupEnabled(_group.value, false,
+                        packId: openPack.id));
+                  }
+                  if (openPack != null && v == 'renamePack') {
+                    unawaited(_renamePack(openPack));
+                  }
+                },
+                itemBuilder: (_) => [
+                  if (openPack == null) ...[
+                    const PopupMenuItem(
+                      value: 'enableAll',
+                      child:
+                          Text('全部启用', style: TextStyle(fontSize: 15)),
+                    ),
+                    const PopupMenuItem(
+                      value: 'disableAll',
+                      child:
+                          Text('全部停用', style: TextStyle(fontSize: 15)),
+                    ),
+                  ] else ...[
+                    const PopupMenuItem(
+                      value: 'enablePackSources',
+                      child: Text('启用本包全部源',
+                          style: TextStyle(fontSize: 15)),
+                    ),
+                    const PopupMenuItem(
+                      value: 'disablePackSources',
+                      child: Text('停用本包全部源',
+                          style: TextStyle(fontSize: 15)),
+                    ),
+                    const PopupMenuItem(
+                      value: 'enableGroup',
+                      child: Text('启用当前分组',
+                          style: TextStyle(fontSize: 15)),
+                    ),
+                    const PopupMenuItem(
+                      value: 'disableGroup',
+                      child: Text('停用当前分组',
+                          style: TextStyle(fontSize: 15)),
+                    ),
+                    const PopupMenuItem(
+                      value: 'renamePack',
+                      child: Text('改包名字',
+                          style: TextStyle(fontSize: 15)),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
-        ],
-      ),
-      body: Column(
-        children: [
-          // 最上边两排胶囊（xu 2026-12-16）：做宽一点、字体
-          // 大一号，上下两排间距缩小
+          body: !loaded
+              ? const Center(child: CircularProgressIndicator())
+              : openPack == null
+                  ? _packList(packs)
+                  : _packDetail(openPack),
+        ),
+      );
+    });
+  }
+
+  /// 包列表：导入胶囊 + 校验全部 + 包卡片
+  Widget _packList(List<LegadoSourcePack> packs) {
+    final total = _svc.sources.length;
+    final enabled = _svc.enabled.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _importLocal,
+                  style: FilledButton.styleFrom(
+                    // 最上面两个胶囊小一号（xu 定）
+                    textStyle: const TextStyle(fontSize: 15),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  icon: const Icon(Icons.folder_open_outlined, size: 20),
+                  label: const Text('导入本地书源'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _importLink,
+                  style: OutlinedButton.styleFrom(
+                    textStyle: const TextStyle(fontSize: 15),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                  ),
+                  icon: const Icon(Icons.link, size: 20),
+                  label: const Text('在线链接导入'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () =>
+                  goInstant(() => const BookSourceCheckPage()),
+              style: OutlinedButton.styleFrom(
+                textStyle: const TextStyle(fontSize: 17),
+                padding: const EdgeInsets.symmetric(vertical: 13),
+              ),
+              icon: const Icon(Icons.fact_check_outlined, size: 20),
+              label: const Text('书源校验（测全部源，删不可用的）'),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+          child: Text(
+            '已导入的书源包（点哪个看哪个）',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: BookTheme.text1,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+          child: Text(
+            '共 ${packs.length} 个包，$total 个书源，启用 $enabled 个',
+            style: TextStyle(fontSize: 13, color: BookTheme.text3),
+          ),
+        ),
+        Expanded(
+          child: packs.isEmpty
+              ? Center(
+                  child: Text(
+                    '还没有书源，点上边导入书源包',
+                    style:
+                        TextStyle(fontSize: 15, color: BookTheme.text3),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
+                  itemCount: packs.length,
+                  itemBuilder: (_, i) {
+                    final pack = packs[i];
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: ListTile(
+                        onTap: () => _openPack(pack.id),
+                        onLongPress: () => unawaited(_renamePack(pack)),
+                        leading: Container(
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _packColor(pack, i),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Text(
+                            '包',
+                            style: TextStyle(
+                              fontSize: 18,
+                              color: Color(0xFFFFFFFF),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        title: Text(
+                          pack.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 17),
+                        ),
+                        subtitle: Text(
+                          pack.packEnabled
+                              ? '${pack.total} 个书源 · '
+                                  '启用 ${pack.enabledCount} 个'
+                              : '${pack.total} 个书源 · 整包已停用',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: BookTheme.text3,
+                          ),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.edit_outlined,
+                                  size: 20),
+                              tooltip: '改包名字',
+                              onPressed: () =>
+                                  unawaited(_renamePack(pack)),
+                            ),
+                            Switch(
+                              value: pack.packEnabled,
+                              onChanged: (v) =>
+                                  _guard(_svc.setPackEnabled(pack.id, v)),
+                            ),
+                            Icon(
+                              Icons.chevron_right,
+                              color: BookTheme.text3,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  /// 包内：只看这个包的源
+  Widget _packDetail(LegadoSourcePack pack) {
+    final visible = _visible();
+    final groups = _svc.groupsInPack(pack.id);
+    final types = <int>{for (final s in pack.sources) s.type}.toList()
+      ..sort();
+    final selecting = _selecting.value;
+    final selectedCount = _selected.length;
+    final selected = _selected.toSet();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 16, 0),
+          child: TextButton.icon(
+            onPressed: _closePack,
+            icon: const Icon(Icons.chevron_left, size: 20),
+            label: const Text(
+              '返回书源包',
+              style: TextStyle(fontSize: 16),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: ClearableTextField(
+            controller: _filter,
+            style: const TextStyle(fontSize: 17),
+            decoration: const InputDecoration(
+              hintText: '搜索这个包里的书源',
+              hintStyle: TextStyle(fontSize: 17),
+              prefixIcon: Icon(Icons.search, size: 20),
+            ),
+            onChanged: (v) {
+              _keyword.value = v;
+              _pruneSelected();
+            },
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+          child: Text(
+            '本包共 ${pack.total} 个书源，启用 ${pack.enabledCount} 个'
+            '${pack.packEnabled ? '' : '（整包已停用）'}'
+            ' · 长按书源可多选删除',
+            style: TextStyle(fontSize: 13, color: BookTheme.text3),
+          ),
+        ),
+        if (selecting)
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 10, 10, 2),
+            padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
             child: Row(
               children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _importLocal,
-                    style: FilledButton.styleFrom(
-                      textStyle: const TextStyle(fontSize: 16),
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                    ),
-                    icon: const Icon(Icons.folder_open_outlined, size: 20),
-                    label: const Text('导入本地书源'),
-                  ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  tooltip: '退出多选',
+                  onPressed: _exitSelecting,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _importLink,
-                    style: OutlinedButton.styleFrom(
-                      textStyle: const TextStyle(fontSize: 16),
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                    ),
-                    icon: const Icon(Icons.link, size: 20),
-                    label: const Text('在线链接导入'),
-                  ),
+                Text('已选 $selectedCount 个',
+                    style: const TextStyle(fontSize: 15)),
+                const Spacer(),
+                TextButton(
+                  onPressed: () {
+                    final allSelected = visible.isNotEmpty &&
+                        visible.every((e) => _selected.contains(e.key));
+                    if (allSelected) {
+                      _selected.removeAll(visible.map((e) => e.key));
+                    } else {
+                      _selected.addAll(visible.map((e) => e.key));
+                    }
+                  },
+                  child: const Text('全选',
+                      style: TextStyle(fontSize: 15)),
+                ),
+                TextButton(
+                  onPressed: () {
+                    for (final e in visible) {
+                      _toggleSelected(e);
+                    }
+                  },
+                  child: const Text('反选',
+                      style: TextStyle(fontSize: 15)),
+                ),
+                TextButton(
+                  onPressed: selectedCount == 0 ? null : _removeSelected,
+                  child: const Text('删除选中',
+                      style: TextStyle(fontSize: 15)),
                 ),
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-            child: SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () =>
-                    goInstant(() => const BookSourceCheckPage()),
-                style: OutlinedButton.styleFrom(
-                  textStyle: const TextStyle(fontSize: 16),
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                ),
-                icon: const Icon(Icons.fact_check_outlined, size: 20),
-                label: const Text('书源校验（测全部源，删不可用的）'),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: ClearableTextField(
-              controller: _filter,
-              decoration: const InputDecoration(
-                hintText: '筛选书源名称/分组/地址',
-                prefixIcon: Icon(Icons.search, size: 20),
-              ),
-              onChanged: (v) {
-                _keyword.value = v;
-                _pruneSelected();
+        if (types.length > 1)
+          SizedBox(
+            height: 44,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: types.length + 1,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                if (i == 0) {
+                  return ChoiceChip(
+                    label: const Text('全部',
+                        style: TextStyle(fontSize: 15)),
+                    selected: _type.value == null,
+                    onSelected: (_) {
+                      _type.value = null;
+                      _pruneSelected();
+                    },
+                  );
+                }
+                final t = types[i - 1];
+                final label = switch (t) {
+                  1 => '音频',
+                  2 => '漫画',
+                  3 => '文件',
+                  4 => '视频',
+                  _ => '小说',
+                };
+                return ChoiceChip(
+                  label: Text(label, style: const TextStyle(fontSize: 15)),
+                  selected: _type.value == t,
+                  onSelected: (_) {
+                    _type.value = t;
+                    _pruneSelected();
+                  },
+                );
               },
             ),
           ),
-          Obx(() {
-            final total = _svc.sources.length;
-            final enabled = _svc.enabled.length;
-            final groups = _svc.groups;
-            final group = _group.value;
-            // 读 keyword 保证筛选变化时列表重建
-            final _ = _keyword.value;
-            final selecting = _selecting.value;
-            final selectedCount = _selected.length;
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+        if (groups.isNotEmpty)
+          SizedBox(
+            height: 44,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: groups.length + 1,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                if (i == 0) {
+                  return ChoiceChip(
+                    label: const Text('全部分组',
+                        style: TextStyle(fontSize: 15)),
+                    selected: _group.value.isEmpty,
+                    onSelected: (_) {
+                      _group.value = '';
+                      _pruneSelected();
+                    },
+                  );
+                }
+                final g = groups[i - 1];
+                return ChoiceChip(
+                  label: Text(g, style: const TextStyle(fontSize: 15)),
+                  selected: _group.value == g,
+                  onSelected: (_) {
+                    _group.value = g;
+                    _pruneSelected();
+                  },
+                );
+              },
+            ),
+          ),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
                   child: Text(
-                    '共 $total 个书源，启用 $enabled 个 · 长按书源可多选删除',
-                    style: TextStyle(fontSize: 12, color: BookTheme.text3),
+                    '没有符合筛选的书源',
+                    style:
+                        TextStyle(fontSize: 15, color: BookTheme.text3),
                   ),
-                ),
-                if (selecting)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          tooltip: '退出多选',
-                          onPressed: _exitSelecting,
+                )
+              : ListView.builder(
+                  itemCount: visible.length,
+                  itemBuilder: (_, i) {
+                    final s = visible[i];
+                    final checked = selected.contains(s.key);
+                    return ListTile(
+                      selected: selecting && checked,
+                      onLongPress:
+                          selecting ? null : () => _enterSelecting(s),
+                      onTap: selecting ? () => _toggleSelected(s) : null,
+                      leading: selecting
+                          ? Checkbox(
+                              value: checked,
+                              onChanged: (_) => _toggleSelected(s),
+                            )
+                          : null,
+                      title: Text(
+                        s.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 17),
+                      ),
+                      subtitle: Text(
+                        [
+                          if (!s.isNovel) s.typeLabel,
+                          if (s.group.isNotEmpty) s.group,
+                          if (s.hasLogin)
+                            LegadoLoginService.hasLoginState(s)
+                                ? '已登录'
+                                : '需登录',
+                          if (s.searchable) '可搜索',
+                          if (s.explorable) '可发现',
+                          s.url,
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: BookTheme.text3,
                         ),
-                        Text('已选 $selectedCount 个'),
-                        const Spacer(),
-                        TextButton(
-                          onPressed: () {
-                            final visible = _visible();
-                            final allSelected = visible.isNotEmpty &&
-                                visible
-                                    .every((e) => _selected.contains(e.key));
-                            if (allSelected) {
-                              _selected.removeAll(visible.map((e) => e.key));
-                            } else {
-                              _selected.addAll(visible.map((e) => e.key));
-                            }
-                          },
-                          child: const Text('全选'),
-                        ),
-                        TextButton(
-                          onPressed: () {
-                            for (final e in _visible()) {
-                              _toggleSelected(e);
-                            }
-                          },
-                          child: const Text('反选'),
-                        ),
-                        TextButton(
-                          onPressed:
-                              selectedCount == 0 ? null : _removeSelected,
-                          child: const Text('删除选中'),
-                        ),
-                      ],
-                    ),
-                  ),
-                if (groups.isNotEmpty)
-                  SizedBox(
-                    height: 42,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      itemCount: groups.length + 1,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (_, i) {
-                        if (i == 0) {
-                          return ChoiceChip(
-                            label: const Text('全部分组'),
-                            selected: group.isEmpty,
-                            onSelected: (_) {
-                              _group.value = '';
-                              _pruneSelected();
-                            },
-                          );
-                        }
-                        final g = groups[i - 1];
-                        return ChoiceChip(
-                          label: Text(g),
-                          selected: group == g,
-                          onSelected: (_) {
-                            _group.value = g;
-                            _pruneSelected();
-                          },
-                        );
-                      },
-                    ),
-                  ),
-              ],
-            );
-          }),
-          Expanded(
-            child: Obx(() {
-              final loaded = _svc.loaded.value;
-              _keyword.value;
-              _group.value;
-              final visible = _visible();
-              if (!loaded) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (_svc.sources.isEmpty) {
-                return Center(
-                  child: Text('还没有书源，点上边导入书源包',
-                      style: TextStyle(color: BookTheme.text3)),
-                );
-              }
-              if (visible.isEmpty) {
-                return Center(
-                  child: Text('没有符合筛选的书源',
-                      style: TextStyle(color: BookTheme.text3)),
-                );
-              }
-              final selecting = _selecting.value;
-              // 读选中集保证勾选变化时列表重建
-              final _ = _selected.length;
-              final selected = _selected.toSet();
-              return ListView.builder(
-                itemCount: visible.length,
-                itemBuilder: (_, i) {
-                  final s = visible[i];
-                  final checked = selected.contains(s.key);
-                  return ListTile(
-                    selected: selecting && checked,
-                    onLongPress: selecting ? null : () => _enterSelecting(s),
-                    onTap: selecting ? () => _toggleSelected(s) : null,
-                    leading: selecting
-                        ? Checkbox(
-                            value: checked,
-                            onChanged: (_) => _toggleSelected(s),
-                          )
-                        : null,
-                    title: Text(s.name,
-                        maxLines: 1, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(
-                      [
-                        if (!s.isNovel) s.typeLabel,
-                        if (s.group.isNotEmpty) s.group,
-                        if (s.hasLogin)
-                          LegadoLoginService.hasLoginState(s)
-                              ? '已登录'
-                              : '需登录',
-                        if (s.searchable) '可搜索',
-                        if (s.explorable) '可发现',
-                        s.url,
-                      ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: BookTheme.text3),
-                    ),
-                    trailing: selecting
-                        ? null
-                        : Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (s.hasLogin)
+                      ),
+                      trailing: selecting
+                          ? null
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (s.hasLogin)
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.person_outline,
+                                      size: 20,
+                                    ),
+                                    tooltip: '登录这个书源',
+                                    onPressed: () async {
+                                      await goInstant(
+                                        () => BookSourceLoginPage(source: s),
+                                      );
+                                      if (mounted) setState(() {});
+                                    },
+                                  ),
+                                Switch(
+                                  value: s.enabled,
+                                  onChanged: (v) =>
+                                      _guard(_svc.setEnabled(s, v)),
+                                ),
                                 IconButton(
                                   icon: const Icon(
-                                    Icons.person_outline,
+                                    Icons.delete_outline,
                                     size: 20,
                                   ),
-                                  tooltip: '登录这个书源',
-                                  onPressed: () async {
-                                    await goInstant(
-                                      () => BookSourceLoginPage(source: s),
-                                    );
-                                    if (mounted) setState(() {});
-                                  },
+                                  onPressed: () => _remove(s),
                                 ),
-                              Switch(
-                                value: s.enabled,
-                                onChanged: (v) => _guard(_svc.setEnabled(s, v)),
-                              ),
-                              IconButton(
-                                icon:
-                                    const Icon(Icons.delete_outline, size: 20),
-                                onPressed: () => _remove(s),
-                              ),
-                            ],
-                          ),
-                  );
-                },
-              );
-            }),
-          ),
-        ],
-      ),
+                              ],
+                            ),
+                    );
+                  },
+                ),
         ),
-      ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 14),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => goInstant(
+                    () => BookSourceCheckPage(
+                      packId: pack.id,
+                      packName: pack.name,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    textStyle: const TextStyle(fontSize: 16),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  icon: const Icon(Icons.fact_check_outlined, size: 20),
+                  label: const Text('校验这个包'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _removePack(pack),
+                  style: OutlinedButton.styleFrom(
+                    textStyle: const TextStyle(fontSize: 16),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                  label: const Text('删除这个包'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
