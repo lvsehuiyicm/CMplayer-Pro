@@ -185,7 +185,7 @@ class _BookSourceManagePageState extends State<BookSourceManagePage> {
                       ),
                       TextButton(
                         onPressed: () =>
-                            setLocal(() => checked.clear()),
+                            setLocal(checked.clear),
                         child: const Text('全不选',
                             style: TextStyle(fontSize: 15)),
                       ),
