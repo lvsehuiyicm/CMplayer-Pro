@@ -57,15 +57,12 @@ class _MusicSettingsPageState extends State<MusicSettingsPage>
     if (state != AppLifecycleState.resumed || !_islandPermPending) return;
     _islandPermPending = false;
     unawaited(() async {
-      final acc = await IslandOverlay.isAccessibilityEnabled();
       final ok = await IslandOverlay.isPermissionGranted();
       if (!mounted) return;
       SmartDialog.showToast(
-        acc
-            ? '灵动岛无障碍已开启，点胶囊本身就能展开'
-            : ok
-                ? '小岛会出现，但点胶囊本身没反应，要点胶囊下边；开无障碍后点胶囊就能展开'
-                : '还没允许悬浮窗，小岛出不来，点开关可再去允许',
+        ok
+            ? '已允许，播放音乐时退到桌面小岛会出现，点胶囊展开卡片'
+            : '还没允许悬浮窗，小岛出不来，点开关可再去允许',
       );
     }());
   }
@@ -204,7 +201,7 @@ class _MusicSettingsPageState extends State<MusicSettingsPage>
           _section('后台', [
             SwitchListTile(
               title: const Text('后台灵动岛'),
-              subtitle: const Text('退到桌面时在状态栏保留音乐小岛（点胶囊需无障碍服务）'),
+              subtitle: const Text('退到桌面时在状态栏保留音乐小岛，点胶囊展开卡片'),
               value: Pref.musicIslandBg,
               onChanged: (v) => unawaited(_setIslandBg(v)),
             ),
@@ -407,13 +404,9 @@ class _MusicSettingsPageState extends State<MusicSettingsPage>
       await IslandOverlay.hide();
       return;
     }
-    if (!await IslandOverlay.isAccessibilityEnabled()) {
-      // 点胶囊本身需要无障碍悬浮层盖过状态栏；没开岛也能出现，
-      // 但只能点胶囊下边一带展开，所以开启时直接引导去开
-      _islandPermPending = true;
-      await IslandOverlay.requestAccessibility();
-      SmartDialog.showToast('请开启「CMplayer Pro 灵动岛」无障碍服务，点胶囊本身才能展开');
-    } else if (!await IslandOverlay.isPermissionGranted()) {
+    if (!await IslandOverlay.isPermissionGranted()) {
+      // 0.0.75：普通悬浮窗就能点胶囊展开（无障碍层反而点不上，
+      // 已实锤），开启时只引导悬浮窗权限，不再要求开无障碍
       _islandPermPending = true;
       await IslandOverlay.requestPermission();
       SmartDialog.showToast('请允许「显示在其他应用上层」，回桌面时小岛才会出现');

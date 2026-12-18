@@ -38,9 +38,8 @@ abstract final class IslandOverlay {
     } catch (_) {}
   }
 
-  /// 灵动岛无障碍服务是否已开启：普通悬浮窗层级在状态栏之下，
-  /// 点胶囊本身触摸被状态栏吃掉；无障碍悬浮层盖在状态栏之上，
-  /// 点胶囊本身才能展开（服务只借层级画岛，不读屏幕内容）
+  /// 灵动岛无障碍服务是否已开启：仅作没悬浮窗权限时的出岛回落
+  /// （0.0.75 实锤无障碍层点不上，普通悬浮窗才是可摸层）
   static Future<bool> isAccessibilityEnabled() async {
     try {
       return await _ch.invokeMethod<bool>('isAccessibilityEnabled') ?? false;

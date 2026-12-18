@@ -61,13 +61,16 @@ import kotlin.math.sin
  *
  * 位置：视觉胶囊/圆形只有 32dp 高，真正贴进摄像头灵动岛黑区（顶边/高度与
  * 系统岛一致，见 [islandTopY]），不再为触摸把视觉放低悬在状态栏下边。
- * 点胶囊本身（xu 2026-12-18 真机：0.0.71 点胶囊没反应、点下边才有效）：
- * 普通悬浮窗 TYPE_APPLICATION_OVERLAY 层级在状态栏之下，状态栏区内的
- * 触摸归系统状态栏，扩大透明区只能让下边能点、胶囊本身永远点不到。
- * 开了无障碍服务（IslandAccessibilityService，只借层级不读屏）时窗口
- * 升 TYPE_ACCESSIBILITY_OVERLAY 盖在状态栏之上，点胶囊本身就展开；
- * 没开回落普通悬浮窗，窗口比视觉高得多（168dp、左右各扩 32dp），
- * 下边/两侧透明区露在状态栏下接点按/拖动。卡片展开时点卡片外区域
+ * 点胶囊本身（xu 2026-12-18 真机三轮实锤）：0.0.71 普通悬浮窗点胶囊
+ * 没反应、点下边透明区有效；0.0.72 升 TYPE_ACCESSIBILITY_OVERLAY 后
+ * 形状对了但整岛点不上——无障碍层能画在状态栏上，触摸区却被系统
+ * 按状态栏 inset 裁掉/不派发，盖得住不等于摸得到。0.0.75 定版：
+ * 有悬浮窗权限一律走已实锤能收触摸的 TYPE_APPLICATION_OVERLAY，
+ * 窗口 fitInsetsTypes/Sides 清零（触摸区不避开状态栏/挖孔 inset，
+ * 整窗含胶囊本身都可摸），无悬浮窗权限才回落无障碍层出岛；
+ * 系统中途抢手势发 ACTION_CANCEL 时，收起态短按未拖动也算点按展开。
+ * 窗口比视觉高得多（168dp、左右各扩 32dp），下边/两侧透明区
+ * 同样接点按/拖动。卡片展开时点卡片外区域
  * （FLAG_WATCH_OUTSIDE_TOUCH 的 ACTION_OUTSIDE）变回胶囊。
  * 全部 UI 操作收口主线程。
  */
@@ -223,9 +226,15 @@ object IslandOverlay {
         }
     }
 
-    /** 当前应走的窗口层级：无障碍已连升无障碍悬浮层，否则普通悬浮窗 */
-    private fun desiredType(): Int =
-        if (accessibilityService != null) {
+    /**
+     * 当前应走的窗口层级（0.0.75 定版）：有悬浮窗权限一律普通悬浮窗
+     * ——0.0.71 真机实锤它能收触摸（点下边有效），0.0.72~0.0.74 升
+     * 无障碍层后形状对了整岛点不上，无障碍层只作没悬浮窗权限时的
+     * 出岛回落，不再抢层级。权限在岛显示期间被收回时下拍 show 自动
+     * 换到无障碍层（syncWindowLayer），不留死窗。
+     */
+    private fun desiredType(ctx: Context): Int =
+        if (!Settings.canDrawOverlays(ctx) && accessibilityService != null) {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         } else {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -234,7 +243,10 @@ object IslandOverlay {
     /** 与层级配套的 WindowManager：无障碍层必须经服务上下文添加 */
     private fun managerFor(ctx: Context): WindowManager {
         val service = accessibilityService
-        return if (service != null) {
+        return if (service != null &&
+            desiredType(ctx) ==
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        ) {
             service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         } else {
             ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -251,7 +263,7 @@ object IslandOverlay {
         val v = root ?: return
         if (!shown) return
         val p = v.layoutParams as? WindowManager.LayoutParams ?: return
-        if (p.type == desiredType()) return
+        if (p.type == desiredType(ctx)) return
         val x = p.x
         val y = p.y
         try {
@@ -733,9 +745,9 @@ object IslandOverlay {
         val p = WindowManager.LayoutParams(
             curW(ctx),
             curH(ctx),
-            // 无障碍已连走无障碍悬浮层（盖状态栏，点胶囊本身有效），
-            // 没开回落普通悬浮窗（点胶囊下边透明区展开）
-            desiredType(),
+            // 有悬浮窗权限走普通悬浮窗（已实锤能收触摸），
+            // 无障碍层只作没权限时出岛回落（见 desiredType）
+            desiredType(ctx),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 // 卡片展开时点卡片外区域收回胶囊（ACTION_OUTSIDE）
@@ -749,6 +761,14 @@ object IslandOverlay {
         if (Build.VERSION.SDK_INT >= 28) {
             p.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        // 触摸区不避开任何 inset（0.0.75）：默认 fitInsetsTypes 含
+        // 状态栏，系统把窗口可摸区按状态栏裁掉，胶囊画在状态栏区
+        // 里却摸不到（点下边才有效就是这么来的）；清零后整窗含
+        // 胶囊本身都可摸，视觉位置不变
+        if (Build.VERSION.SDK_INT >= 30) {
+            p.setFitInsetsTypes(0)
+            p.setFitInsetsSides(0)
         }
         p.x = x
         p.y = y
@@ -1235,6 +1255,16 @@ object IslandOverlay {
                         // 吸附目标不拿旧形态宽度算
                         applyPendingOccupied(ctx)
                         snap(ctx)
+                    } else if (e.actionMasked == MotionEvent.ACTION_CANCEL &&
+                        !expanded &&
+                        System.currentTimeMillis() - touchDownMs < 400
+                    ) {
+                        // 系统中途抢手势（状态栏/流体云接管）只发
+                        // CANCEL 不发 UP：收起态短按未拖动就是点胶囊，
+                        // 照样展开，不让系统抢走这一拍（0.0.75）。
+                        // 展开态 CANCEL 不触发按钮/打开，防误触
+                        toggleExpanded(ctx)
+                        applyPendingOccupied(ctx)
                     } else if (e.actionMasked == MotionEvent.ACTION_UP) {
                         // 按钮命中要求按下与松手同区：按在按钮上滑出
                         // 松手、或按在卡面滑进按钮松手，都不触发，
