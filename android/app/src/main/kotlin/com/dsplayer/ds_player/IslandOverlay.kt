@@ -37,7 +37,8 @@ import kotlin.math.sin
 
 /**
  * 后台灵动岛悬浮窗（照系统灵动岛样子，xu 2026-12-17 截图定）：
- * 收起态是顶部摄像头处黑胶囊，左边小封面、右边声波（播放时动、暂停静止）；
+ * 收起态是顶部摄像头处窄黑胶囊，吸附贴合摄像头黑区融为一体，
+ * 左边小封面、中间歌名-演唱者跑马灯流动（播放时滚、暂停停）、右边声波；
  * 点按展开占满宽度的大卡片（左上封面、歌名歌手、进度条两边时间、
  * 底排应用图标/上一首/暂停播放/下一首/收藏），再点收回胶囊；
  * 拖动移动、松手吸附。控制动作经 [actionHandler] 回 Dart 接现有播放器/我喜欢。
@@ -59,6 +60,7 @@ object IslandOverlay {
     private var capsuleCover: ImageView? = null
     private var capsuleNote: TextView? = null
     private var waveView: WaveView? = null
+    private var marqueeView: MarqueeView? = null
     private var cardCover: ImageView? = null
     private var titleView: TextView? = null
     private var artistView: TextView? = null
@@ -104,6 +106,7 @@ object IslandOverlay {
             ensureOnScreen()
             if (!expanded && playing) {
                 waveView?.advance()
+                marqueeView?.advance()
             }
             if (expanded && tickCount % 5 == 0) {
                 if (playing && durMs > 0) posMs = min(durMs, posMs + 500)
@@ -198,7 +201,7 @@ object IslandOverlay {
     private fun dp(ctx: Context, v: Float): Int =
         (v * ctx.resources.displayMetrics.density).toInt()
 
-    private fun capsuleW(ctx: Context): Int = dp(ctx, 176f)
+    private fun capsuleW(ctx: Context): Int = dp(ctx, 152f)
     private fun capsuleH(ctx: Context): Int = dp(ctx, 46f)
     private fun cardW(ctx: Context): Int = screenW(ctx) - dp(ctx, 16f)
     private fun cardH(ctx: Context): Int = dp(ctx, 184f)
@@ -227,13 +230,35 @@ object IslandOverlay {
 
     private fun minY(ctx: Context): Int = if (expanded) 0 else topY(ctx)
 
-    /** 默认位：最上边摄像头正中间（水平居中）；拖过则用记住的位置（v3 起胶囊坐标） */
+    /**
+     * 默认位：吸附到最上边摄像头正中间与灵动岛融为一体（水平居中贴顶）；
+     * 拖过则用记住的位置（v5 起带歌名胶囊坐标）。旧坐标（v3 176dp/v4 88dp）：
+     * 顶部吸附位按新宽度重新居中贴摄像头，贴边位按所在侧换算到新宽度，
+     * 不沿用旧 x（否则胶囊会偏在摄像头一边）。
+     */
     private fun defaultPos(ctx: Context): Pair<Int, Int> {
         val prefs = ctx.getSharedPreferences("island_overlay", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("v3", false)) {
-            return Pair((screenW(ctx) - capsuleW(ctx)) / 2, topY(ctx))
+        val centered = Pair((screenW(ctx) - capsuleW(ctx)) / 2, topY(ctx))
+        if (!prefs.getBoolean("v5", false)) {
+            if (!prefs.getBoolean("v4", false) && !prefs.getBoolean("v3", false)) return centered
+            val oldX = prefs.getInt("x", centered.first)
+            val oldY = prefs.getInt("y", topY(ctx))
+            val migrated = if (oldY <= topY(ctx) + dp(ctx, 24f)) {
+                centered
+            } else {
+                val oldCenter = oldX + dp(ctx, if (prefs.getBoolean("v4", false)) 88f else 176f) / 2
+                Pair(
+                    if (oldCenter < screenW(ctx) / 2) 0
+                    else screenW(ctx) - capsuleW(ctx),
+                    oldY.coerceIn(
+                        topY(ctx), max(topY(ctx), screenH(ctx) - capsuleH(ctx)),
+                    ),
+                )
+            }
+            savePos(ctx, migrated.first, migrated.second)
+            return migrated
         }
-        val x = prefs.getInt("x", (screenW(ctx) - capsuleW(ctx)) / 2)
+        val x = prefs.getInt("x", centered.first)
         val y = prefs.getInt("y", topY(ctx))
         return Pair(
             x.coerceIn(0, max(0, screenW(ctx) - curW(ctx))),
@@ -243,7 +268,7 @@ object IslandOverlay {
 
     private fun savePos(ctx: Context, x: Int, y: Int) {
         ctx.getSharedPreferences("island_overlay", Context.MODE_PRIVATE)
-            .edit().putBoolean("v3", true).putInt("x", x).putInt("y", y).apply()
+            .edit().putBoolean("v5", true).putInt("x", x).putInt("y", y).apply()
     }
 
     private fun lp(ctx: Context): WindowManager.LayoutParams {
@@ -427,17 +452,17 @@ object IslandOverlay {
         val capsule = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(ctx, 7f), 0, dp(ctx, 16f), 0)
+            setPadding(dp(ctx, 6f), 0, dp(ctx, 8f), 0)
             background = GradientDrawable().apply {
                 setColor(Color.BLACK)
                 cornerRadius = dp(ctx, 23f).toFloat()
             }
         }
         val coverBox = FrameLayout(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 34f), dp(ctx, 34f))
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 26f), dp(ctx, 26f))
         }
-        val cCover = roundCover(ctx, dp(ctx, 34f), dp(ctx, 9f).toFloat())
-        val note = fixedText(ctx, 16f, Color.WHITE).apply {
+        val cCover = roundCover(ctx, dp(ctx, 26f), dp(ctx, 7f).toFloat())
+        val note = fixedText(ctx, 13f, Color.WHITE).apply {
             text = "♪"
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
@@ -448,11 +473,15 @@ object IslandOverlay {
         coverBox.addView(cCover)
         coverBox.addView(note)
         capsule.addView(coverBox)
-        capsule.addView(View(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
+        val marquee = MarqueeView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(ctx, 20f), 1f).apply {
+                marginStart = dp(ctx, 6f)
+                marginEnd = dp(ctx, 4f)
+            }
+        }
+        capsule.addView(marquee)
         val wave = WaveView(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 46f), dp(ctx, 24f))
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 28f), dp(ctx, 20f))
         }
         capsule.addView(wave)
 
@@ -588,7 +617,7 @@ object IslandOverlay {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
-        // 大卡片右上角关闭按钮：只收岛、音乐不停（Dart 记手动关闭）
+        // 大卡片右上角关闭按钮：退出应用、停音乐（Dart 走 AppShutdown）
         val close = fixedText(ctx, 15f, Color.WHITE).apply {
             text = "✕"
             gravity = Gravity.CENTER
@@ -672,6 +701,7 @@ object IslandOverlay {
         capsuleCover = cCover
         capsuleNote = note
         waveView = wave
+        marqueeView = marquee
         cardCover = kCover
         titleView = tv
         artistView = av
@@ -736,6 +766,7 @@ object IslandOverlay {
         )
         waveView?.playing = playing
         waveView?.invalidate()
+        marqueeView?.setSong(title, artist)
         renderProgress()
         if (cover.isNullOrEmpty()) {
             requestedCover = null
@@ -816,6 +847,54 @@ object IslandOverlay {
     /** 回前台强制收岛（MainActivity.onResume 直调兜底） */
     @JvmStatic
     fun forceHideIfShowing() = hide()
+
+    /**
+     * 胶囊中间歌名-演唱者跑马灯：文字比胶囊中间区宽时流动滚动（两份文字首尾相接
+     * 无缝循环），放得下时居中静止；advance 只在播放时由 ticker 调用，暂停停在原处。
+     */
+    class MarqueeView(ctx: Context) : View(ctx) {
+        private var text: String = ""
+        private var offset = 0f
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 11f * ctx.resources.displayMetrics.density
+        }
+        private val gap = 28f * ctx.resources.displayMetrics.density
+        private val step = 0.9f * ctx.resources.displayMetrics.density
+
+        fun setSong(title: String, artist: String) {
+            val t = listOf(title.trim(), artist.trim())
+                .filter { it.isNotEmpty() }.joinToString(" - ")
+            if (t != text) {
+                text = t
+                offset = 0f
+                invalidate()
+            }
+        }
+
+        fun advance() {
+            if (text.isEmpty() || width == 0) return
+            val tw = paint.measureText(text)
+            if (tw <= width) return
+            offset += step
+            if (offset >= tw + gap) offset -= tw + gap
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (text.isEmpty()) return
+            val tw = paint.measureText(text)
+            val fm = paint.fontMetrics
+            val y = height / 2f - (fm.ascent + fm.descent) / 2f
+            if (tw <= width) {
+                canvas.drawText(text, (width - tw) / 2f, y, paint)
+            } else {
+                canvas.drawText(text, -offset, y, paint)
+                canvas.drawText(text, -offset + tw + gap, y, paint)
+            }
+        }
+    }
 
     /** 声波：播放时柱高起伏，暂停静止（照截图右侧声波） */
     class WaveView(ctx: Context) : View(ctx) {
