@@ -23,6 +23,11 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.view.Display
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -42,6 +47,10 @@ import kotlin.math.sin
  * 点按展开占满宽度的大卡片（左上封面、歌名歌手、进度条两边时间、
  * 底排应用图标/上一首/暂停播放/下一首/收藏），再点收回胶囊；
  * 拖动移动、松手吸附。控制动作经 [actionHandler] 回 Dart 接现有播放器/我喜欢。
+ * 别的应用占用灵动岛时（录屏/投屏虚拟屏、通话、相机/麦克风占用、其他应用
+ * 媒体播放，见 [detectOccupied]）胶囊缩成圆形小封面挪到摄像头旁边，占用结束
+ * 回胶囊吸附；点圆形展开大卡照旧。导航/计时器/充电等系统岛状态 Android 无
+ * 公开接口、其他应用媒体会话需通知使用权，均检测不到，不假装。
  * 暂停超过一分钟自动关闭由 Dart 侧计时（MusicController），恢复播放重新呈现。
  *
  * 位置：胶囊贴最上边摄像头正中间，但主体下沿露在状态栏下边——整条压进状态栏区
@@ -55,6 +64,9 @@ object IslandOverlay {
     private var appCtx: Context? = null
     private var root: FrameLayout? = null
     private var collapsedView: LinearLayout? = null
+    private var circleView: FrameLayout? = null
+    private var circleCover: ImageView? = null
+    private var circleNote: TextView? = null
     private var cardView: LinearLayout? = null
     private var closeBtn: TextView? = null
     private var capsuleCover: ImageView? = null
@@ -87,6 +99,13 @@ object IslandOverlay {
     private var expandCardX = 0
     private var expandCardY = 0
     private var tickCount = 0
+    /** 别的应用占用灵动岛：收起态缩成圆形小封面挪到摄像头旁边 */
+    private var occupied = false
+    private var clearPolls = 0
+    private val unavailableCameras = mutableSetOf<String>()
+    private var cameraSince = 0L
+    private var micSince = 0L
+    private var cameraCallback: CameraManager.AvailabilityCallback? = null
 
     /** 控制动作回调（MainActivity 装配到 MethodChannel）：prev/play/next/fav */
     @JvmStatic
@@ -104,7 +123,8 @@ object IslandOverlay {
             // 转横屏/分屏后屏幕尺寸变：每拍把岛钳回屏内并同步形态尺寸，
             // 不再整颗跑出屏幕外同一次后台回不来
             ensureOnScreen()
-            if (!expanded && playing) {
+            if (tickCount % 10 == 0) pollOccupied()
+            if (!expanded && !occupied && playing) {
                 waveView?.advance()
                 marqueeView?.advance()
             }
@@ -139,6 +159,16 @@ object IslandOverlay {
                 val c = ctx.applicationContext
                 appCtx = c
                 if (root == null) build(c)
+                registerCameraWatch(c)
+                this.playing = playing // 先同步播放态，免得把自己那一路算成别人占用
+                val nowOccupied = detectOccupied(c)
+                clearPolls = 0
+                if (shown && nowOccupied != occupied) {
+                    setOccupied(c, nowOccupied)
+                } else {
+                    occupied = nowOccupied
+                    applyCollapsedForm()
+                }
                 apply(title, artist, cover, playing, fav, posMs, durMs)
                 val manager = wm ?: c.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 wm = manager
@@ -179,6 +209,7 @@ object IslandOverlay {
     @JvmStatic
     fun hide() {
         main.post {
+            unregisterCameraWatch()
             animator?.cancel()
             animator = null
             main.removeCallbacks(ticker)
@@ -192,7 +223,10 @@ object IslandOverlay {
             }
             shown = false
             expanded = false
+            occupied = false
+            clearPolls = 0
             collapsedView?.visibility = View.VISIBLE
+            circleView?.visibility = View.GONE
             cardView?.visibility = View.GONE
             closeBtn?.visibility = View.GONE
         }
@@ -203,9 +237,12 @@ object IslandOverlay {
 
     private fun capsuleW(ctx: Context): Int = dp(ctx, 152f)
     private fun capsuleH(ctx: Context): Int = dp(ctx, 46f)
+    private fun circleD(ctx: Context): Int = dp(ctx, 46f)
+    private fun collapsedW(ctx: Context): Int =
+        if (occupied) circleD(ctx) else capsuleW(ctx)
     private fun cardW(ctx: Context): Int = screenW(ctx) - dp(ctx, 16f)
     private fun cardH(ctx: Context): Int = dp(ctx, 184f)
-    private fun curW(ctx: Context): Int = if (expanded) cardW(ctx) else capsuleW(ctx)
+    private fun curW(ctx: Context): Int = if (expanded) cardW(ctx) else collapsedW(ctx)
     private fun curH(ctx: Context): Int = if (expanded) cardH(ctx) else capsuleH(ctx)
 
     private fun screenW(ctx: Context): Int {
@@ -238,7 +275,7 @@ object IslandOverlay {
      */
     private fun defaultPos(ctx: Context): Pair<Int, Int> {
         val prefs = ctx.getSharedPreferences("island_overlay", Context.MODE_PRIVATE)
-        val centered = Pair((screenW(ctx) - capsuleW(ctx)) / 2, topY(ctx))
+        val centered = Pair(topCollapsedX(ctx), topY(ctx))
         if (!prefs.getBoolean("v5", false)) {
             if (!prefs.getBoolean("v4", false) && !prefs.getBoolean("v3", false)) return centered
             val oldX = prefs.getInt("x", centered.first)
@@ -269,6 +306,168 @@ object IslandOverlay {
     private fun savePos(ctx: Context, x: Int, y: Int) {
         ctx.getSharedPreferences("island_overlay", Context.MODE_PRIVATE)
             .edit().putBoolean("v5", true).putInt("x", x).putInt("y", y).apply()
+    }
+
+    /** 顶部收起态 x：无占用胶囊居中吸附摄像头；被占用圆形挪到摄像头左边（照录屏） */
+    private fun topCollapsedX(ctx: Context): Int =
+        if (occupied) {
+            max(0, screenW(ctx) / 2 - dp(ctx, 112f) - circleD(ctx) / 2)
+        } else {
+            (screenW(ctx) - capsuleW(ctx)) / 2
+        }
+
+    private fun applyCollapsedForm() {
+        if (expanded) return
+        collapsedView?.visibility = if (occupied) View.GONE else View.VISIBLE
+        circleView?.visibility = if (occupied) View.VISIBLE else View.GONE
+    }
+
+    private fun registerCameraWatch(ctx: Context) {
+        if (cameraCallback != null) return
+        try {
+            val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cb = object : CameraManager.AvailabilityCallback() {
+                override fun onCameraUnavailable(cameraId: String) {
+                    if (unavailableCameras.add(cameraId) && cameraSince == 0L) {
+                        cameraSince = System.currentTimeMillis()
+                    }
+                }
+
+                override fun onCameraAvailable(cameraId: String) {
+                    unavailableCameras.remove(cameraId)
+                    if (unavailableCameras.isEmpty()) cameraSince = 0L
+                }
+            }
+            cameraCallback = cb
+            cm.registerAvailabilityCallback(cb, main)
+        } catch (_: Exception) {
+            cameraCallback = null
+        }
+    }
+
+    private fun unregisterCameraWatch() {
+        val ctx = appCtx
+        val cb = cameraCallback
+        cameraCallback = null
+        unavailableCameras.clear()
+        cameraSince = 0L
+        micSince = 0L
+        if (ctx != null && cb != null) {
+            try {
+                (ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager)
+                    .unregisterAvailabilityCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * 别的应用是否占用灵动岛（能检测的信号，全部无需新权限）：
+     * 录屏/投屏的虚拟屏、通话音频模式、相机被打开、麦克风在录音、
+     * 其他应用在播媒体/导航语音（活跃播放配置数超过本应用自己那一路；
+     * 普通应用拿到的是匿名配置，看不到是谁，只能数个数）。
+     * 检测不到：导航/计时器/充电/外卖等系统岛状态无公开接口；
+     * 其他应用媒体会话要通知使用权（本应用没有，不为这个索权）。
+     */
+    private fun detectOccupied(ctx: Context): Boolean {
+        try {
+            val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            if (dm.displays.any { (it.flags and Display.FLAG_VIRTUAL) != 0 }) {
+                return true
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (am.mode == AudioManager.MODE_IN_CALL ||
+                am.mode == AudioManager.MODE_IN_COMMUNICATION
+            ) {
+                return true
+            }
+            val now = System.currentTimeMillis()
+            // 相机/麦克风短暂占用（人脸解锁、语音助手）不算，持续 1.5 秒才算
+            if (cameraSince != 0L && now - cameraSince > 1500) return true
+            if (am.activeRecordingConfigurations.isNotEmpty()) {
+                if (micSince == 0L) micSince = now
+                if (now - micSince > 1500) return true
+            } else {
+                micSince = 0L
+            }
+            if (Build.VERSION.SDK_INT < 26) return false
+            val others = am.activePlaybackConfigurations.count {
+                when (it.audioAttributes.usage) {
+                    AudioAttributes.USAGE_MEDIA,
+                    AudioAttributes.USAGE_GAME,
+                    AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+                    AudioAttributes.USAGE_ALARM,
+                    -> true
+                    else -> false
+                }
+            }
+            if (others > if (playing) 1 else 0) return true
+        } catch (_: Exception) {
+        }
+        return false
+    }
+
+    /** 每秒查一次占用：占用立即缩圆形，结束连续两拍确认才回胶囊（防闪烁） */
+    private fun pollOccupied() {
+        val ctx = appCtx ?: return
+        if (!shown) return
+        val raw = detectOccupied(ctx)
+        if (raw) {
+            clearPolls = 0
+            if (!occupied) setOccupied(ctx, true)
+        } else if (occupied) {
+            clearPolls++
+            if (clearPolls >= 2) {
+                clearPolls = 0
+                setOccupied(ctx, false)
+            }
+        }
+    }
+
+    private fun setOccupied(ctx: Context, value: Boolean) {
+        occupied = value
+        applyCollapsedForm()
+        if (expanded) return
+        val v = root ?: return
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val wasRight = p.x + p.width >= screenW(ctx) - dp(ctx, 2f)
+        p.width = curW(ctx)
+        p.height = curH(ctx)
+        if (p.y <= topY(ctx) + dp(ctx, 24f)) {
+            // 在顶部：占用挪摄像头旁边，结束回胶囊吸附正中间
+            p.y = topY(ctx)
+            try {
+                wm?.updateViewLayout(v, p)
+            } catch (_: Exception) {
+            }
+            animateTo(topCollapsedX(ctx), p.y)
+        } else {
+            if (wasRight) p.x = screenW(ctx) - p.width
+            try {
+                wm?.updateViewLayout(v, p)
+            } catch (_: Exception) {
+            }
+        }
+        ensureOnScreen()
+    }
+
+    private fun animateTo(tx: Int, ty: Int) {
+        val v = root ?: return
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val sx = p.x
+        val sy = p.y
+        animator?.cancel()
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                moveTo((sx + (tx - sx) * t).toInt(), (sy + (ty - sy) * t).toInt())
+            }
+            start()
+        }
     }
 
     private fun lp(ctx: Context): WindowManager.LayoutParams {
@@ -331,6 +530,7 @@ object IslandOverlay {
             anchorY = p.y
             expanded = true
             collapsedView?.visibility = View.GONE
+            circleView?.visibility = View.GONE
             cardView?.visibility = View.VISIBLE
             closeBtn?.visibility = View.VISIBLE
             p.width = curW(ctx)
@@ -348,7 +548,7 @@ object IslandOverlay {
         } else {
             val cardMoved = p.x != expandCardX || p.y != expandCardY
             expanded = false
-            collapsedView?.visibility = View.VISIBLE
+            applyCollapsedForm()
             cardView?.visibility = View.GONE
             closeBtn?.visibility = View.GONE
             p.width = curW(ctx)
@@ -357,7 +557,7 @@ object IslandOverlay {
                 // 卡片被拖走过：胶囊落到卡片所在侧/高度，不回旧锚点
                 val centerX = p.x + cardW(ctx) / 2
                 p.x = when {
-                    p.y <= dp(ctx, 24f) -> (screenW(ctx) - p.width) / 2
+                    p.y <= dp(ctx, 24f) -> topCollapsedX(ctx)
                     centerX < screenW(ctx) / 2 -> 0
                     else -> screenW(ctx) - p.width
                 }
@@ -366,7 +566,11 @@ object IslandOverlay {
                 } else {
                     p.y.coerceIn(topY(ctx), max(topY(ctx), screenH(ctx) - p.height))
                 }
-                savePos(ctx, p.x, p.y)
+                if (!occupied) savePos(ctx, p.x, p.y)
+            } else if (anchorY <= topY(ctx) + dp(ctx, 24f)) {
+                // 顶部展开的：占用状态可能已变，按当前形态回位（圆形旁边/胶囊正中间）
+                p.x = topCollapsedX(ctx)
+                p.y = topY(ctx)
             } else {
                 p.x = anchorX.coerceIn(0, max(0, screenW(ctx) - p.width))
                 p.y = anchorY.coerceIn(
@@ -389,7 +593,7 @@ object IslandOverlay {
         val centerY = p.y + h / 2
         val (tx, ty) = if (centerY < screenH(ctx) * 0.18f) {
             Pair(
-                (screenW(ctx) - w) / 2,
+                if (expanded) (screenW(ctx) - w) / 2 else topCollapsedX(ctx),
                 if (expanded) dp(ctx, 6f) else topY(ctx),
             )
         } else {
@@ -399,7 +603,7 @@ object IslandOverlay {
                 p.y.coerceIn(minY(ctx), max(minY(ctx), screenH(ctx) - h)),
             )
         }
-        if (!expanded) savePos(ctx, tx, ty)
+        if (!expanded && !occupied) savePos(ctx, tx, ty) // 圆形避让位不记，免得污染胶囊位
         val sx = p.x
         val sy = p.y
         animator?.cancel()
@@ -484,6 +688,29 @@ object IslandOverlay {
             layoutParams = LinearLayout.LayoutParams(dp(ctx, 28f), dp(ctx, 20f))
         }
         capsule.addView(wave)
+
+        // ---- 占用避让态：圆形小封面（别的应用占灵动岛时挪到摄像头旁边）----
+        val circle = FrameLayout(ctx).apply {
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.BLACK)
+                shape = GradientDrawable.OVAL
+            }
+        }
+        val oCover = roundCover(ctx, dp(ctx, 40f), dp(ctx, 20f).toFloat())
+        oCover.layoutParams = FrameLayout.LayoutParams(dp(ctx, 40f), dp(ctx, 40f)).apply {
+            gravity = Gravity.CENTER
+        }
+        val oNote = fixedText(ctx, 16f, Color.WHITE).apply {
+            text = "♪"
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        circle.addView(oCover)
+        circle.addView(oNote)
 
         // ---- 大卡片形态：占满宽度 ----
         val card = LinearLayout(ctx).apply {
@@ -611,6 +838,13 @@ object IslandOverlay {
             ),
         )
         panel.addView(
+            circle,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        panel.addView(
             card,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -696,6 +930,9 @@ object IslandOverlay {
         }
         root = panel
         collapsedView = capsule
+        circleView = circle
+        circleCover = oCover
+        circleNote = oNote
         cardView = card
         closeBtn = close
         capsuleCover = cCover
@@ -774,8 +1011,10 @@ object IslandOverlay {
             coverFailCount = 0
             main.removeCallbacks(coverRetry)
             capsuleCover?.setImageDrawable(null)
+            circleCover?.setImageDrawable(null)
             cardCover?.setImageDrawable(null)
             capsuleNote?.visibility = View.VISIBLE
+            circleNote?.visibility = View.VISIBLE
             return
         }
         if (cover == loadedCover) return
@@ -786,8 +1025,10 @@ object IslandOverlay {
             coverFailCount = 0
             main.removeCallbacks(coverRetry)
             capsuleCover?.setImageDrawable(null)
+            circleCover?.setImageDrawable(null)
             cardCover?.setImageDrawable(null)
             capsuleNote?.visibility = View.VISIBLE
+            circleNote?.visibility = View.VISIBLE
         }
         loadCover(cover)
     }
@@ -825,8 +1066,10 @@ object IslandOverlay {
                     loadedCover = cover
                     coverFailCount = 0
                     capsuleCover?.setImageBitmap(result)
+                    circleCover?.setImageBitmap(result)
                     cardCover?.setImageBitmap(result)
                     capsuleNote?.visibility = View.GONE
+                    circleNote?.visibility = View.GONE
                 } else if (shown) {
                     // 下载失败退避重试（4/8/16/30 秒），不再一次失败永久挂旧图/空图
                     coverFailCount++
