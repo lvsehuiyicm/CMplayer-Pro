@@ -61,10 +61,10 @@ import kotlin.math.sin
  *
  * 位置：视觉胶囊/圆形只有 32dp 高，真正贴进摄像头灵动岛黑区（顶边/高度与
  * 系统岛一致，见 [islandTopY]），不再为触摸把视觉放低悬在状态栏下边；
- * 窗口比视觉高得多（88dp），视觉下边大块透明区露在状态栏下接点按/拖动
- * （整条压进状态栏区时触摸被系统状态栏吃掉，0.0.65 真机拖不动点不动实锤；
- * 0.0.69 透明区只有 20dp、露到状态栏下的只剩几 dp，xu 真机点圆点不动，
- * 故放大到状态栏下约 40dp 可摸区，视觉位置不变）。
+ * 窗口比视觉高得多（168dp、左右各扩 32dp），视觉下边/两侧大块透明区
+ * 露在状态栏下接点按/拖动（整条压进状态栏区时点岛本身触摸被系统状态栏
+ * 吃掉，0.0.65/0.0.70 真机点不动实锤；88dp 透明区仍不够，0.0.71 向下
+ * 大幅扩到状态栏下约 120dp 可摸区，根视图拦截全部触摸，视觉位置不变）。
  * 需「显示在其他应用上层」权限；全部 UI 操作收口主线程。
  */
 object IslandOverlay {
@@ -278,14 +278,17 @@ object IslandOverlay {
     private fun capsuleW(ctx: Context): Int = (screenW(ctx) * 0.38f).toInt()
     /** 视觉高 32dp：胶囊与占用圆形同高，与状态栏灵动岛一致 */
     private fun visualH(ctx: Context): Int = dp(ctx, 32f)
-    /** 收起态窗口高 88dp：视觉贴顶 32dp，下边 56dp 透明区接触摸，
-     *  露到状态栏下约 40dp（0.0.69 的 52dp 窗口只露几 dp，点不动） */
-    private fun touchH(ctx: Context): Int = dp(ctx, 88f)
+    /** 收起态窗口高 168dp：视觉贴顶 32dp，下边 136dp 透明区接触摸，
+     *  露到状态栏下约 120dp（0.0.70 的 88dp 窗口 xu 真机仍点不动：
+     *  点岛本身在状态栏区被系统吃掉，可摸区必须大幅向下扩） */
+    private fun touchH(ctx: Context): Int = dp(ctx, 168f)
+    /** 胶囊触摸窗宽：视觉宽左右各扩 32dp 透明区，点岛边缘一带也摸得到 */
+    private fun capsuleTouchW(ctx: Context): Int = capsuleW(ctx) + dp(ctx, 64f)
     private fun circleVisualD(ctx: Context): Int = dp(ctx, 32f)
-    /** 圆形窗口宽 72dp：视觉 32dp 居中，两侧各 20dp 透明扩大触摸 */
-    private fun circleTouchW(ctx: Context): Int = dp(ctx, 72f)
+    /** 圆形窗口宽 120dp：视觉 32dp 居中，两侧大块透明扩大触摸 */
+    private fun circleTouchW(ctx: Context): Int = dp(ctx, 120f)
     private fun collapsedW(ctx: Context): Int =
-        if (occupied) circleTouchW(ctx) else capsuleW(ctx)
+        if (occupied) circleTouchW(ctx) else capsuleTouchW(ctx)
     private fun cardW(ctx: Context): Int = screenW(ctx) - dp(ctx, 16f)
     private fun cardH(ctx: Context): Int = dp(ctx, 184f)
     private fun curW(ctx: Context): Int = if (expanded) cardW(ctx) else collapsedW(ctx)
@@ -439,8 +442,8 @@ object IslandOverlay {
             )
             max(0, visualLeft - (circleTouchW(ctx) - circleVisualD(ctx)) / 2)
         } else {
-            (islandCenterX(ctx) - capsuleW(ctx) / 2)
-                .coerceIn(0, max(0, screenW(ctx) - capsuleW(ctx)))
+            (islandCenterX(ctx) - capsuleTouchW(ctx) / 2)
+                .coerceIn(0, max(0, screenW(ctx) - capsuleTouchW(ctx)))
         }
 
     private fun applyCollapsedForm() {
@@ -659,6 +662,11 @@ object IslandOverlay {
             PixelFormat.TRANSLUCENT,
         )
         p.gravity = Gravity.TOP or Gravity.START
+        // 窗口真进挖孔/状态栏区（默认模式会被系统避开挖孔、触摸区错位）
+        if (Build.VERSION.SDK_INT >= 28) {
+            p.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
         p.x = x
         p.y = y
         return p
@@ -890,7 +898,7 @@ object IslandOverlay {
         capsule.addView(wave)
 
         // ---- 占用避让态：32dp 圆形小封面与占用岛同高贴其左侧 ----
-        // 外层是透明触摸窗（72x88dp），视觉圆 32dp 贴顶居中，
+        // 外层是透明触摸窗（120x168dp），视觉圆 32dp 贴顶居中，
         // 下边/两侧大块透明区接触摸，不为触摸把圆放低放大
         val circle = FrameLayout(ctx).apply {
             visibility = View.GONE
@@ -1034,18 +1042,20 @@ object IslandOverlay {
         card.addView(ctrlRow)
 
         // ---- 根：拖动/点按统一判定（按钮不自己消费，从按钮排起手拖不误切歌）----
-        val panel = FrameLayout(ctx).apply {
+        val panel = TouchFrameLayout(ctx).apply {
             isClickable = true
             isFocusable = false
+            setBackgroundColor(Color.TRANSPARENT)
         }
-        // 胶囊视觉只占窗口顶部 32dp 贴岛高，下边大块透明区（窗口 88dp）
-        // 露在状态栏下接点按/拖动；圆形外层同理透明满窗、视觉贴顶
+        // 胶囊视觉只占触摸窗顶部 32dp 贴岛高、水平居中（窗比视觉宽 64dp、
+        // 高 168dp），下边/两侧大块透明区露在状态栏下接点按/拖动；
+        // 圆形外层同理透明满窗、视觉贴顶居中
         panel.addView(
             capsule,
             FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
+                capsuleW(ctx),
                 visualH(ctx),
-            ).apply { gravity = Gravity.TOP },
+            ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL },
         )
         panel.addView(
             circle,
@@ -1085,9 +1095,13 @@ object IslandOverlay {
         var startX = 0
         var startY = 0
         var dragged = false
-        panel.setOnTouchListener { v, e ->
-            val p = v.layoutParams as? WindowManager.LayoutParams
-                ?: return@setOnTouchListener false
+        // 根视图拦截全部触摸（子视图封面/跑马灯/声波/按钮都不截断），
+        // 统一走下面点按/拖动判定；透明区点按同样展开
+        panel.touchHandler = { e ->
+            val p = panel.layoutParams as? WindowManager.LayoutParams
+            if (p == null) {
+                false
+            } else {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     animator?.cancel()
@@ -1141,6 +1155,7 @@ object IslandOverlay {
                     true
                 }
                 else -> false
+            }
             }
         }
         root = panel
@@ -1500,6 +1515,14 @@ object IslandOverlay {
     /** 回前台强制收岛（MainActivity.onResume 直调兜底） */
     @JvmStatic
     fun forceHideIfShowing() = hide()
+
+    /** 根触摸窗：拦截全部触摸统一判定，子视图不截断点按/拖动 */
+    class TouchFrameLayout(ctx: Context) : FrameLayout(ctx) {
+        var touchHandler: ((MotionEvent) -> Boolean)? = null
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+        override fun onTouchEvent(event: MotionEvent): Boolean =
+            touchHandler?.invoke(event) ?: super.onTouchEvent(event)
+    }
 
     /**
      * 胶囊中间歌名-演唱者跑马灯：文字比胶囊中间区宽时流动滚动（两份文字首尾相接
