@@ -369,10 +369,27 @@ object IslandOverlay {
      * 检测不到：导航/计时器/充电/外卖等系统岛状态无公开接口；
      * 其他应用媒体会话要通知使用权（本应用没有，不为这个索权）。
      */
+    /**
+     * 是否虚拟屏：公开 SDK 没有 Display.FLAG_VIRTUAL，虚拟屏是
+     * Display.TYPE_VIRTUAL(5)，但 getType()/TYPE_VIRTUAL 都是 @hide，
+     * 不在 compileSdk 的公开 stub 里，只能反射读 type 比对数值 5；
+     * 反射被系统拦时退回公开 flag：非默认屏带 FLAG_PRIVATE
+     * （虚拟屏默认私有）也算。默认屏永不算。
+     */
+    private fun isVirtualDisplay(display: Display): Boolean {
+        if (display.displayId == Display.DEFAULT_DISPLAY) return false
+        try {
+            val type = Display::class.java.getMethod("getType").invoke(display) as? Int
+            if (type != null) return type == 5 // Display.TYPE_VIRTUAL（@hide）
+        } catch (_: Exception) {
+        }
+        return (display.flags and Display.FLAG_PRIVATE) != 0
+    }
+
     private fun detectOccupied(ctx: Context): Boolean {
         try {
             val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            if (dm.displays.any { (it.flags and Display.FLAG_VIRTUAL) != 0 }) {
+            if (dm.displays.any { isVirtualDisplay(it) }) {
                 return true
             }
         } catch (_: Exception) {
