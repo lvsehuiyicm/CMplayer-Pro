@@ -59,18 +59,17 @@ import kotlin.math.sin
  * 重新呈现。本地歌经 localPath 传文件路径，原生抽内嵌封面/标题/歌手/时长
  * 元数据（缺失时文件名兜底清洗），胶囊/圆形/大卡三形态同步。
  *
- * 位置：视觉胶囊/圆形只有 32dp 高，真正贴进摄像头灵动岛黑区（顶边/高度与
- * 系统岛一致，见 [islandTopY]），不再为触摸把视觉放低悬在状态栏下边。
- * 点胶囊本身（xu 2026-12-18 真机三轮实锤）：0.0.71 普通悬浮窗点胶囊
- * 没反应、点下边透明区有效；0.0.72 升 TYPE_ACCESSIBILITY_OVERLAY 后
- * 形状对了但整岛点不上——无障碍层能画在状态栏上，触摸区却被系统
- * 按状态栏 inset 裁掉/不派发，盖得住不等于摸得到。0.0.75 定版：
- * 有悬浮窗权限一律走已实锤能收触摸的 TYPE_APPLICATION_OVERLAY，
- * 窗口 fitInsetsTypes/Sides 清零（触摸区不避开状态栏/挖孔 inset，
- * 整窗含胶囊本身都可摸），无悬浮窗权限才回落无障碍层出岛；
- * 系统中途抢手势发 ACTION_CANCEL 时，收起态短按未拖动也算点按展开。
- * 窗口比视觉高得多（168dp、左右各扩 32dp），下边/两侧透明区
- * 同样接点按/拖动。卡片展开时点卡片外区域
+ * 位置（0.0.76 定版）：视觉胶囊/圆形 32dp 高、约 38% 屏宽形状不变，
+ * 顶边下移到状态栏正下边紧挨摄像头（状态栏高+4dp，见 [islandGeom]），
+ * 不再贴进状态栏黑区。原因 xu 真机四轮实锤：胶囊只要画在状态栏区，
+ * 普通悬浮窗（0.0.71 点下边才有效）与无障碍层（0.0.72~0.0.75 形状对
+ * 点不开，fitInsets 清零也救不回）触摸都归系统状态栏，第三方窗口
+ * 在状态栏区摸不到。vivo 原子岛/流体云是平台审核 scene + 推送
+ * liveMessage 接入（需 vivo 开放平台审核下发场景标识），本地播放
+ * 无自助接入路，接不了真系统岛。故下移一格换点胶囊本身能展开：
+ * 窗口顶边=视觉顶边在状态栏下，整颗胶囊都在可摸区。
+ * 窗口高 64dp（视觉 32 + 下边 32 透明区）、左右各扩 32dp，
+ * 透明区同样接点按/拖动。卡片展开时点卡片外区域
  * （FLAG_WATCH_OUTSIDE_TOUCH 的 ACTION_OUTSIDE）变回胶囊。
  * 全部 UI 操作收口主线程。
  */
@@ -389,10 +388,10 @@ object IslandOverlay {
     private fun capsuleW(ctx: Context): Int = (screenW(ctx) * 0.38f).toInt()
     /** 视觉高 32dp：胶囊与占用圆形同高，与状态栏灵动岛一致 */
     private fun visualH(ctx: Context): Int = dp(ctx, 32f)
-    /** 收起态窗口高 168dp：视觉贴顶 32dp，下边 136dp 透明区接触摸，
-     *  露到状态栏下约 120dp（0.0.70 的 88dp 窗口 xu 真机仍点不动：
-     *  点岛本身在状态栏区被系统吃掉，可摸区必须大幅向下扩） */
-    private fun touchH(ctx: Context): Int = dp(ctx, 168f)
+    /** 收起态窗口高 64dp：视觉 32dp 在窗口顶边（已下移到状态栏下，
+     *  整颗可摸），下边 32dp 透明区接点按/拖动；不再需要 168dp
+     *  大透明区绕状态栏，也少挡下边应用的点按 */
+    private fun touchH(ctx: Context): Int = dp(ctx, 64f)
     /** 胶囊触摸窗宽：视觉宽左右各扩 32dp 透明区，点岛边缘一带也摸得到 */
     private fun capsuleTouchW(ctx: Context): Int = capsuleW(ctx) + dp(ctx, 64f)
     private fun circleVisualD(ctx: Context): Int = dp(ctx, 32f)
@@ -422,11 +421,12 @@ object IslandOverlay {
     }
 
     /**
-     * 灵动岛黑区几何（顶边 y + 中心 x）：优先摄像头挖孔矩形——黑岛与挖孔
-     * 同心、32dp 视觉高居中盖住挖孔，真正贴进黑区融为一体；挖孔不在
-     * 屏幕中部（左上打孔机）或拿不到时，中心回屏幕正中，顶边按状态栏
-     * 高度居中推算并钳在 6~12dp（系统岛顶边距的常见范围）。
-     * 结果按屏幕尺寸缓存，旋转/分屏尺寸变自动重算。
+     * 胶囊几何（顶边 y + 中心 x，0.0.76）：中心对摄像头挖孔（挖孔不在
+     * 中部/拿不到回屏幕正中）；顶边 = 状态栏高 + 4dp，紧贴状态栏下边
+     * 挨着摄像头，整颗胶囊离开状态栏触摸区、点本身能展开（状态栏区
+     * 触摸归系统，普通/无障碍两层都实锤摸不到）。状态栏高优先取
+     * windowInsets 真值，拿不到回资源值。结果按屏幕尺寸缓存，
+     * 旋转/分屏尺寸变自动重算。
      */
     private fun islandGeom(ctx: Context): Pair<Int, Int> {
         val w = screenW(ctx)
@@ -435,7 +435,6 @@ object IslandOverlay {
             return Pair(islandTopCached, islandCenterXCached)
         }
         var centerX = w / 2
-        var centerY: Int? = null
         var statusH = statusBarHeight(ctx)
         val manager = wm
         if (manager != null && Build.VERSION.SDK_INT >= 30) {
@@ -457,18 +456,12 @@ object IslandOverlay {
                     if (abs(cut.centerX() - w / 2) <= w / 5) {
                         centerX = cut.centerX()
                     }
-                    centerY = cut.centerY()
                 }
             } catch (_: Exception) {
             }
         }
-        val top = if (centerY != null) {
-            (centerY - visualH(ctx) / 2)
-                .coerceIn(dp(ctx, 4f), dp(ctx, 16f))
-        } else {
-            ((statusH - visualH(ctx)) / 2)
-                .coerceIn(dp(ctx, 6f), dp(ctx, 12f))
-        }
+        // 状态栏高异常（0/过小）时兜底 28dp，保证顶边真在状态栏下
+        val top = max(statusH, dp(ctx, 28f)) + dp(ctx, 4f)
         islandGeomW = w
         islandGeomH = h
         islandTopCached = top
@@ -476,7 +469,7 @@ object IslandOverlay {
         return Pair(top, centerX)
     }
 
-    /** 顶部吸附位 y：视觉黑岛顶边与系统灵动岛一致（窗口透明区在下边） */
+    /** 顶部吸附位 y：状态栏正下边（窗口顶边=视觉顶边，透明区在下边） */
     private fun topY(ctx: Context): Int = islandGeom(ctx).first
 
     private fun islandCenterX(ctx: Context): Int = islandGeom(ctx).second
@@ -484,7 +477,7 @@ object IslandOverlay {
     private fun minY(ctx: Context): Int = if (expanded) 0 else topY(ctx)
 
     /**
-     * 默认位：黑岛吸附摄像头与灵动岛融为一体（中心对挖孔、顶边同高）；
+     * 默认位：胶囊中心对挖孔、顶边贴状态栏下边紧挨摄像头；
      * 拖过则用记住的位置。v6 起视觉 32dp 贴岛高、宽约 38% 屏宽，旧坐标
      * （v5 152dp 宽悬状态栏下、更早 176/88dp）一律迁移：顶部吸附位按
      * 新几何重新贴岛（不沿用旧 y，否则还悬在状态栏下边），贴边位按
@@ -762,10 +755,9 @@ object IslandOverlay {
             p.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
-        // 触摸区不避开任何 inset（0.0.75）：默认 fitInsetsTypes 含
-        // 状态栏，系统把窗口可摸区按状态栏裁掉，胶囊画在状态栏区
-        // 里却摸不到（点下边才有效就是这么来的）；清零后整窗含
-        // 胶囊本身都可摸，视觉位置不变
+        // fitInsets 清零保留（0.0.75）：窗口位置不被系统按 inset 推走，
+        // 顶边精确落在状态栏下 4dp；胶囊本身可摸靠的是 0.0.76
+        // 视觉离开状态栏区，不是靠这行（状态栏区内清零也摸不到）
         if (Build.VERSION.SDK_INT >= 30) {
             p.setFitInsetsTypes(0)
             p.setFitInsetsSides(0)
@@ -803,7 +795,7 @@ object IslandOverlay {
         lastEnsureH = sh
         var nx = p.x.coerceIn(0, max(0, sw - w))
         var ny = p.y.coerceIn(minY(ctx), max(minY(ctx), sh - h))
-        if (sizeChanged && !expanded && p.y <= dp(ctx, 64f)) {
+        if (sizeChanged && !expanded && p.y <= topY(ctx) + dp(ctx, 24f)) {
             // 旋转/分屏后顶部吸附位按新屏宽重新贴岛（38% 宽随屏宽变），
             // 不留在旧屏的中心坐标上偏在一边；拖动中尺寸不变不触发
             nx = topCollapsedX(ctx)
@@ -838,9 +830,10 @@ object IslandOverlay {
             p.width = curW(ctx)
             p.height = curH(ctx)
             p.x = (screenW(ctx) - p.width) / 2
-            // 顶部胶囊展开：卡片贴最上边（照截图）；贴边胶囊展开：就近钳回屏内
+            // 顶部胶囊展开：卡片贴状态栏下边（关闭钮不在状态栏区才摸得到）；
+            // 贴边胶囊展开：就近钳回屏内
             p.y = if (anchorY <= topY(ctx) + dp(ctx, 24f)) {
-                dp(ctx, 6f)
+                topY(ctx)
             } else {
                 anchorY.coerceIn(0, max(0, screenH(ctx) - p.height))
             }
@@ -859,11 +852,11 @@ object IslandOverlay {
                 // 卡片被拖走过：胶囊落到卡片所在侧/高度，不回旧锚点
                 val centerX = p.x + cardW(ctx) / 2
                 p.x = when {
-                    p.y <= dp(ctx, 24f) -> topCollapsedX(ctx)
+                    p.y <= topY(ctx) + dp(ctx, 24f) -> topCollapsedX(ctx)
                     centerX < screenW(ctx) / 2 -> 0
                     else -> screenW(ctx) - p.width
                 }
-                p.y = if (p.y <= dp(ctx, 24f)) {
+                p.y = if (p.y <= topY(ctx) + dp(ctx, 24f)) {
                     topY(ctx)
                 } else {
                     p.y.coerceIn(topY(ctx), max(topY(ctx), screenH(ctx) - p.height))
@@ -905,7 +898,7 @@ object IslandOverlay {
         val (tx, ty) = if (centerY < screenH(ctx) * 0.18f) {
             Pair(
                 if (expanded) (screenW(ctx) - w) / 2 else topCollapsedX(ctx),
-                if (expanded) dp(ctx, 6f) else topY(ctx),
+                topY(ctx),
             )
         } else {
             val left = p.x + w / 2 < screenW(ctx) / 2
@@ -963,7 +956,7 @@ object IslandOverlay {
 
     private fun build(ctx: Context) {
         val d = ctx.resources.displayMetrics.density
-        // ---- 收起态：系统岛变长黑岛（视觉 32dp 贴顶），左封面中歌名右声波 ----
+        // ---- 收起态：黑胶囊（视觉 32dp 贴窗顶，窗在状态栏下），左封面中歌名右声波 ----
         val capsule = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1001,7 +994,7 @@ object IslandOverlay {
         capsule.addView(wave)
 
         // ---- 占用避让态：32dp 圆形小封面与占用岛同高贴其左侧 ----
-        // 外层是透明触摸窗（120x168dp），视觉圆 32dp 贴顶居中，
+        // 外层是透明触摸窗（120x64dp），视觉圆 32dp 贴顶居中，
         // 下边/两侧大块透明区接触摸，不为触摸把圆放低放大
         val circle = FrameLayout(ctx).apply {
             visibility = View.GONE
@@ -1150,8 +1143,8 @@ object IslandOverlay {
             isFocusable = false
             setBackgroundColor(Color.TRANSPARENT)
         }
-        // 胶囊视觉只占触摸窗顶部 32dp 贴岛高、水平居中（窗比视觉宽 64dp、
-        // 高 168dp），下边/两侧大块透明区露在状态栏下接点按/拖动；
+        // 胶囊视觉只占触摸窗顶部 32dp、水平居中（窗比视觉宽 64dp、
+        // 高 64dp），窗口顶边在状态栏下，整颗胶囊可摸；
         // 圆形外层同理透明满窗、视觉贴顶居中
         panel.addView(
             capsule,
