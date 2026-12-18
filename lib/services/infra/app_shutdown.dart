@@ -92,7 +92,7 @@ abstract final class AppShutdown {
 
     // 音乐停播清队列（Pro 音乐消费者先停）
     if (Get.isRegistered<MusicController>()) {
-      await guard('music', MusicController.to.stopAndClear);
+      await guard('music', () => MusicController.to.stopAndClear(keepSnapshot: true));
     }
     // DLNA 投屏断开（释放 SSDP 与设备连接，避免局域网残留控制点）
     if (Get.isRegistered<CastService>()) {

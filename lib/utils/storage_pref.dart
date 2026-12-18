@@ -1117,6 +1117,24 @@ abstract final class Pref {
   static set musicNotifAsked(bool v) =>
       _setting.put(SettingBoxKey.musicNotifAsked, v);
 
+  /// 正在播放快照（0.0.78）：队列 JSON，null=无/已清除
+  static String? get musicPlaybackQueue {
+    final v = _setting.get(SettingBoxKey.musicPlaybackQueue);
+    return v is String && v.isNotEmpty ? v : null;
+  }
+
+  static set musicPlaybackQueue(String? v) =>
+      _setting.put(SettingBoxKey.musicPlaybackQueue, v);
+
+  /// 正在播放进度 JSON（下标/位置/时长），null=无
+  static String? get musicPlaybackProgress {
+    final v = _setting.get(SettingBoxKey.musicPlaybackProgress);
+    return v is String && v.isNotEmpty ? v : null;
+  }
+
+  static set musicPlaybackProgress(String? v) =>
+      _setting.put(SettingBoxKey.musicPlaybackProgress, v);
+
   /// 本地音乐目录（升级篇 §6.1）：'' = 未设置 → LocalMusicService 按平台
   /// 解析默认（不落盘）。下载目录 = 扫描目录，同键双义
   static String get musicLocalDir =>

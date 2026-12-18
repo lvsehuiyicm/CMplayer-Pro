@@ -478,6 +478,10 @@ abstract final class SettingBoxKey {
   /// 系统通知权限已主动申请标记（Android 13+ POST_NOTIFICATIONS）：
   /// targetSdk 28 的一次性系统弹窗点拒后永不重弹，每次安装只主动弹一次
   static const String musicNotifAsked = 'musicNotifAsked';
+  /// 正在播放快照（队列+当前下标 JSON，退出重进恢复显示，0.0.78）
+  static const String musicPlaybackQueue = 'musicPlaybackQueue';
+  /// 正在播放进度（下标/位置/时长/状态 JSON，每秒节流落盘）
+  static const String musicPlaybackProgress = 'musicPlaybackProgress';
   /// 本地音乐目录（我的音乐升级 §6.1）：下载目录 = 扫描目录（同键双义）。
   /// '' = 未设置 → 运行时按平台取默认（Android /storage/emulated/0/cmplayer pro/music、
   /// 桌面 appSupport/music），默认值不落盘——改默认即全量生效
