@@ -157,6 +157,8 @@ object IslandOverlay {
     private val unavailableCameras = mutableSetOf<String>()
     private var cameraSince = 0L
     private var micSince = 0L
+    /** 其他媒体路数超阈值的起始时刻：持续够久才算占用（见 detectOccupied） */
+    private var mediaSince = 0L
     private var cameraCallback: CameraManager.AvailabilityCallback? = null
 
     /** 控制动作回调（MainActivity 装配到 MethodChannel）：prev/play/next/fav */
@@ -589,6 +591,7 @@ object IslandOverlay {
         unavailableCameras.clear()
         cameraSince = 0L
         micSince = 0L
+        mediaSince = 0L
         if (ctx != null && cb != null) {
             try {
                 (ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager)
@@ -677,20 +680,45 @@ object IslandOverlay {
                 micSince = 0L
             }
             if (Build.VERSION.SDK_INT < 26) return false
-            val others = am.activePlaybackConfigurations.count {
-                when (it.audioAttributes.usage) {
-                    AudioAttributes.USAGE_MEDIA,
-                    AudioAttributes.USAGE_GAME,
-                    AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
-                    AudioAttributes.USAGE_ALARM,
-                    -> true
-                    else -> false
+            val myUid = android.os.Process.myUid()
+            val others = am.activePlaybackConfigurations.count { cfg ->
+                // 自己那几路不算：getClientUid 是 @SystemApi，别人
+                // 的配置匿名化为 -1、自己的保留真 uid，反射读得到就
+                // 精确排除；读不到（-1/反射被拦）落回下面阈值+持续
+                // 时间双保险，不把自己误判成别人（0.0.73，xu 退出
+                // 再进岛又变圆形实锤：回前台收岛再退后台呈现那一拍，
+                // 自己播放器+音频服务+残留配置叠到 3 路以上）
+                val uid = try {
+                    cfg.javaClass.getMethod("getClientUid")
+                        .invoke(cfg) as? Int ?: -1
+                } catch (_: Exception) {
+                    -1
+                }
+                if (uid == myUid) {
+                    false
+                } else {
+                    when (cfg.audioAttributes.usage) {
+                        AudioAttributes.USAGE_MEDIA,
+                        AudioAttributes.USAGE_GAME,
+                        AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+                        AudioAttributes.USAGE_ALARM,
+                        -> true
+                        else -> false
+                    }
                 }
             }
             // 本应用自己播放就可能占 1~2 路配置（播放器+音频服务），
             // 暂停时配置也可能残留 1 路；阈值给足，宁可漏判别的软件
-            // 单路播放，也不把自己误判成别人占岛缩成左上圆（0.0.70）
-            if (others > if (playing) 2 else 1) return true
+            // 单路播放，也不把自己误判成别人占岛缩成左上圆（0.0.70）。
+            // 再加持续门槛：退出再进/切歌/缓冲那几秒自己新旧配置
+            // 叠加的瞬时尖峰不算，超阈值持续 3 秒才真缩圆形；
+            // 真占用（录屏/通话）走上面信号立即生效不受此限
+            if (others > if (playing) 2 else 1) {
+                if (mediaSince == 0L) mediaSince = now
+                if (now - mediaSince > 3000) return true
+            } else {
+                mediaSince = 0L
+            }
         } catch (_: Exception) {
         }
         return false
