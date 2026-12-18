@@ -127,26 +127,28 @@ class LxPlatformSwitcher extends StatelessWidget {
           ),
           for (final p in keys) _item(p, current, svc),
         ],
+        // 平台钮不要颜色（xu 2026-12-18）：普通无色样式，
+        // 与未选中的歌单/排行榜钮一样，能点选就行
         child: Container(
           alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(
-            color: _dotColors[current] ?? AppColors.primary,
+            color: AppColors.bgSurface,
             borderRadius: BorderRadius.circular(999),
+            border: AppColors.cardBorder,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 LxPlatform.shortNameOf(current),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13.5,
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
+                  color: AppColors.text2,
                 ),
               ),
-              const Icon(Icons.arrow_drop_down_rounded,
-                  size: 18, color: Colors.white),
+              Icon(Icons.arrow_drop_down_rounded,
+                  size: 18, color: AppColors.text2),
             ],
           ),
         ),
