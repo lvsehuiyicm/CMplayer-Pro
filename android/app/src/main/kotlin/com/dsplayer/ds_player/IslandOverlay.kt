@@ -61,8 +61,10 @@ import kotlin.math.sin
  *
  * 位置：视觉胶囊/圆形只有 32dp 高，真正贴进摄像头灵动岛黑区（顶边/高度与
  * 系统岛一致，见 [islandTopY]），不再为触摸把视觉放低悬在状态栏下边；
- * 窗口比视觉高（52dp），视觉下边 20dp 透明区露在状态栏下接点按/拖动
- * （整条压进状态栏区时触摸被系统状态栏吃掉，0.0.65 真机拖不动点不动实锤）。
+ * 窗口比视觉高得多（88dp），视觉下边大块透明区露在状态栏下接点按/拖动
+ * （整条压进状态栏区时触摸被系统状态栏吃掉，0.0.65 真机拖不动点不动实锤；
+ * 0.0.69 透明区只有 20dp、露到状态栏下的只剩几 dp，xu 真机点圆点不动，
+ * 故放大到状态栏下约 40dp 可摸区，视觉位置不变）。
  * 需「显示在其他应用上层」权限；全部 UI 操作收口主线程。
  */
 object IslandOverlay {
@@ -276,11 +278,12 @@ object IslandOverlay {
     private fun capsuleW(ctx: Context): Int = (screenW(ctx) * 0.38f).toInt()
     /** 视觉高 32dp：胶囊与占用圆形同高，与状态栏灵动岛一致 */
     private fun visualH(ctx: Context): Int = dp(ctx, 32f)
-    /** 收起态窗口高 52dp：视觉贴顶 32dp，下边 20dp 透明区接触摸 */
-    private fun touchH(ctx: Context): Int = dp(ctx, 52f)
+    /** 收起态窗口高 88dp：视觉贴顶 32dp，下边 56dp 透明区接触摸，
+     *  露到状态栏下约 40dp（0.0.69 的 52dp 窗口只露几 dp，点不动） */
+    private fun touchH(ctx: Context): Int = dp(ctx, 88f)
     private fun circleVisualD(ctx: Context): Int = dp(ctx, 32f)
-    /** 圆形窗口宽 40dp：视觉 32dp 居中，两侧各 4dp 透明扩大触摸 */
-    private fun circleTouchW(ctx: Context): Int = dp(ctx, 40f)
+    /** 圆形窗口宽 72dp：视觉 32dp 居中，两侧各 20dp 透明扩大触摸 */
+    private fun circleTouchW(ctx: Context): Int = dp(ctx, 72f)
     private fun collapsedW(ctx: Context): Int =
         if (occupied) circleTouchW(ctx) else capsuleW(ctx)
     private fun cardW(ctx: Context): Int = screenW(ctx) - dp(ctx, 16f)
@@ -427,8 +430,13 @@ object IslandOverlay {
      */
     private fun topCollapsedX(ctx: Context): Int =
         if (occupied) {
-            val visualLeft = islandCenterX(ctx) - dp(ctx, 90f) -
-                circleVisualD(ctx) - dp(ctx, 6f)
+            // 视觉左沿至少让开左上时间区（约 64dp），窄屏上宁可与
+            // 占用岛边缘微叠，也不压住时间（0.0.69 截图压 10:41）
+            val visualLeft = max(
+                dp(ctx, 64f),
+                islandCenterX(ctx) - dp(ctx, 90f) -
+                    circleVisualD(ctx) - dp(ctx, 6f),
+            )
             max(0, visualLeft - (circleTouchW(ctx) - circleVisualD(ctx)) / 2)
         } else {
             (islandCenterX(ctx) - capsuleW(ctx) / 2)
@@ -489,26 +497,54 @@ object IslandOverlay {
      * 其他应用媒体会话要通知使用权（本应用没有，不为这个索权）。
      */
     /**
-     * 是否虚拟屏：公开 SDK 没有 Display.FLAG_VIRTUAL，虚拟屏是
-     * Display.TYPE_VIRTUAL(5)，但 getType()/TYPE_VIRTUAL 都是 @hide，
-     * 不在 compileSdk 的公开 stub 里，只能反射读 type 比对数值 5；
-     * 反射被系统拦时退回公开 flag：非默认屏带 FLAG_PRIVATE
-     * （虚拟屏默认私有）也算。默认屏永不算。
+     * 是否录屏/投屏的虚拟屏（0.0.70 收紧，xu 真机误判实锤：开着 VPN
+     * 没录屏，岛被误判占用缩成左上大黑圆压时间）：公开 SDK 没有
+     * Display.FLAG_VIRTUAL，虚拟屏是 Display.TYPE_VIRTUAL(5)，但
+     * getType()/TYPE_VIRTUAL 都是 @hide，只能反射读 type 比对数值 5。
+     * 光是虚拟屏不够——VPN/分身/平行空间/系统流体云常驻虚拟屏不占岛，
+     * 必须同时是「整屏级」尺寸（录屏镜像与本机同分辨率、投屏至少
+     * 720p 级大画面）才算真占用；小尺寸虚拟屏一律不算。反射被系统
+     * 拦时不再拿 FLAG_PRIVATE 兜底（常驻私有虚拟屏正是误判来源），
+     * 只认整屏级尺寸的非默认屏。默认屏永不算。
      */
-    private fun isVirtualDisplay(display: Display): Boolean {
+    private fun isVirtualDisplay(ctx: Context, display: Display): Boolean {
         if (display.displayId == Display.DEFAULT_DISPLAY) return false
+        val name = (display.name ?: "").lowercase()
+        if (name.contains("vpn") || name.contains("tun") ||
+            name.contains("clone") || name.contains("parallel") ||
+            name.contains("island") || name.contains("fluid")
+        ) {
+            return false
+        }
+        // 整屏级尺寸：与默认屏真实像素比，短边至少 720px 且面积
+        // 至少默认屏四成（录屏同分辨率命中、投屏 720p/1080p 命中，
+        // VPN/分身/流体云的小虚拟屏不命中）
+        val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val def = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
+        val defSize = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        def.getRealSize(defSize)
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        display.getRealSize(size)
+        if (size.x <= 0 || size.y <= 0) return false
+        val shortSide = min(size.x, size.y)
+        val areaRatio = (size.x.toLong() * size.y) /
+            max(1L, defSize.x.toLong() * defSize.y).toDouble()
+        if (shortSide < 720 || areaRatio < 0.4) return false
         try {
             val type = Display::class.java.getMethod("getType").invoke(display) as? Int
             if (type != null) return type == 5 // Display.TYPE_VIRTUAL（@hide）
         } catch (_: Exception) {
         }
-        return (display.flags and Display.FLAG_PRIVATE) != 0
+        // 反射被拦：整屏级非默认屏本身已足够像录屏/投屏镜像
+        return true
     }
 
     private fun detectOccupied(ctx: Context): Boolean {
         try {
             val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            if (dm.displays.any { isVirtualDisplay(it) }) {
+            if (dm.displays.any { isVirtualDisplay(ctx, it) }) {
                 return true
             }
         } catch (_: Exception) {
@@ -521,11 +557,12 @@ object IslandOverlay {
                 return true
             }
             val now = System.currentTimeMillis()
-            // 相机/麦克风短暂占用（人脸解锁、语音助手）不算，持续 1.5 秒才算
-            if (cameraSince != 0L && now - cameraSince > 1500) return true
+            // 相机/麦克风短暂占用（人脸解锁、语音助手）不算，持续 4 秒才算
+            // （0.0.70 收紧：1.5 秒太容易把常驻/短暂占用误判成占岛）
+            if (cameraSince != 0L && now - cameraSince > 4000) return true
             if (am.activeRecordingConfigurations.isNotEmpty()) {
                 if (micSince == 0L) micSince = now
-                if (now - micSince > 1500) return true
+                if (now - micSince > 4000) return true
             } else {
                 micSince = 0L
             }
@@ -540,7 +577,10 @@ object IslandOverlay {
                     else -> false
                 }
             }
-            if (others > if (playing) 1 else 0) return true
+            // 本应用自己播放就可能占 1~2 路配置（播放器+音频服务），
+            // 暂停时配置也可能残留 1 路；阈值给足，宁可漏判别的软件
+            // 单路播放，也不把自己误判成别人占岛缩成左上圆（0.0.70）
+            if (others > if (playing) 2 else 1) return true
         } catch (_: Exception) {
         }
         return false
@@ -850,8 +890,8 @@ object IslandOverlay {
         capsule.addView(wave)
 
         // ---- 占用避让态：32dp 圆形小封面与占用岛同高贴其左侧 ----
-        // 外层是透明触摸窗（40x52dp），视觉圆 32dp 贴顶居中，
-        // 下边/两侧透明区接触摸，不为触摸把圆放低放大
+        // 外层是透明触摸窗（72x88dp），视觉圆 32dp 贴顶居中，
+        // 下边/两侧大块透明区接触摸，不为触摸把圆放低放大
         val circle = FrameLayout(ctx).apply {
             visibility = View.GONE
         }
@@ -998,7 +1038,7 @@ object IslandOverlay {
             isClickable = true
             isFocusable = false
         }
-        // 胶囊视觉只占窗口顶部 32dp 贴岛高，下边透明区（窗口 52dp）
+        // 胶囊视觉只占窗口顶部 32dp 贴岛高，下边大块透明区（窗口 88dp）
         // 露在状态栏下接点按/拖动；圆形外层同理透明满窗、视觉贴顶
         panel.addView(
             capsule,

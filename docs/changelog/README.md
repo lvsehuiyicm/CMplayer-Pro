@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.70](v0.0.70.md) | 2026-12-18 | **CMplayer Pro 灵动岛误判占用/点不动修复** | Pro 分支；产物 `cmplayer-pro-0.0.70-arm64.apk` |
 | [v0.0.69](v0.0.69.md) | 2026-12-18 | **CMplayer Pro 灵动岛变长吸附摄像头/本地歌真封面** | Pro 分支；产物 `cmplayer-pro-0.0.69-arm64.apk` |
 | [v0.0.68](v0.0.68.md) | 2026-12-18 | **CMplayer Pro 灵动岛胶囊窄一半贴摄像头** | Pro 分支；产物 `cmplayer-pro-0.0.68-arm64.apk` |
 | [v0.0.67](v0.0.67.md) | 2026-12-17 | **CMplayer Pro 灵动岛照系统样子** | Pro 分支；产物 `cmplayer-pro-0.0.67-arm64.apk` |
