@@ -38,6 +38,24 @@ abstract final class IslandOverlay {
     } catch (_) {}
   }
 
+  /// 灵动岛无障碍服务是否已开启：普通悬浮窗层级在状态栏之下，
+  /// 点胶囊本身触摸被状态栏吃掉；无障碍悬浮层盖在状态栏之上，
+  /// 点胶囊本身才能展开（服务只借层级画岛，不读屏幕内容）
+  static Future<bool> isAccessibilityEnabled() async {
+    try {
+      return await _ch.invokeMethod<bool>('isAccessibilityEnabled') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 跳系统无障碍设置页开启灵动岛服务
+  static Future<void> requestAccessibility() async {
+    try {
+      await _ch.invokeMethod('requestAccessibility');
+    } catch (_) {}
+  }
+
   static Map<String, Object?> _args({
     required String title,
     required String artist,

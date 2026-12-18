@@ -1010,6 +1010,12 @@ class MainActivity : AudioServiceActivity() {
                         IslandOverlay.requestPermission(this)
                         result.success(true)
                     }
+                    "isAccessibilityEnabled" ->
+                        result.success(IslandOverlay.isAccessibilityEnabled())
+                    "requestAccessibility" -> {
+                        IslandOverlay.requestAccessibility(this)
+                        result.success(true)
+                    }
                     "show", "update" -> {
                         val title = call.argument<String>("title") ?: ""
                         val artist = call.argument<String>("artist") ?: ""

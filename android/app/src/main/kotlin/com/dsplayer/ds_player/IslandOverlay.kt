@@ -36,7 +36,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.abs
 import kotlin.math.max
@@ -60,18 +62,24 @@ import kotlin.math.sin
  * 元数据（缺失时文件名兜底清洗），胶囊/圆形/大卡三形态同步。
  *
  * 位置：视觉胶囊/圆形只有 32dp 高，真正贴进摄像头灵动岛黑区（顶边/高度与
- * 系统岛一致，见 [islandTopY]），不再为触摸把视觉放低悬在状态栏下边；
- * 窗口比视觉高得多（168dp、左右各扩 32dp），视觉下边/两侧大块透明区
- * 露在状态栏下接点按/拖动（整条压进状态栏区时点岛本身触摸被系统状态栏
- * 吃掉，0.0.65/0.0.70 真机点不动实锤；88dp 透明区仍不够，0.0.71 向下
- * 大幅扩到状态栏下约 120dp 可摸区，根视图拦截全部触摸，视觉位置不变）。
- * 需「显示在其他应用上层」权限；全部 UI 操作收口主线程。
+ * 系统岛一致，见 [islandTopY]），不再为触摸把视觉放低悬在状态栏下边。
+ * 点胶囊本身（xu 2026-12-18 真机：0.0.71 点胶囊没反应、点下边才有效）：
+ * 普通悬浮窗 TYPE_APPLICATION_OVERLAY 层级在状态栏之下，状态栏区内的
+ * 触摸归系统状态栏，扩大透明区只能让下边能点、胶囊本身永远点不到。
+ * 开了无障碍服务（IslandAccessibilityService，只借层级不读屏）时窗口
+ * 升 TYPE_ACCESSIBILITY_OVERLAY 盖在状态栏之上，点胶囊本身就展开；
+ * 没开回落普通悬浮窗，窗口比视觉高得多（168dp、左右各扩 32dp），
+ * 下边/两侧透明区露在状态栏下接点按/拖动。卡片展开时点卡片外区域
+ * （FLAG_WATCH_OUTSIDE_TOUCH 的 ACTION_OUTSIDE）变回胶囊。
+ * 全部 UI 操作收口主线程。
  */
 object IslandOverlay {
     private val main = Handler(Looper.getMainLooper())
     private val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var wm: WindowManager? = null
     private var appCtx: Context? = null
+    /** 已连接的无障碍服务：非空时窗口升无障碍悬浮层盖状态栏 */
+    private var accessibilityService: IslandAccessibilityService? = null
     private var root: FrameLayout? = null
     private var collapsedView: LinearLayout? = null
     private var circleView: FrameLayout? = null
@@ -138,6 +146,14 @@ object IslandOverlay {
     /** 别的应用占用灵动岛：收起态缩成圆形小封面挪到摄像头旁边 */
     private var occupied = false
     private var clearPolls = 0
+    /** 占用结束首个「已空」读数的时刻：连续确认还须跨够时间，
+     *  show 每秒推送与 poll 每秒轮询背靠背读到同一瞬时空缺不算两拍 */
+    private var clearSinceMs = 0L
+    /** 手指正按着岛：占用翻转先挂起，松手再落，免得窗口在手指下
+     *  变宽/挪位、拖动锚点与手指错位 */
+    private var touchActive = false
+    private var touchDownMs = 0L
+    private var pendingOccupied: Boolean? = null
     private val unavailableCameras = mutableSetOf<String>()
     private var cameraSince = 0L
     private var micSince = 0L
@@ -172,7 +188,11 @@ object IslandOverlay {
         }
     }
 
-    fun isPermission(ctx: Context): Boolean = Settings.canDrawOverlays(ctx)
+    /** 能画岛：悬浮窗权限或无障碍服务任一即可（无障碍层不需要悬浮窗权限） */
+    fun isPermission(ctx: Context): Boolean =
+        accessibilityService != null || Settings.canDrawOverlays(ctx)
+
+    fun isAccessibilityEnabled(): Boolean = accessibilityService != null
 
     fun requestPermission(activity: Activity) {
         val i = Intent(
@@ -181,6 +201,80 @@ object IslandOverlay {
         )
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity.startActivity(i)
+    }
+
+    /** 跳无障碍设置页开启灵动岛服务（点胶囊本身需要盖过状态栏的层级） */
+    fun requestAccessibility(activity: Activity) {
+        try {
+            val i = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(i)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun onAccessibilityConnected(service: IslandAccessibilityService) {
+        main.post {
+            accessibilityService = service
+            syncWindowLayer()
+        }
+    }
+
+    fun onAccessibilityDisconnected(service: IslandAccessibilityService) {
+        main.post {
+            if (accessibilityService === service) {
+                accessibilityService = null
+                syncWindowLayer()
+            }
+        }
+    }
+
+    /** 当前应走的窗口层级：无障碍已连升无障碍悬浮层，否则普通悬浮窗 */
+    private fun desiredType(): Int =
+        if (accessibilityService != null) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
+
+    /** 与层级配套的 WindowManager：无障碍层必须经服务上下文添加 */
+    private fun managerFor(ctx: Context): WindowManager {
+        val service = accessibilityService
+        return if (service != null) {
+            service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        } else {
+            ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        }
+    }
+
+    /**
+     * 层级变化时把已显示的岛换层重加（无障碍开关拨动当下生效，
+     * 不等下次退后台）：位置/形态原样保留；回落普通悬浮窗且没
+     * 悬浮窗权限时重加会失败，收岛等下次 show 再试，不留死窗。
+     */
+    private fun syncWindowLayer() {
+        val ctx = appCtx ?: return
+        val v = root ?: return
+        if (!shown) return
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
+        if (p.type == desiredType()) return
+        val x = p.x
+        val y = p.y
+        try {
+            wm?.removeView(v)
+        } catch (_: Exception) {
+        }
+        val manager = managerFor(ctx)
+        wm = manager
+        val np = lp(ctx)
+        np.x = x
+        np.y = y
+        try {
+            manager.addView(v, np)
+        } catch (_: Exception) {
+            shown = false
+            main.removeCallbacks(ticker)
+        }
     }
 
     /** 退后台呈现（已显示则仅更新内容）；未授权静默跳过 */
@@ -199,15 +293,24 @@ object IslandOverlay {
                 registerCameraWatch(c)
                 this.playing = playing // 先同步播放态，免得把自己那一路算成别人占用
                 val nowOccupied = detectOccupied(c)
-                clearPolls = 0
-                if (shown && nowOccupied != occupied) {
-                    setOccupied(c, nowOccupied)
+                if (shown) {
+                    // 已显示时 show 是每秒进度推送：占用更新与 pollOccupied
+                    // 走同一套防闪烁确认，不许立即翻转把两拍确认清零绕过
+                    applyOccupiedReading(c, nowOccupied)
                 } else {
+                    // 首次呈现没有旧形态可闪：直接按当前占用落形态/位置
                     occupied = nowOccupied
+                    clearPolls = 0
+                    clearSinceMs = 0L
+                    touchActive = false
+                    pendingOccupied = null
                     applyCollapsedForm()
                 }
                 apply(title, artist, cover, playing, fav, posMs, durMs, localPath)
-                val manager = wm ?: c.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                // 层级与配套 WindowManager 每拍对齐：无障碍刚开/刚关
+                // 时已显示的岛换层重加，没显示时新加直接走对层级
+                syncWindowLayer()
+                val manager = managerFor(c)
                 wm = manager
                 if (!shown) {
                     val v = root ?: return@post
@@ -260,9 +363,13 @@ object IslandOverlay {
                 }
             }
             shown = false
+            wm = null // 下次 show 按当时层级重新取配套 WindowManager
             expanded = false
             occupied = false
             clearPolls = 0
+            clearSinceMs = 0L
+            touchActive = false
+            pendingOccupied = null
             requestedLocalPath = null // 迟到的元数据抽取完成不再重渲染死岛
             collapsedView?.visibility = View.VISIBLE
             circleView?.visibility = View.GONE
@@ -589,21 +696,67 @@ object IslandOverlay {
         return false
     }
 
-    /** 每秒查一次占用：占用立即缩圆形，结束连续两拍确认才回胶囊（防闪烁） */
+    /** 每秒查一次占用，与 show 每秒推送共用 [applyOccupiedReading] */
     private fun pollOccupied() {
         val ctx = appCtx ?: return
         if (!shown) return
-        val raw = detectOccupied(ctx)
+        // 松手事件万一丢失（窗口被系统回收等），按压标记不许永久
+        // 挂起占用翻转：超 30 秒视为已松手，落挂起翻转
+        if (touchActive &&
+            System.currentTimeMillis() - touchDownMs > 30_000
+        ) {
+            touchActive = false
+            applyPendingOccupied(ctx)
+        }
+        applyOccupiedReading(ctx, detectOccupied(ctx))
+    }
+
+    /**
+     * 占用读数统一收口（poll 轮询与 show 每秒推送都走这里，防闪烁
+     * 不被任一入口绕过）：占用出现立即缩圆形；占用结束须连续两次
+     * 「已空」读数且跨够约一秒才回胶囊——show 与 poll 背靠背读到
+     * 同一瞬时空缺只算一拍。手指正按着岛时确认照常累计、翻转先
+     * 挂 [pendingOccupied]，松手由触摸处理落位，窗口不在手指下
+     * 变宽/挪位；挂起期间读数翻回当前形态则取消挂起。
+     */
+    private fun applyOccupiedReading(ctx: Context, raw: Boolean) {
+        if (raw == occupied) {
+            clearPolls = 0
+            clearSinceMs = 0L
+            pendingOccupied = null
+            return
+        }
         if (raw) {
             clearPolls = 0
-            if (!occupied) setOccupied(ctx, true)
-        } else if (occupied) {
-            clearPolls++
-            if (clearPolls >= 2) {
-                clearPolls = 0
-                setOccupied(ctx, false)
-            }
+            clearSinceMs = 0L
+            flipOccupied(ctx, true)
+            return
         }
+        val now = System.currentTimeMillis()
+        if (clearPolls == 0) clearSinceMs = now
+        clearPolls++
+        if (clearPolls >= 2 && now - clearSinceMs >= 900) {
+            clearPolls = 0
+            clearSinceMs = 0L
+            flipOccupied(ctx, false)
+        }
+    }
+
+    /** 落占用翻转：拖动/按压中只挂起，松手再真翻（见触摸处理） */
+    private fun flipOccupied(ctx: Context, value: Boolean) {
+        if (touchActive) {
+            pendingOccupied = value
+        } else {
+            pendingOccupied = null
+            setOccupied(ctx, value)
+        }
+    }
+
+    /** 松手落挂起的占用翻转（收岛后挂起已清，不复活死岛） */
+    private fun applyPendingOccupied(ctx: Context) {
+        val pending = pendingOccupied ?: return
+        pendingOccupied = null
+        if (shown && pending != occupied) setOccupied(ctx, pending)
     }
 
     private fun setOccupied(ctx: Context, value: Boolean) {
@@ -654,9 +807,13 @@ object IslandOverlay {
         val p = WindowManager.LayoutParams(
             curW(ctx),
             curH(ctx),
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            // 无障碍已连走无障碍悬浮层（盖状态栏，点胶囊本身有效），
+            // 没开回落普通悬浮窗（点胶囊下边透明区展开）
+            desiredType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                // 卡片展开时点卡片外区域收回胶囊（ACTION_OUTSIDE）
+                or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                 or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
@@ -1095,6 +1252,8 @@ object IslandOverlay {
         var startX = 0
         var startY = 0
         var dragged = false
+        // 按下时所在卡片区（按钮动作或 null=非按钮区）：松手须同区才命中
+        var downZone: String? = null
         // 根视图拦截全部触摸（子视图封面/跑马灯/声波/按钮都不截断），
         // 统一走下面点按/拖动判定；透明区点按同样展开
         panel.touchHandler = { e ->
@@ -1103,13 +1262,27 @@ object IslandOverlay {
                 false
             } else {
             when (e.actionMasked) {
+                MotionEvent.ACTION_OUTSIDE -> {
+                    // 点在窗口外：卡片展开时变回胶囊（xu 2026-12-18 定）；
+                    // 收起态忽略——外面点哪都收不到坐标（系统清零），
+                    // 不拿它误判成点胶囊。拖动中不收（手势已在窗内开始，
+                    // 外面这一拍不是新点按）
+                    if (expanded && !touchActive) {
+                        toggleExpanded(ctx)
+                        applyPendingOccupied(ctx)
+                    }
+                    true
+                }
                 MotionEvent.ACTION_DOWN -> {
                     animator?.cancel()
+                    touchActive = true
+                    touchDownMs = System.currentTimeMillis()
                     downRawX = e.rawX
                     downRawY = e.rawY
                     startX = p.x
                     startY = p.y
                     dragged = false
+                    downZone = if (expanded) hitAction(e.rawX, e.rawY) else null
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1130,27 +1303,45 @@ object IslandOverlay {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    touchActive = false
                     if (dragged) {
+                        // 先落拖动中挂起的占用翻转，再按新形态尺寸吸附，
+                        // 吸附目标不拿旧形态宽度算
+                        applyPendingOccupied(ctx)
                         snap(ctx)
                     } else if (e.actionMasked == MotionEvent.ACTION_UP) {
-                        val action = if (expanded) hitAction(e.rawX, e.rawY) else null
+                        // 按钮命中要求按下与松手同区：按在按钮上滑出
+                        // 松手、或按在卡面滑进按钮松手，都不触发，
+                        // 也不误落成点卡面打开应用
+                        val upZone = if (expanded) hitAction(e.rawX, e.rawY) else null
+                        val sameZone = !expanded || upZone == downZone
+                        val action = if (sameZone) upZone else null
                         when {
+                            !sameZone -> Unit
                             // 大卡片非按钮区/底排应用图标：打开应用进正在
                             // 播放页（xu 2026-12-18 定，不再点卡片收回岛）；
                             // Dart 收到 open 回前台时推播放页，原生拉起
                             // 应用并收岛（回前台本就要收）
                             expanded && (action == null || action == "open") -> {
+                                pendingOccupied = null // hide 是异步的，先清挂起
                                 actionHandler?.invoke("open")
                                 openApp(ctx)
                                 hide()
                             }
                             action == "close" -> {
+                                pendingOccupied = null
                                 actionHandler?.invoke(action)
                                 hide()
                             }
                             action != null -> actionHandler?.invoke(action)
                             else -> toggleExpanded(ctx)
                         }
+                        // 点按展开/按钮后落挂起翻转（open/close 已收岛
+                        // 并清挂起，这里不会复活）；展开态只改形态标记，
+                        // 收回时按新形态回位
+                        applyPendingOccupied(ctx)
+                    } else {
+                        applyPendingOccupied(ctx)
                     }
                     true
                 }
@@ -1179,7 +1370,8 @@ object IslandOverlay {
         durTimeView = durTime
     }
 
-    /** 点按落点命中底排按钮才算按钮动作（起手与松手同区、未拖动时才走到这里） */
+    /** 坐标所在卡片区：命中底排按钮/关闭钮返回其动作，非按钮区返回 null。
+     *  点按判定要求按下与松手同区（触摸处理比对 downZone/upZone） */
     private fun hitAction(rawX: Float, rawY: Float): String? {
         val loc = IntArray(2)
         for ((view, action) in hitTargets) {
@@ -1321,73 +1513,66 @@ object IslandOverlay {
      */
     private fun extractLocalMeta(path: String) {
         if (localMetaPath == path || !localMetaInFlight.add(path)) return
-        pool.execute {
-            var metaTitle: String? = null
-            var metaArtist: String? = null
-            var metaDurMs = 0L
-            var bmp: Bitmap? = null
-            var retriever: MediaMetadataRetriever? = null
-            try {
-                if (File(path).exists()) {
-                    retriever = MediaMetadataRetriever()
-                    retriever.setDataSource(path)
-                    metaTitle = retriever
-                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                        ?.trim()?.takeIf { it.isNotEmpty() }
-                        ?.let { cleanMetaTitle(it) }
-                    metaArtist = (
-                        retriever.extractMetadata(
-                            MediaMetadataRetriever.METADATA_KEY_ARTIST,
-                        ) ?: retriever.extractMetadata(
-                            MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST,
-                        )
-                        )?.trim()?.takeIf { it.isNotEmpty() }
-                    metaDurMs = retriever
-                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull() ?: 0L
-                    val pic = retriever.embeddedPicture
-                    if (pic != null) {
-                        val raw = BitmapFactory.decodeByteArray(pic, 0, pic.size)
-                        if (raw != null) {
-                            val maxDim = max(raw.width, raw.height)
-                            bmp = if (maxDim > 256) {
-                                Bitmap.createScaledBitmap(
-                                    raw,
-                                    max(1, raw.width * 256 / maxDim),
-                                    max(1, raw.height * 256 / maxDim),
-                                    true,
-                                )
-                            } else {
-                                raw
-                            }
-                        }
+        try {
+            pool.execute {
+                var metaTitle: String? = null
+                var metaArtist: String? = null
+                var metaDurMs = 0L
+                var bmp: Bitmap? = null
+                var retriever: MediaMetadataRetriever? = null
+                try {
+                    if (File(path).exists()) {
+                        retriever = MediaMetadataRetriever()
+                        retriever.setDataSource(path)
+                        metaTitle = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                            ?.trim()?.takeIf { it.isNotEmpty() }
+                            ?.let { cleanMetaTitle(it) }
+                        metaArtist = (
+                            retriever.extractMetadata(
+                                MediaMetadataRetriever.METADATA_KEY_ARTIST,
+                            ) ?: retriever.extractMetadata(
+                                MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST,
+                            )
+                            )?.trim()?.takeIf { it.isNotEmpty() }
+                        metaDurMs = retriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 0L
+                        // 内嵌图先读 bounds 采样解码：一张超大内嵌封面
+                        // 全尺寸解码 OOM 会连带堵死共用单线程池
+                        val pic = retriever.embeddedPicture
+                        if (pic != null) bmp = decodeSampledBytes(pic, 256)
+                    }
+                } catch (_: Throwable) {
+                    // Error（OOM 等）也兜住：否则完成回调永不发、
+                    // in-flight 标记永不复位，本地元数据再也抽不了
+                } finally {
+                    try {
+                        retriever?.release()
+                    } catch (_: Throwable) {
                     }
                 }
-            } catch (_: Exception) {
-            } finally {
-                try {
-                    retriever?.release()
-                } catch (_: Exception) {
+                val resultTitle = metaTitle
+                val resultArtist = metaArtist
+                val resultDurMs = metaDurMs
+                val resultBmp = bmp
+                main.post {
+                    localMetaInFlight.remove(path)
+                    localMetaPath = path
+                    localMetaTitle = resultTitle
+                    localMetaArtist = resultArtist
+                    localMetaDurMs = resultDurMs
+                    localMetaBitmap = resultBmp
+                    if (shown && requestedLocalPath == path) {
+                        apply(
+                            lastTitle, lastArtist, lastCover, lastPlaying,
+                            lastFav, this.posMs, lastDurMs, path,
+                        )
+                    }
                 }
             }
-            val resultTitle = metaTitle
-            val resultArtist = metaArtist
-            val resultDurMs = metaDurMs
-            val resultBmp = bmp
-            main.post {
-                localMetaInFlight.remove(path)
-                localMetaPath = path
-                localMetaTitle = resultTitle
-                localMetaArtist = resultArtist
-                localMetaDurMs = resultDurMs
-                localMetaBitmap = resultBmp
-                if (shown && requestedLocalPath == path) {
-                    apply(
-                        lastTitle, lastArtist, lastCover, lastPlaying,
-                        lastFav, this.posMs, lastDurMs, path,
-                    )
-                }
-            }
+        } catch (_: Throwable) {
+            localMetaInFlight.remove(path)
         }
     }
 
@@ -1456,53 +1641,127 @@ object IslandOverlay {
         return Pair(name, "")
     }
 
+    /** bounds 采样倍率：解码后长边落在 [maxDim, 2*maxDim)，不全尺寸解码 */
+    private fun sampleSize(width: Int, height: Int, maxDim: Int): Int {
+        var sample = 1
+        while (max(width, height) / (sample * 2) >= maxDim) sample *= 2
+        return sample
+    }
+
+    /** 字节图采样解码：先只读 bounds 再按倍率解，坏图/超大图不 OOM */
+    private fun decodeSampledBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    /** 文件图采样解码（同上，不把整文件读进内存） */
+    private fun decodeSampledFile(path: String, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        }
+        return BitmapFactory.decodeFile(path, opts)
+    }
+
+    /**
+     * 封面下载：连接/读超时齐全、体积封顶。封面与本地元数据共用
+     * 单线程池，一张挂死的坏图不许把全部封面和元数据堵死；
+     * 超时/超限按下载失败走既有退避重试。
+     */
+    private fun downloadCoverBytes(url: String): ByteArray? {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = URL(url).openConnection() as? HttpURLConnection ?: return null
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 8_000
+            conn.instanceFollowRedirects = true
+            if (conn.responseCode !in 200..299) return null
+            val maxBytes = 8 * 1024 * 1024
+            // 读超时只管单次读停滞；慢滴漏再加总时限，池子不被一张图长期占住
+            val deadlineMs = System.currentTimeMillis() + 20_000
+            conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (out.size() + n > maxBytes) return null
+                    if (System.currentTimeMillis() > deadlineMs) return null
+                    out.write(buf, 0, n)
+                }
+                return out.toByteArray()
+            }
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun loadCover(cover: String) {
         // localmeta: 是本地内嵌封面占位键，不是可下载/可读的封面地址
         if (cover.startsWith("localmeta:")) return
         if (coverInFlight || cover == loadedCover) return
         val c = appCtx ?: return
         coverInFlight = true
-        pool.execute {
-            var bmp: Bitmap? = null
-            try {
-                val raw = when {
-                    cover.startsWith("http://") || cover.startsWith("https://") ->
-                        BitmapFactory.decodeStream(URL(cover).openStream())
-                    cover.startsWith("file://") ->
-                        BitmapFactory.decodeFile(Uri.parse(cover).path ?: "")
-                    else -> BitmapFactory.decodeFile(File(cover).absolutePath)
+        try {
+            pool.execute {
+                var bmp: Bitmap? = null
+                try {
+                    val raw = when {
+                        cover.startsWith("http://") || cover.startsWith("https://") ->
+                            downloadCoverBytes(cover)?.let {
+                                decodeSampledBytes(it, 256)
+                            }
+                        cover.startsWith("file://") ->
+                            decodeSampledFile(Uri.parse(cover).path ?: "", 256)
+                        else -> decodeSampledFile(File(cover).absolutePath, 256)
+                    }
+                    if (raw != null) {
+                        val size = min(max(dp(c, 64f) * 2, 1), 256)
+                        bmp = Bitmap.createScaledBitmap(raw, size, size, true)
+                        if (bmp !== raw) raw.recycle()
+                    }
+                } catch (_: Throwable) {
+                    // Error（OOM 等）也兜住并走到下面复位：否则
+                    // coverInFlight 永真，之后全部封面都不再下载
+                    bmp = null
                 }
-                if (raw != null) {
-                    val size = min(max(dp(c, 64f) * 2, 1), 256)
-                    bmp = Bitmap.createScaledBitmap(raw, size, size, true)
+                val result = bmp
+                main.post {
+                    coverInFlight = false
+                    if (cover != requestedCover) {
+                        // 加载期间换了歌：接着下新封面，不等下一次进度推送
+                        requestedCover?.let { loadCover(it) }
+                        return@post
+                    }
+                    if (result != null) {
+                        loadedCover = cover
+                        coverFailCount = 0
+                        capsuleCover?.setImageBitmap(result)
+                        circleCover?.setImageBitmap(result)
+                        cardCover?.setImageBitmap(result)
+                        capsuleNote?.visibility = View.GONE
+                        circleNote?.visibility = View.GONE
+                    } else if (shown) {
+                        // 下载失败退避重试（4/8/16/30 秒），不再一次失败永久挂旧图/空图
+                        coverFailCount++
+                        val delay = min(30_000L, 4_000L shl min(coverFailCount - 1, 3))
+                        main.removeCallbacks(coverRetry)
+                        main.postDelayed(coverRetry, delay)
+                    }
                 }
-            } catch (_: Exception) {
-                bmp = null
             }
-            val result = bmp
-            main.post {
-                coverInFlight = false
-                if (cover != requestedCover) {
-                    // 加载期间换了歌：接着下新封面，不等下一次进度推送
-                    requestedCover?.let { loadCover(it) }
-                    return@post
-                }
-                if (result != null) {
-                    loadedCover = cover
-                    coverFailCount = 0
-                    capsuleCover?.setImageBitmap(result)
-                    circleCover?.setImageBitmap(result)
-                    cardCover?.setImageBitmap(result)
-                    capsuleNote?.visibility = View.GONE
-                    circleNote?.visibility = View.GONE
-                } else if (shown) {
-                    // 下载失败退避重试（4/8/16/30 秒），不再一次失败永久挂旧图/空图
-                    coverFailCount++
-                    val delay = min(30_000L, 4_000L shl min(coverFailCount - 1, 3))
-                    main.removeCallbacks(coverRetry)
-                    main.postDelayed(coverRetry, delay)
-                }
-            }
+        } catch (_: Throwable) {
+            coverInFlight = false
         }
     }
 

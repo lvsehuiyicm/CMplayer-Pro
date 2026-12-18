@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="island_accessibility_label">CMplayer Pro 灵动岛</string>
+    <string name="island_accessibility_desc">只用来把音乐小岛画在状态栏的摄像头位置，让点胶囊本身就能展开卡片。不读取屏幕内容，不记录操作。</string>
+</resources>

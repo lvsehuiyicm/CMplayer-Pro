@@ -318,6 +318,22 @@
                 <action android:name="com.cmplayer.plugin.python.BIND_PY_SPIDER" />
             </intent-filter>
         </service>
+        <!-- Pro 后台灵动岛无障碍服务：普通悬浮窗层级在状态栏之下，
+             胶囊贴进状态栏黑区后点胶囊本身触摸被状态栏吃掉；无障碍
+             悬浮层盖在状态栏之上，点胶囊本身就能展开。只借窗口层级
+             画岛，配置不读屏幕内容（IslandAccessibilityService） -->
+        <service
+            android:name=".IslandAccessibilityService"
+            android:exported="true"
+            android:label="@string/island_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/island_accessibility_service" />
+        </service>
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

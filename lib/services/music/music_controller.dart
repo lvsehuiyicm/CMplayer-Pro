@@ -1627,7 +1627,9 @@ class MusicController extends GetxService {
       artist: current?.artist ?? '',
       cover: current?.cover,
       localPath: _islandLocalPath(current),
-      playing: isPlaying,
+      // buffering 也算 playing 传原生：声波/歌名流动缓冲时不停，
+      // 且原生占用判定阈值不因缓冲降档把自己那一路误判成别人占用
+      playing: _islandActive,
       fav: isCurrentFav,
       posMs: positionMs.value,
       durMs: durationMs.value,

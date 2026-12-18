@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 后台灵动岛无障碍服务配置：只借窗口层级把小岛画在状态栏之上，
+     不读取屏幕内容（canRetrieveWindowContent=false），事件仅窗口
+     状态变化一类且回调空转 -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/island_accessibility_desc"
+    android:notificationTimeout="100" />
