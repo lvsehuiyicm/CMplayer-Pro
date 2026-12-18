@@ -24,9 +24,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
-import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.view.Display
@@ -53,8 +51,8 @@ import kotlin.math.sin
  * 底排应用图标/上一首/暂停播放/下一首/收藏，右上角关闭退出应用）；
  * 点卡片非按钮区或应用图标打开应用进正在播放页（不再点卡片收回）；
  * 拖动移动、松手吸附。控制动作经 [actionHandler] 回 Dart 接现有播放器/我喜欢。
- * 别的应用占用灵动岛时（录屏/投屏虚拟屏、通话、相机/麦克风占用、其他应用
- * 媒体播放，见 [detectOccupied]）胶囊缩成 32dp 圆形小封面、与占用岛同高
+ * 别的应用真占用灵动岛时（只认录屏/投屏虚拟屏与电话通话两个确凿信号，
+ * 见 [detectOccupied]）胶囊缩成 32dp 圆形小封面、与占用岛同高
  * 紧挨其左侧，占用结束回胶囊吸附；点圆形展开大卡照旧。导航/计时器/充电等
  * 系统岛状态 Android 无公开接口、其他应用媒体会话需通知使用权，均检测不到，
  * 不假装。暂停超过一分钟自动关闭由 Dart 侧计时（MusicController），恢复播放
@@ -154,12 +152,6 @@ object IslandOverlay {
     private var touchActive = false
     private var touchDownMs = 0L
     private var pendingOccupied: Boolean? = null
-    private val unavailableCameras = mutableSetOf<String>()
-    private var cameraSince = 0L
-    private var micSince = 0L
-    /** 其他媒体路数超阈值的起始时刻：持续够久才算占用（见 detectOccupied） */
-    private var mediaSince = 0L
-    private var cameraCallback: CameraManager.AvailabilityCallback? = null
 
     /** 控制动作回调（MainActivity 装配到 MethodChannel）：prev/play/next/fav */
     @JvmStatic
@@ -292,8 +284,7 @@ object IslandOverlay {
                 val c = ctx.applicationContext
                 appCtx = c
                 if (root == null) build(c)
-                registerCameraWatch(c)
-                this.playing = playing // 先同步播放态，免得把自己那一路算成别人占用
+                this.playing = playing
                 val nowOccupied = detectOccupied(c)
                 if (shown) {
                     // 已显示时 show 是每秒进度推送：占用更新与 pollOccupied
@@ -352,7 +343,6 @@ object IslandOverlay {
     @JvmStatic
     fun hide() {
         main.post {
-            unregisterCameraWatch()
             animator?.cancel()
             animator = null
             main.removeCallbacks(ticker)
@@ -561,54 +551,6 @@ object IslandOverlay {
         circleView?.visibility = if (occupied) View.VISIBLE else View.GONE
     }
 
-    private fun registerCameraWatch(ctx: Context) {
-        if (cameraCallback != null) return
-        try {
-            val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val cb = object : CameraManager.AvailabilityCallback() {
-                override fun onCameraUnavailable(cameraId: String) {
-                    if (unavailableCameras.add(cameraId) && cameraSince == 0L) {
-                        cameraSince = System.currentTimeMillis()
-                    }
-                }
-
-                override fun onCameraAvailable(cameraId: String) {
-                    unavailableCameras.remove(cameraId)
-                    if (unavailableCameras.isEmpty()) cameraSince = 0L
-                }
-            }
-            cameraCallback = cb
-            cm.registerAvailabilityCallback(cb, main)
-        } catch (_: Exception) {
-            cameraCallback = null
-        }
-    }
-
-    private fun unregisterCameraWatch() {
-        val ctx = appCtx
-        val cb = cameraCallback
-        cameraCallback = null
-        unavailableCameras.clear()
-        cameraSince = 0L
-        micSince = 0L
-        mediaSince = 0L
-        if (ctx != null && cb != null) {
-            try {
-                (ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager)
-                    .unregisterAvailabilityCallback(cb)
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    /**
-     * 别的应用是否占用灵动岛（能检测的信号，全部无需新权限）：
-     * 录屏/投屏的虚拟屏、通话音频模式、相机被打开、麦克风在录音、
-     * 其他应用在播媒体/导航语音（活跃播放配置数超过本应用自己那一路；
-     * 普通应用拿到的是匿名配置，看不到是谁，只能数个数）。
-     * 检测不到：导航/计时器/充电/外卖等系统岛状态无公开接口；
-     * 其他应用媒体会话要通知使用权（本应用没有，不为这个索权）。
-     */
     /**
      * 是否录屏/投屏的虚拟屏（0.0.70 收紧，xu 真机误判实锤：开着 VPN
      * 没录屏，岛被误判占用缩成左上大黑圆压时间）：公开 SDK 没有
@@ -616,9 +558,9 @@ object IslandOverlay {
      * getType()/TYPE_VIRTUAL 都是 @hide，只能反射读 type 比对数值 5。
      * 光是虚拟屏不够——VPN/分身/平行空间/系统流体云常驻虚拟屏不占岛，
      * 必须同时是「整屏级」尺寸（录屏镜像与本机同分辨率、投屏至少
-     * 720p 级大画面）才算真占用；小尺寸虚拟屏一律不算。反射被系统
-     * 拦时不再拿 FLAG_PRIVATE 兜底（常驻私有虚拟屏正是误判来源），
-     * 只认整屏级尺寸的非默认屏。默认屏永不算。
+     * 720p 级大画面）才算真占用；小尺寸虚拟屏一律不算。反射读不到
+     * type 时一律不算（0.0.74：权限全给还是圆形，宁可漏判录屏也不
+     * 误判缩圆——整屏级常驻虚拟屏在部分机型上真实存在）。默认屏永不算。
      */
     private fun isVirtualDisplay(ctx: Context, display: Display): Boolean {
         if (display.displayId == Display.DEFAULT_DISPLAY) return false
@@ -650,10 +592,20 @@ object IslandOverlay {
             if (type != null) return type == 5 // Display.TYPE_VIRTUAL（@hide）
         } catch (_: Exception) {
         }
-        // 反射被拦：整屏级非默认屏本身已足够像录屏/投屏镜像
-        return true
+        // 反射被拦/读不到 type：不算占用，绝不拿尺寸兜底误判
+        return false
     }
 
+    /**
+     * 占用判定（0.0.74 定版，xu 权限全给还是圆形实锤）：只认两个
+     * 确凿真信号——录屏/投屏虚拟屏（反射确认 TYPE_VIRTUAL 且整屏级
+     * 尺寸，见 [isVirtualDisplay]）与电话通话（MODE_IN_CALL）。
+     * 相机/麦克风/其他媒体路数三条全部去掉：相机常驻（人脸/流体云）、
+     * 麦克风残留、自己播放器+音频服务叠路数都反复把自己误判成别人
+     * 缩圆形，阈值/持续时间/排除自己 uid 三轮收紧仍没修住。宁可
+     * 漏判（别的软件播歌、微信语音时岛不避让），绝不误判缩圆。
+     * MODE_IN_COMMUNICATION 也不认：VoIP/音频服务残留会长期挂着。
+     */
     private fun detectOccupied(ctx: Context): Boolean {
         try {
             val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -664,61 +616,7 @@ object IslandOverlay {
         }
         try {
             val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (am.mode == AudioManager.MODE_IN_CALL ||
-                am.mode == AudioManager.MODE_IN_COMMUNICATION
-            ) {
-                return true
-            }
-            val now = System.currentTimeMillis()
-            // 相机/麦克风短暂占用（人脸解锁、语音助手）不算，持续 4 秒才算
-            // （0.0.70 收紧：1.5 秒太容易把常驻/短暂占用误判成占岛）
-            if (cameraSince != 0L && now - cameraSince > 4000) return true
-            if (am.activeRecordingConfigurations.isNotEmpty()) {
-                if (micSince == 0L) micSince = now
-                if (now - micSince > 4000) return true
-            } else {
-                micSince = 0L
-            }
-            if (Build.VERSION.SDK_INT < 26) return false
-            val myUid = android.os.Process.myUid()
-            val others = am.activePlaybackConfigurations.count { cfg ->
-                // 自己那几路不算：getClientUid 是 @SystemApi，别人
-                // 的配置匿名化为 -1、自己的保留真 uid，反射读得到就
-                // 精确排除；读不到（-1/反射被拦）落回下面阈值+持续
-                // 时间双保险，不把自己误判成别人（0.0.73，xu 退出
-                // 再进岛又变圆形实锤：回前台收岛再退后台呈现那一拍，
-                // 自己播放器+音频服务+残留配置叠到 3 路以上）
-                val uid = try {
-                    cfg.javaClass.getMethod("getClientUid")
-                        .invoke(cfg) as? Int ?: -1
-                } catch (_: Exception) {
-                    -1
-                }
-                if (uid == myUid) {
-                    false
-                } else {
-                    when (cfg.audioAttributes.usage) {
-                        AudioAttributes.USAGE_MEDIA,
-                        AudioAttributes.USAGE_GAME,
-                        AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
-                        AudioAttributes.USAGE_ALARM,
-                        -> true
-                        else -> false
-                    }
-                }
-            }
-            // 本应用自己播放就可能占 1~2 路配置（播放器+音频服务），
-            // 暂停时配置也可能残留 1 路；阈值给足，宁可漏判别的软件
-            // 单路播放，也不把自己误判成别人占岛缩成左上圆（0.0.70）。
-            // 再加持续门槛：退出再进/切歌/缓冲那几秒自己新旧配置
-            // 叠加的瞬时尖峰不算，超阈值持续 3 秒才真缩圆形；
-            // 真占用（录屏/通话）走上面信号立即生效不受此限
-            if (others > if (playing) 2 else 1) {
-                if (mediaSince == 0L) mediaSince = now
-                if (now - mediaSince > 3000) return true
-            } else {
-                mediaSince = 0L
-            }
+            if (am.mode == AudioManager.MODE_IN_CALL) return true
         } catch (_: Exception) {
         }
         return false

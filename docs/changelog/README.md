@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.74](v0.0.74.md) | 2026-12-18 | **CMplayer Pro 灵动岛占用只认录屏/通话不误变圆形** | Pro 分支；产物 `cmplayer-pro-0.0.74-arm64.apk` |
 | [v0.0.73](v0.0.73.md) | 2026-12-18 | **CMplayer Pro 灵动岛退出再进不误变圆形** | Pro 分支；产物 `cmplayer-pro-0.0.73-arm64.apk` |
 | [v0.0.72](v0.0.72.md) | 2026-12-18 | **CMplayer Pro 灵动岛点胶囊本身展开/卡片外收回** | Pro 分支；产物 `cmplayer-pro-0.0.72-arm64.apk` |
 | [v0.0.71](v0.0.71.md) | 2026-12-18 | **CMplayer Pro 灵动岛触摸区大幅扩大** | Pro 分支；产物 `cmplayer-pro-0.0.71-arm64.apk` |
