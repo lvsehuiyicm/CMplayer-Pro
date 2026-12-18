@@ -1014,6 +1014,7 @@ class MainActivity : AudioServiceActivity() {
                         val title = call.argument<String>("title") ?: ""
                         val artist = call.argument<String>("artist") ?: ""
                         val cover = call.argument<String>("cover")
+                        val localPath = call.argument<String>("localPath")
                         val playing = call.argument<Boolean>("playing") ?: false
                         val fav = call.argument<Boolean>("fav") ?: false
                         val posMs = (call.argument<Number>("posMs") ?: 0).toLong()
@@ -1021,12 +1022,12 @@ class MainActivity : AudioServiceActivity() {
                         if (call.method == "show") {
                             IslandOverlay.show(
                                 applicationContext, title, artist, cover,
-                                playing, fav, posMs, durMs,
+                                playing, fav, posMs, durMs, localPath,
                             )
                         } else {
                             IslandOverlay.update(
                                 applicationContext, title, artist, cover,
-                                playing, fav, posMs, durMs,
+                                playing, fav, posMs, durMs, localPath,
                             )
                         }
                         result.success(true)

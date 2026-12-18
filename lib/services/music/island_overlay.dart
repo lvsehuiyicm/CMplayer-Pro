@@ -7,7 +7,8 @@ import 'package:flutter/services.dart';
 abstract final class IslandOverlay {
   static const _ch = MethodChannel('com.dsplayer/island');
 
-  /// 大卡片控制动作回调（prev/play/next/fav/close），MusicController 装配
+  /// 大卡片控制动作回调（prev/play/next/fav/open/close），MusicController 装配；
+  /// open = 点卡片非按钮区/应用图标打开应用进正在播放页
   static void Function(String action)? onAction;
   static bool _handlerReady = false;
 
@@ -41,6 +42,7 @@ abstract final class IslandOverlay {
     required String title,
     required String artist,
     String? cover,
+    String? localPath,
     required bool playing,
     required bool fav,
     required int posMs,
@@ -50,6 +52,9 @@ abstract final class IslandOverlay {
         'title': title,
         'artist': artist,
         'cover': cover,
+        // 本地歌文件路径：原生侧抽内嵌封面/标题/歌手/时长元数据
+        // （本地轨 cover 为 null、title 是文件名样子、起播时长为 0）
+        'localPath': localPath,
         'playing': playing,
         'fav': fav,
         'posMs': posMs,
@@ -61,6 +66,7 @@ abstract final class IslandOverlay {
     required String title,
     required String artist,
     String? cover,
+    String? localPath,
     required bool playing,
     required bool fav,
     required int posMs,
@@ -73,6 +79,7 @@ abstract final class IslandOverlay {
           title: title,
           artist: artist,
           cover: cover,
+          localPath: localPath,
           playing: playing,
           fav: fav,
           posMs: posMs,
@@ -87,6 +94,7 @@ abstract final class IslandOverlay {
     required String title,
     required String artist,
     String? cover,
+    String? localPath,
     required bool playing,
     required bool fav,
     required int posMs,
@@ -99,6 +107,7 @@ abstract final class IslandOverlay {
           title: title,
           artist: artist,
           cover: cover,
+          localPath: localPath,
           playing: playing,
           fav: fav,
           posMs: posMs,

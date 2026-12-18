@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -27,7 +28,9 @@ import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.view.Display
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -41,20 +44,25 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * 后台灵动岛悬浮窗（照系统灵动岛样子，xu 2026-12-17 截图定）：
- * 收起态是顶部摄像头处窄黑胶囊，吸附贴合摄像头黑区融为一体，
- * 左边小封面、中间歌名-演唱者跑马灯流动（播放时滚、暂停停）、右边声波；
+ * 后台灵动岛悬浮窗（xu 2026-12-18 发图定版）：收起态就是系统灵动岛本身
+ * 变长吸附在摄像头上——约 38% 屏宽黑岛，左边小封面、中间歌名-演唱者
+ * 流动（播放时滚、暂停停）、右边蓝色声波；
  * 点按展开占满宽度的大卡片（左上封面、歌名歌手、进度条两边时间、
- * 底排应用图标/上一首/暂停播放/下一首/收藏），再点收回胶囊；
+ * 底排应用图标/上一首/暂停播放/下一首/收藏，右上角关闭退出应用）；
+ * 点卡片非按钮区或应用图标打开应用进正在播放页（不再点卡片收回）；
  * 拖动移动、松手吸附。控制动作经 [actionHandler] 回 Dart 接现有播放器/我喜欢。
  * 别的应用占用灵动岛时（录屏/投屏虚拟屏、通话、相机/麦克风占用、其他应用
- * 媒体播放，见 [detectOccupied]）胶囊缩成圆形小封面挪到摄像头旁边，占用结束
- * 回胶囊吸附；点圆形展开大卡照旧。导航/计时器/充电等系统岛状态 Android 无
- * 公开接口、其他应用媒体会话需通知使用权，均检测不到，不假装。
- * 暂停超过一分钟自动关闭由 Dart 侧计时（MusicController），恢复播放重新呈现。
+ * 媒体播放，见 [detectOccupied]）胶囊缩成 32dp 圆形小封面、与占用岛同高
+ * 紧挨其左侧，占用结束回胶囊吸附；点圆形展开大卡照旧。导航/计时器/充电等
+ * 系统岛状态 Android 无公开接口、其他应用媒体会话需通知使用权，均检测不到，
+ * 不假装。暂停超过一分钟自动关闭由 Dart 侧计时（MusicController），恢复播放
+ * 重新呈现。本地歌经 localPath 传文件路径，原生抽内嵌封面/标题/歌手/时长
+ * 元数据（缺失时文件名兜底清洗），胶囊/圆形/大卡三形态同步。
  *
- * 位置：胶囊贴最上边摄像头正中间，但主体下沿露在状态栏下边——整条压进状态栏区
- * 时触摸被系统状态栏吃掉（0.0.65 真机拖不动点不动实锤）。
+ * 位置：视觉胶囊/圆形只有 32dp 高，真正贴进摄像头灵动岛黑区（顶边/高度与
+ * 系统岛一致，见 [islandTopY]），不再为触摸把视觉放低悬在状态栏下边；
+ * 窗口比视觉高（52dp），视觉下边 20dp 透明区露在状态栏下接点按/拖动
+ * （整条压进状态栏区时触摸被系统状态栏吃掉，0.0.65 真机拖不动点不动实锤）。
  * 需「显示在其他应用上层」权限；全部 UI 操作收口主线程。
  */
 object IslandOverlay {
@@ -92,6 +100,32 @@ object IslandOverlay {
     private var loadedCover: String? = null
     private var coverInFlight = false
     private var coverFailCount = 0
+    /** 本地歌文件路径（Dart 传）与元数据缓存：只留最近一首，换歌重抽 */
+    private var requestedLocalPath: String? = null
+    private var localMetaPath: String? = null
+    private var localMetaTitle: String? = null
+    private var localMetaArtist: String? = null
+    private var localMetaDurMs = 0L
+    private var localMetaBitmap: Bitmap? = null
+    private val localMetaInFlight = mutableSetOf<String>()
+    /** 文件名尾部数字 ID 段（如 -328566-2000 / _328566） */
+    private val numericTailRegex = Regex("""^(.*?)\s*[-_]\s*(\d+)$""")
+    /** 最近一次 Dart 推送（元数据抽完按原参数重渲染，不等下一次进度推送） */
+    private var lastTitle = ""
+    private var lastArtist = ""
+    private var lastCover: String? = null
+    private var lastPlaying = false
+    private var lastFav = false
+    private var lastPosMs = 0L
+    private var lastDurMs = 0L
+    /** 灵动岛黑区几何缓存（按屏幕尺寸失效，旋转/分屏重算） */
+    private var islandGeomW = -1
+    private var islandGeomH = -1
+    private var islandTopCached = -1
+    private var islandCenterXCached = -1
+    /** 上次钳位时的屏幕尺寸（旋转/分屏变化时顶部吸附位重新贴岛） */
+    private var lastEnsureW = -1
+    private var lastEnsureH = -1
     private var animator: ValueAnimator? = null
     /** 展开前胶囊锚点：收回时原样回位（贴边展开不飘中间） */
     private var anchorX = 0
@@ -152,6 +186,7 @@ object IslandOverlay {
     fun show(
         ctx: Context, title: String, artist: String, cover: String?,
         playing: Boolean, fav: Boolean, posMs: Long, durMs: Long,
+        localPath: String? = null,
     ) {
         if (!isPermission(ctx)) return
         main.post {
@@ -169,7 +204,7 @@ object IslandOverlay {
                     occupied = nowOccupied
                     applyCollapsedForm()
                 }
-                apply(title, artist, cover, playing, fav, posMs, durMs)
+                apply(title, artist, cover, playing, fav, posMs, durMs, localPath)
                 val manager = wm ?: c.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 wm = manager
                 if (!shown) {
@@ -192,12 +227,13 @@ object IslandOverlay {
     fun update(
         ctx: Context, title: String, artist: String, cover: String?,
         playing: Boolean, fav: Boolean, posMs: Long, durMs: Long,
+        localPath: String? = null,
     ) {
         if (!shown) return
         main.post {
             if (shown) {
                 try {
-                    apply(title, artist, cover, playing, fav, posMs, durMs)
+                    apply(title, artist, cover, playing, fav, posMs, durMs, localPath)
                     ensureOnScreen()
                 } catch (_: Exception) {
                 }
@@ -225,6 +261,7 @@ object IslandOverlay {
             expanded = false
             occupied = false
             clearPolls = 0
+            requestedLocalPath = null // 迟到的元数据抽取完成不再重渲染死岛
             collapsedView?.visibility = View.VISIBLE
             circleView?.visibility = View.GONE
             cardView?.visibility = View.GONE
@@ -235,15 +272,21 @@ object IslandOverlay {
     private fun dp(ctx: Context, v: Float): Int =
         (v * ctx.resources.displayMetrics.density).toInt()
 
-    private fun capsuleW(ctx: Context): Int = dp(ctx, 152f)
-    private fun capsuleH(ctx: Context): Int = dp(ctx, 46f)
-    private fun circleD(ctx: Context): Int = dp(ctx, 46f)
+    /** 黑岛宽约 38% 屏宽（xu 发图定版：系统岛变长吸附摄像头） */
+    private fun capsuleW(ctx: Context): Int = (screenW(ctx) * 0.38f).toInt()
+    /** 视觉高 32dp：胶囊与占用圆形同高，与状态栏灵动岛一致 */
+    private fun visualH(ctx: Context): Int = dp(ctx, 32f)
+    /** 收起态窗口高 52dp：视觉贴顶 32dp，下边 20dp 透明区接触摸 */
+    private fun touchH(ctx: Context): Int = dp(ctx, 52f)
+    private fun circleVisualD(ctx: Context): Int = dp(ctx, 32f)
+    /** 圆形窗口宽 40dp：视觉 32dp 居中，两侧各 4dp 透明扩大触摸 */
+    private fun circleTouchW(ctx: Context): Int = dp(ctx, 40f)
     private fun collapsedW(ctx: Context): Int =
-        if (occupied) circleD(ctx) else capsuleW(ctx)
+        if (occupied) circleTouchW(ctx) else capsuleW(ctx)
     private fun cardW(ctx: Context): Int = screenW(ctx) - dp(ctx, 16f)
     private fun cardH(ctx: Context): Int = dp(ctx, 184f)
     private fun curW(ctx: Context): Int = if (expanded) cardW(ctx) else collapsedW(ctx)
-    private fun curH(ctx: Context): Int = if (expanded) cardH(ctx) else capsuleH(ctx)
+    private fun curH(ctx: Context): Int = if (expanded) cardH(ctx) else touchH(ctx)
 
     private fun screenW(ctx: Context): Int {
         val manager = wm
@@ -261,59 +304,135 @@ object IslandOverlay {
         return ctx.resources.displayMetrics.heightPixels
     }
 
-    /** 胶囊顶部吸附位 y：上沿叠进状态栏、下沿露在状态栏下边，触摸摸得到 */
-    private fun topY(ctx: Context): Int =
-        max(0, statusBarHeight(ctx) - dp(ctx, 14f))
+    /**
+     * 灵动岛黑区几何（顶边 y + 中心 x）：优先摄像头挖孔矩形——黑岛与挖孔
+     * 同心、32dp 视觉高居中盖住挖孔，真正贴进黑区融为一体；挖孔不在
+     * 屏幕中部（左上打孔机）或拿不到时，中心回屏幕正中，顶边按状态栏
+     * 高度居中推算并钳在 6~12dp（系统岛顶边距的常见范围）。
+     * 结果按屏幕尺寸缓存，旋转/分屏尺寸变自动重算。
+     */
+    private fun islandGeom(ctx: Context): Pair<Int, Int> {
+        val w = screenW(ctx)
+        val h = screenH(ctx)
+        if (w == islandGeomW && h == islandGeomH && islandTopCached >= 0) {
+            return Pair(islandTopCached, islandCenterXCached)
+        }
+        var centerX = w / 2
+        var centerY: Int? = null
+        var statusH = statusBarHeight(ctx)
+        val manager = wm
+        if (manager != null && Build.VERSION.SDK_INT >= 30) {
+            try {
+                val insets = manager.currentWindowMetrics.windowInsets
+                val statusTop = insets.getInsets(WindowInsets.Type.statusBars()).top
+                if (statusTop > 0) statusH = statusTop
+                val rects: List<Rect> =
+                    insets.displayCutout?.boundingRects ?: emptyList()
+                // 取最靠近屏幕正中、且像顶部挖孔（贴顶边、高宽合理）的矩形
+                val cut = rects
+                    .filter {
+                        !it.isEmpty && it.top <= dp(ctx, 16f) &&
+                            it.height() in 1..dp(ctx, 64f) &&
+                            it.width() in 1..w / 2
+                    }
+                    .minByOrNull { abs(it.centerX() - w / 2) }
+                if (cut != null) {
+                    if (abs(cut.centerX() - w / 2) <= w / 5) {
+                        centerX = cut.centerX()
+                    }
+                    centerY = cut.centerY()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val top = if (centerY != null) {
+            (centerY - visualH(ctx) / 2)
+                .coerceIn(dp(ctx, 4f), dp(ctx, 16f))
+        } else {
+            ((statusH - visualH(ctx)) / 2)
+                .coerceIn(dp(ctx, 6f), dp(ctx, 12f))
+        }
+        islandGeomW = w
+        islandGeomH = h
+        islandTopCached = top
+        islandCenterXCached = centerX
+        return Pair(top, centerX)
+    }
+
+    /** 顶部吸附位 y：视觉黑岛顶边与系统灵动岛一致（窗口透明区在下边） */
+    private fun topY(ctx: Context): Int = islandGeom(ctx).first
+
+    private fun islandCenterX(ctx: Context): Int = islandGeom(ctx).second
 
     private fun minY(ctx: Context): Int = if (expanded) 0 else topY(ctx)
 
     /**
-     * 默认位：吸附到最上边摄像头正中间与灵动岛融为一体（水平居中贴顶）；
-     * 拖过则用记住的位置（v5 起带歌名胶囊坐标）。旧坐标（v3 176dp/v4 88dp）：
-     * 顶部吸附位按新宽度重新居中贴摄像头，贴边位按所在侧换算到新宽度，
-     * 不沿用旧 x（否则胶囊会偏在摄像头一边）。
+     * 默认位：黑岛吸附摄像头与灵动岛融为一体（中心对挖孔、顶边同高）；
+     * 拖过则用记住的位置。v6 起视觉 32dp 贴岛高、宽约 38% 屏宽，旧坐标
+     * （v5 152dp 宽悬状态栏下、更早 176/88dp）一律迁移：顶部吸附位按
+     * 新几何重新贴岛（不沿用旧 y，否则还悬在状态栏下边），贴边位按
+     * 所在侧换算到新宽度。占用态首现同理：顶部直接落占用岛左侧同高，
+     * 贴边按所在侧落圆形位，不拿胶囊坐标硬套圆形。
      */
     private fun defaultPos(ctx: Context): Pair<Int, Int> {
         val prefs = ctx.getSharedPreferences("island_overlay", Context.MODE_PRIVATE)
         val centered = Pair(topCollapsedX(ctx), topY(ctx))
-        if (!prefs.getBoolean("v5", false)) {
-            if (!prefs.getBoolean("v4", false) && !prefs.getBoolean("v3", false)) return centered
-            val oldX = prefs.getInt("x", centered.first)
-            val oldY = prefs.getInt("y", topY(ctx))
-            val migrated = if (oldY <= topY(ctx) + dp(ctx, 24f)) {
+        val hasSaved = prefs.getBoolean("v6", false) ||
+            prefs.getBoolean("v5", false) || prefs.getBoolean("v4", false) ||
+            prefs.getBoolean("v3", false)
+        if (!hasSaved) return centered
+        val savedX = prefs.getInt("x", centered.first)
+        val savedY = prefs.getInt("y", topY(ctx))
+        if (!prefs.getBoolean("v6", false)) {
+            // 旧版顶部吸附 y 在状态栏下边（旧 topY=status-14dp），
+            // 64dp 内都算顶部吸附，迁移到新岛高重新居中
+            val migrated = if (savedY <= dp(ctx, 64f)) {
                 centered
             } else {
-                val oldCenter = oldX + dp(ctx, if (prefs.getBoolean("v4", false)) 88f else 176f) / 2
+                val oldW = when {
+                    prefs.getBoolean("v5", false) -> dp(ctx, 152f)
+                    prefs.getBoolean("v4", false) -> dp(ctx, 88f)
+                    else -> dp(ctx, 176f)
+                }
+                val wasRight = savedX + oldW / 2 > screenW(ctx) / 2
                 Pair(
-                    if (oldCenter < screenW(ctx) / 2) 0
-                    else screenW(ctx) - capsuleW(ctx),
-                    oldY.coerceIn(
-                        topY(ctx), max(topY(ctx), screenH(ctx) - capsuleH(ctx)),
+                    if (wasRight) screenW(ctx) - curW(ctx) else 0,
+                    savedY.coerceIn(
+                        topY(ctx), max(topY(ctx), screenH(ctx) - curH(ctx)),
                     ),
                 )
             }
-            savePos(ctx, migrated.first, migrated.second)
+            if (!occupied) savePos(ctx, migrated.first, migrated.second)
             return migrated
         }
-        val x = prefs.getInt("x", centered.first)
-        val y = prefs.getInt("y", topY(ctx))
+        if (savedY <= topY(ctx) + dp(ctx, 24f)) return centered
+        // 贴边位：按保存时胶囊所在侧落当前形态（占用圆形/胶囊）同侧
+        val wasRight = savedX + capsuleW(ctx) / 2 > screenW(ctx) / 2
         return Pair(
-            x.coerceIn(0, max(0, screenW(ctx) - curW(ctx))),
-            y.coerceIn(minY(ctx), max(minY(ctx), screenH(ctx) - curH(ctx))),
+            if (wasRight) screenW(ctx) - curW(ctx) else 0,
+            savedY.coerceIn(minY(ctx), max(minY(ctx), screenH(ctx) - curH(ctx))),
         )
     }
 
     private fun savePos(ctx: Context, x: Int, y: Int) {
         ctx.getSharedPreferences("island_overlay", Context.MODE_PRIVATE)
-            .edit().putBoolean("v5", true).putInt("x", x).putInt("y", y).apply()
+            .edit().putBoolean("v6", true).putInt("x", x).putInt("y", y).apply()
     }
 
-    /** 顶部收起态 x：无占用胶囊居中吸附摄像头；被占用圆形挪到摄像头左边（照录屏） */
+    /**
+     * 顶部收起态窗口 x：无占用黑岛中心对摄像头挖孔吸附；被占用时
+     * 32dp 圆形与占用岛同高、紧挨其左侧——占用岛（录屏胶囊）约
+     * 180dp 宽居中，圆形视觉右沿 = 岛中心-90dp-6dp 间隙，窗口
+     * 再减左侧 4dp 透明扩大区。不再压左上角时间。
+     */
     private fun topCollapsedX(ctx: Context): Int =
         if (occupied) {
-            max(0, screenW(ctx) / 2 - dp(ctx, 112f) - circleD(ctx) / 2)
+            val visualLeft = islandCenterX(ctx) - dp(ctx, 90f) -
+                circleVisualD(ctx) - dp(ctx, 6f)
+            max(0, visualLeft - (circleTouchW(ctx) - circleVisualD(ctx)) / 2)
         } else {
-            (screenW(ctx) - capsuleW(ctx)) / 2
+            (islandCenterX(ctx) - capsuleW(ctx) / 2)
+                .coerceIn(0, max(0, screenW(ctx) - capsuleW(ctx)))
         }
 
     private fun applyCollapsedForm() {
@@ -524,8 +643,23 @@ object IslandOverlay {
         val p = v.layoutParams as? WindowManager.LayoutParams ?: return
         val w = curW(ctx)
         val h = curH(ctx)
-        val nx = p.x.coerceIn(0, max(0, screenW(ctx) - w))
-        val ny = p.y.coerceIn(minY(ctx), max(minY(ctx), screenH(ctx) - h))
+        val sw = screenW(ctx)
+        val sh = screenH(ctx)
+        val sizeChanged = lastEnsureW > 0 && (sw != lastEnsureW || sh != lastEnsureH)
+        val wasRightEdge = lastEnsureW > 0 &&
+            p.x + p.width >= lastEnsureW - dp(ctx, 2f)
+        lastEnsureW = sw
+        lastEnsureH = sh
+        var nx = p.x.coerceIn(0, max(0, sw - w))
+        var ny = p.y.coerceIn(minY(ctx), max(minY(ctx), sh - h))
+        if (sizeChanged && !expanded && p.y <= dp(ctx, 64f)) {
+            // 旋转/分屏后顶部吸附位按新屏宽重新贴岛（38% 宽随屏宽变），
+            // 不留在旧屏的中心坐标上偏在一边；拖动中尺寸不变不触发
+            nx = topCollapsedX(ctx)
+            ny = topY(ctx)
+        } else if (sizeChanged && !expanded && wasRightEdge) {
+            nx = max(0, sw - w) // 贴右边位旋转后仍贴右边
+        }
         if (p.width != w || p.height != h || p.x != nx || p.y != ny) {
             p.width = w
             p.height = h
@@ -538,7 +672,7 @@ object IslandOverlay {
         }
     }
 
-    /** 点按切换胶囊/大卡片：展开记住胶囊锚点，收回原样回位 */
+    /** 点按收起态展开大卡片（记住锚点）；大卡片点按走 open/按钮/关闭，不再收回 */
     private fun toggleExpanded(ctx: Context) {
         val v = root ?: return
         val p = v.layoutParams as? WindowManager.LayoutParams ?: return
@@ -589,7 +723,16 @@ object IslandOverlay {
                 p.x = topCollapsedX(ctx)
                 p.y = topY(ctx)
             } else {
-                p.x = anchorX.coerceIn(0, max(0, screenW(ctx) - p.width))
+                // 展开期间占用状态可能已变（胶囊↔圆形宽度不同）：
+                // 锚点原在右边就按当前形态宽度贴回右边，不悬在半空
+                val anchorRight = anchorX + capsuleW(ctx) >=
+                    screenW(ctx) - dp(ctx, 2f) ||
+                    anchorX + circleTouchW(ctx) >= screenW(ctx) - dp(ctx, 2f)
+                p.x = if (anchorRight) {
+                    max(0, screenW(ctx) - p.width)
+                } else {
+                    anchorX.coerceIn(0, max(0, screenW(ctx) - p.width))
+                }
                 p.y = anchorY.coerceIn(
                     topY(ctx), max(topY(ctx), screenH(ctx) - p.height),
                 )
@@ -669,21 +812,21 @@ object IslandOverlay {
 
     private fun build(ctx: Context) {
         val d = ctx.resources.displayMetrics.density
-        // ---- 收起态：黑胶囊，左小封面右声波 ----
+        // ---- 收起态：系统岛变长黑岛（视觉 32dp 贴顶），左封面中歌名右声波 ----
         val capsule = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(ctx, 6f), 0, dp(ctx, 8f), 0)
+            setPadding(dp(ctx, 5f), 0, dp(ctx, 10f), 0)
             background = GradientDrawable().apply {
                 setColor(Color.BLACK)
-                cornerRadius = dp(ctx, 23f).toFloat()
+                cornerRadius = dp(ctx, 16f).toFloat()
             }
         }
         val coverBox = FrameLayout(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 26f), dp(ctx, 26f))
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 24f), dp(ctx, 24f))
         }
-        val cCover = roundCover(ctx, dp(ctx, 26f), dp(ctx, 7f).toFloat())
-        val note = fixedText(ctx, 13f, Color.WHITE).apply {
+        val cCover = roundCover(ctx, dp(ctx, 24f), dp(ctx, 8f).toFloat())
+        val note = fixedText(ctx, 12f, Color.WHITE).apply {
             text = "♪"
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
@@ -695,30 +838,37 @@ object IslandOverlay {
         coverBox.addView(note)
         capsule.addView(coverBox)
         val marquee = MarqueeView(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(ctx, 20f), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(ctx, 18f), 1f).apply {
                 marginStart = dp(ctx, 6f)
                 marginEnd = dp(ctx, 4f)
             }
         }
         capsule.addView(marquee)
         val wave = WaveView(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 28f), dp(ctx, 20f))
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 26f), dp(ctx, 18f))
         }
         capsule.addView(wave)
 
-        // ---- 占用避让态：圆形小封面（别的应用占灵动岛时挪到摄像头旁边）----
+        // ---- 占用避让态：32dp 圆形小封面与占用岛同高贴其左侧 ----
+        // 外层是透明触摸窗（40x52dp），视觉圆 32dp 贴顶居中，
+        // 下边/两侧透明区接触摸，不为触摸把圆放低放大
         val circle = FrameLayout(ctx).apply {
             visibility = View.GONE
+        }
+        val circleVisual = FrameLayout(ctx).apply {
             background = GradientDrawable().apply {
                 setColor(Color.BLACK)
                 shape = GradientDrawable.OVAL
             }
+            layoutParams = FrameLayout.LayoutParams(
+                circleVisualD(ctx), circleVisualD(ctx),
+            ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL }
         }
-        val oCover = roundCover(ctx, dp(ctx, 40f), dp(ctx, 20f).toFloat())
-        oCover.layoutParams = FrameLayout.LayoutParams(dp(ctx, 40f), dp(ctx, 40f)).apply {
+        val oCover = roundCover(ctx, dp(ctx, 28f), dp(ctx, 14f).toFloat())
+        oCover.layoutParams = FrameLayout.LayoutParams(dp(ctx, 28f), dp(ctx, 28f)).apply {
             gravity = Gravity.CENTER
         }
-        val oNote = fixedText(ctx, 16f, Color.WHITE).apply {
+        val oNote = fixedText(ctx, 13f, Color.WHITE).apply {
             text = "♪"
             gravity = Gravity.CENTER
             layoutParams = FrameLayout.LayoutParams(
@@ -726,8 +876,9 @@ object IslandOverlay {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
         }
-        circle.addView(oCover)
-        circle.addView(oNote)
+        circleVisual.addView(oCover)
+        circleVisual.addView(oNote)
+        circle.addView(circleVisual)
 
         // ---- 大卡片形态：占满宽度 ----
         val card = LinearLayout(ctx).apply {
@@ -847,12 +998,14 @@ object IslandOverlay {
             isClickable = true
             isFocusable = false
         }
+        // 胶囊视觉只占窗口顶部 32dp 贴岛高，下边透明区（窗口 52dp）
+        // 露在状态栏下接点按/拖动；圆形外层同理透明满窗、视觉贴顶
         panel.addView(
             capsule,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
+                visualH(ctx),
+            ).apply { gravity = Gravity.TOP },
         )
         panel.addView(
             circle,
@@ -927,17 +1080,22 @@ object IslandOverlay {
                         snap(ctx)
                     } else if (e.actionMasked == MotionEvent.ACTION_UP) {
                         val action = if (expanded) hitAction(e.rawX, e.rawY) else null
-                        if (action != null) {
-                            if (action == "open") {
+                        when {
+                            // 大卡片非按钮区/底排应用图标：打开应用进正在
+                            // 播放页（xu 2026-12-18 定，不再点卡片收回岛）；
+                            // Dart 收到 open 回前台时推播放页，原生拉起
+                            // 应用并收岛（回前台本就要收）
+                            expanded && (action == null || action == "open") -> {
+                                actionHandler?.invoke("open")
                                 openApp(ctx)
-                            } else if (action == "close") {
+                                hide()
+                            }
+                            action == "close" -> {
                                 actionHandler?.invoke(action)
                                 hide()
-                            } else {
-                                actionHandler?.invoke(action)
                             }
-                        } else {
-                            toggleExpanded(ctx)
+                            action != null -> actionHandler?.invoke(action)
+                            else -> toggleExpanded(ctx)
                         }
                     }
                     true
@@ -1007,12 +1165,40 @@ object IslandOverlay {
     private fun apply(
         title: String, artist: String, cover: String?,
         playing: Boolean, fav: Boolean, posMs: Long, durMs: Long,
+        localPath: String? = null,
     ) {
+        lastTitle = title
+        lastArtist = artist
+        lastCover = cover
+        lastPlaying = playing
+        lastFav = fav
+        lastPosMs = posMs
+        lastDurMs = durMs
         this.playing = playing
+        // 本地歌：元数据真歌名/歌手/时长优先，抽取未完先用文件名
+        // 清洗兜底（不显「歌名-歌手-数字ID」文件名样子、总时长不挂 00:00）
+        val lp = localPath?.takeIf { it.isNotBlank() }
+        requestedLocalPath = lp
+        var dispTitle = title
+        var dispArtist = artist
+        var dispDurMs = durMs
+        if (lp != null) {
+            val (cleanTitle, cleanArtist) = cleanLocalName(lp)
+            if (localMetaPath == lp) {
+                dispTitle = localMetaTitle?.takeIf { it.isNotBlank() } ?: cleanTitle
+                dispArtist = localMetaArtist?.takeIf { it.isNotBlank() }
+                    ?: cleanArtist.ifBlank { artist }
+                if (dispDurMs <= 0) dispDurMs = localMetaDurMs
+            } else {
+                dispTitle = cleanTitle
+                dispArtist = cleanArtist.ifBlank { artist }
+                extractLocalMeta(lp)
+            }
+        }
         this.posMs = posMs
-        this.durMs = durMs
-        titleView?.text = title
-        artistView?.text = artist
+        this.durMs = dispDurMs
+        titleView?.text = dispTitle
+        artistView?.text = dispArtist
         playBtn?.text = if (playing) "❚❚" else "▶"
         favBtn?.text = if (fav) "♥" else "♡"
         favBtn?.setTextColor(
@@ -1020,18 +1206,39 @@ object IslandOverlay {
         )
         waveView?.playing = playing
         waveView?.invalidate()
-        marqueeView?.setSong(title, artist)
+        marqueeView?.setSong(dispTitle, dispArtist)
         renderProgress()
+        // 本地内嵌封面就绪：胶囊/圆形/大卡三形态同步同一张
+        if (lp != null && localMetaPath == lp && localMetaBitmap != null) {
+            val key = "localmeta:$lp"
+            if (loadedCover != key) {
+                requestedCover = key
+                loadedCover = key
+                coverFailCount = 0
+                main.removeCallbacks(coverRetry)
+                capsuleCover?.setImageBitmap(localMetaBitmap)
+                circleCover?.setImageBitmap(localMetaBitmap)
+                cardCover?.setImageBitmap(localMetaBitmap)
+                capsuleNote?.visibility = View.GONE
+                circleNote?.visibility = View.GONE
+            }
+            return
+        }
         if (cover.isNullOrEmpty()) {
-            requestedCover = null
-            loadedCover = null
-            coverFailCount = 0
-            main.removeCallbacks(coverRetry)
-            capsuleCover?.setImageDrawable(null)
-            circleCover?.setImageDrawable(null)
-            cardCover?.setImageDrawable(null)
-            capsuleNote?.visibility = View.VISIBLE
-            circleNote?.visibility = View.VISIBLE
+            // 本地元数据抽取中/无内嵌封面：占位键防每秒推送反复清图，
+            // 换歌（键变）才清旧封面显 ♪
+            val pendingKey = if (lp != null) "localmeta:$lp" else null
+            if (requestedCover != pendingKey) {
+                requestedCover = pendingKey
+                loadedCover = null
+                coverFailCount = 0
+                main.removeCallbacks(coverRetry)
+                capsuleCover?.setImageDrawable(null)
+                circleCover?.setImageDrawable(null)
+                cardCover?.setImageDrawable(null)
+                capsuleNote?.visibility = View.VISIBLE
+                circleNote?.visibility = View.VISIBLE
+            }
             return
         }
         if (cover == loadedCover) return
@@ -1050,7 +1257,153 @@ object IslandOverlay {
         loadCover(cover)
     }
 
+    /**
+     * 本地文件元数据抽取（后台单线程，与封面下载共用 pool）：
+     * 内嵌封面 embeddedPicture + 标题/歌手/时长。只缓存最近一首，
+     * 同路径不重复抽；抽完若还是当前歌按最近推送重渲染三形态。
+     * 文件不存在/格式不支持/无标签时缓存空结果，文件名兜底接管，
+     * 不每秒重试抽同一首。
+     */
+    private fun extractLocalMeta(path: String) {
+        if (localMetaPath == path || !localMetaInFlight.add(path)) return
+        pool.execute {
+            var metaTitle: String? = null
+            var metaArtist: String? = null
+            var metaDurMs = 0L
+            var bmp: Bitmap? = null
+            var retriever: MediaMetadataRetriever? = null
+            try {
+                if (File(path).exists()) {
+                    retriever = MediaMetadataRetriever()
+                    retriever.setDataSource(path)
+                    metaTitle = retriever
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                        ?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { cleanMetaTitle(it) }
+                    metaArtist = (
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_ARTIST,
+                        ) ?: retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST,
+                        )
+                        )?.trim()?.takeIf { it.isNotEmpty() }
+                    metaDurMs = retriever
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    val pic = retriever.embeddedPicture
+                    if (pic != null) {
+                        val raw = BitmapFactory.decodeByteArray(pic, 0, pic.size)
+                        if (raw != null) {
+                            val maxDim = max(raw.width, raw.height)
+                            bmp = if (maxDim > 256) {
+                                Bitmap.createScaledBitmap(
+                                    raw,
+                                    max(1, raw.width * 256 / maxDim),
+                                    max(1, raw.height * 256 / maxDim),
+                                    true,
+                                )
+                            } else {
+                                raw
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    retriever?.release()
+                } catch (_: Exception) {
+                }
+            }
+            val resultTitle = metaTitle
+            val resultArtist = metaArtist
+            val resultDurMs = metaDurMs
+            val resultBmp = bmp
+            main.post {
+                localMetaInFlight.remove(path)
+                localMetaPath = path
+                localMetaTitle = resultTitle
+                localMetaArtist = resultArtist
+                localMetaDurMs = resultDurMs
+                localMetaBitmap = resultBmp
+                if (shown && requestedLocalPath == path) {
+                    apply(
+                        lastTitle, lastArtist, lastCover, lastPlaying,
+                        lastFav, this.posMs, lastDurMs, path,
+                    )
+                }
+            }
+        }
+    }
+
+    /** 元数据标题清洗：下划线转空格、剥尾部数字 ID 段、压多余空格 */
+    private fun cleanMetaTitle(raw: String): String? =
+        stripNumericTails(raw.replace('_', ' '))
+            .replace(Regex("\\s+"), " ").trim()
+            .takeIf { it.isNotEmpty() }
+
+    /**
+     * 剥尾部 -数字ID 段（可多段）：如「一生不变-李克勤-328566-2000」
+     * →「一生不变-李克勤」。剩余部分还含分隔符或数字段够长（≥4 位，
+     * 像年份/ID）才剥，避免把「歌名-01」这类曲目号误剥成光歌名。
+     */
+    private fun stripNumericTails(name: String): String {
+        var s = name.trim()
+        while (true) {
+            val m = numericTailRegex.matchEntire(s) ?: break
+            val head = m.groupValues[1].trim()
+            val digits = m.groupValues[2]
+            if (head.isEmpty()) break
+            if (!head.contains('-') && !head.contains('_') &&
+                digits.length < 4
+            ) {
+                break
+            }
+            s = head
+        }
+        return s
+    }
+
+    /**
+     * 本地文件名兜底清洗 → (歌名, 歌手)：剥目录/扩展名、剥尾部数字
+     * ID 段、下划线转空格。带空格分隔「歌手 - 歌名」按既有本地登记
+     * 约定拆；无空格「歌名-歌手」按最后一个 - 拆（后段为歌手）。
+     * 拆不出歌手时歌手为空，调用方回落 Dart 侧 artist。
+     */
+    private fun cleanLocalName(path: String): Pair<String, String> {
+        var name = path.substringAfterLast('/').substringAfterLast('\\')
+        val dot = name.lastIndexOf('.')
+        if (dot > 0) name = name.substring(0, dot)
+        name = stripNumericTails(name)
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ").trim()
+        name = stripNumericTails(name)
+        if (name.isEmpty()) return Pair("未知曲目", "")
+        val spaced = name.indexOf(" - ")
+        if (spaced > 0) {
+            val artist = name.substring(0, spaced).trim()
+            val title = name.substring(spaced + 3).trim()
+            if (artist.isNotEmpty() && title.isNotEmpty()) {
+                return Pair(title, artist)
+            }
+        }
+        val last = name.lastIndexOf('-')
+        if (last > 0 && last < name.length - 1) {
+            val title = name.substring(0, last).trim()
+            val artist = name.substring(last + 1).trim()
+            // 尾段纯数字是曲目号/ID 残段，不是歌手，不拆
+            if (title.isNotEmpty() && artist.isNotEmpty() &&
+                !artist.all { it.isDigit() }
+            ) {
+                return Pair(title, artist)
+            }
+        }
+        return Pair(name, "")
+    }
+
     private fun loadCover(cover: String) {
+        // localmeta: 是本地内嵌封面占位键，不是可下载/可读的封面地址
+        if (cover.startsWith("localmeta:")) return
         if (coverInFlight || cover == loadedCover) return
         val c = appCtx ?: return
         coverInFlight = true
@@ -1161,7 +1514,7 @@ object IslandOverlay {
         var playing: Boolean = false
         private var phase = 0f
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2EE6A8")
+            color = Color.parseColor("#2E9BFF")
             style = Paint.Style.FILL
         }
 

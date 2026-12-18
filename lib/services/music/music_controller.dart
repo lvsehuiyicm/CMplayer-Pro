@@ -32,6 +32,7 @@ import 'package:ds_player/services/t4/t4_client.dart';
 import 'package:ds_player/services/infra/app_shutdown.dart';
 import 'package:ds_player/services/media/traffic_stat.dart';
 import 'package:ds_player/utils/json_utils.dart';
+import 'package:ds_player/utils/local_path.dart';
 import 'package:ds_player/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart' show IconData, Icons;
@@ -273,7 +274,7 @@ class MusicController extends GetxService {
       Pref.musicRepeatMode = PlayRepeatMode.sequence.index;
     }
     widgetForm.value = _loadWidgetForm();
-    // 后台灵动岛大卡片控制（prev/play/next/fav）接现有播放器/我喜欢
+    // 后台灵动岛大卡片控制（prev/play/next/fav/open/close）接现有播放器/我喜欢
     IslandOverlay.ensureActionHandler();
     IslandOverlay.onAction = (action) {
       switch (action) {
@@ -285,6 +286,16 @@ class MusicController extends GetxService {
           unawaited(playNext());
         case 'fav':
           unawaited(toggleFav().then((_) => updateIslandOverlay()));
+        case 'open':
+          // 点大卡片非按钮区/应用图标（xu 2026-12-18 定）：打开应用
+          // 进正在播放页。原生已拉起应用；动作先到（还在后台）记
+          // 待办、回前台 syncIslandOverlay 时推页，动作后到（已回
+          // 前台）直接推，避免后台导航竞态丢页
+          if (_islandBackgrounded) {
+            _islandOpenPlayerPending = true;
+          } else {
+            openPlayerPage();
+          }
         case 'close':
           // 大卡片右上角关闭（xu 2026-12-17 纠正）：就是退出应用——
           // 停音乐、收岛、走 AppShutdown 清算后退出，不是只收岛
@@ -1491,6 +1502,9 @@ class MusicController extends GetxService {
   /// 曲目/播放态变化走 [updateIslandOverlay]。
   bool _islandBackgrounded = false;
 
+  /// 点大卡片进播放页待办（动作在后台先到、回前台再推页，见 onAction open）
+  bool _islandOpenPlayerPending = false;
+
   /// 暂停自动关闭（xu 2026-12-17 定）：音乐暂停超过一分钟灵动岛自动关闭，
   /// 恢复播放重新出。[_islandPausedSince] 记暂停起点（前台暂停也计），
   /// [_islandPauseTimer] 只在后台挂（到点收岛）；进度推送每秒进来不重置计时。
@@ -1509,6 +1523,7 @@ class MusicController extends GetxService {
   Future<void> _exitFromIsland() async {
     if (_islandExiting) return;
     _islandExiting = true;
+    _islandOpenPlayerPending = false;
     try {
       _islandPauseTimer?.cancel();
       _islandPauseTimer = null;
@@ -1531,6 +1546,10 @@ class MusicController extends GetxService {
       _islandPauseTimer?.cancel();
       _islandPauseTimer = null;
       IslandOverlay.hide();
+      if (_islandOpenPlayerPending) {
+        _islandOpenPlayerPending = false;
+        openPlayerPage(); // 点大卡片回前台：直达正在播放页
+      }
       return;
     }
     _presentIsland();
@@ -1607,11 +1626,26 @@ class MusicController extends GetxService {
       title: current?.title ?? '音乐播放中',
       artist: current?.artist ?? '',
       cover: current?.cover,
+      localPath: _islandLocalPath(current),
       playing: isPlaying,
       fav: isCurrentFav,
       posMs: positionMs.value,
       durMs: durationMs.value,
     );
+  }
+
+  /// 本地轨文件路径给原生岛抽元数据（内嵌封面/真歌名歌手/真时长）：
+  /// file:// 必须解码回真路径（本地登记 url 是 Uri.file 编码形态，
+  /// 中文/空格百分号编码，原样剥头原生打不开文件），裸路径原样；
+  /// 在线轨恒 null。解码异常回落剥头形态，原生侧文件名兜底清洗。
+  String? _islandLocalPath(MusicTrack? track) {
+    if (track == null || !track.isLocal) return null;
+    if (!track.url.startsWith('file://')) return track.url;
+    try {
+      return Uri.parse(track.url).toFilePath();
+    } catch (_) {
+      return localFilePathOf(track.url);
+    }
   }
 
   // ============ 发布与封面 ============
