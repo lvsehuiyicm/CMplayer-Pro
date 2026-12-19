@@ -224,8 +224,18 @@ class MusicController extends GetxService {
   MusicTrack? get current => _q.current;
   bool get isPlaying => playState.value == MusicPlayState.playing;
 
-  /// 收藏判定链（设计 §六）：当前轨为已解析音频直链 → 收藏可用
-  bool get canFavorite => current?.canFavorite ?? false;
+  /// 收藏判定链（设计 §六）：已解析音频直链可收藏；恢复态占位轨
+  /// 带再解析素材（洛雪/影视/书源）同样可收藏——收藏盒存素材、
+  /// 播放时转占位重解析，不因还没点播放就把收藏心置灰
+  bool get canFavorite {
+    final t = current;
+    if (t == null || t.dead || t.isLocal) return false;
+    if (t.canFavorite) return true;
+    return t.pending != null &&
+        (t.lxInfo != null ||
+            ((t.resolveUrl?.isNotEmpty ?? false) &&
+                ((t.siteApi?.isNotEmpty ?? false) || t.siteKey == 'legado')));
+  }
 
   /// 当前轨是否已收藏（Obx 内读取 favorites 注册依赖）
   bool get isCurrentFav {
@@ -425,10 +435,31 @@ class MusicController extends GetxService {
           durationMs.value > 0 ? pos.clamp(0, durationMs.value) : pos;
       _pauseIntent = true;
       playState.value = MusicPlayState.paused;
+      // 归一化落盘：恢复队列只是原队列的窗口（超 500 首时磁盘
+      // start>0、进度存的是原队列绝对下标），内存队列已是窗口本身。
+      // 不归一化的话恢复后切播放方式重存队列（start 变 0）而进度
+      // 仍是绝对下标，杀进程重进下标夹到窗口尾、恢复到错歌；
+      // 拖进度同理靠巧合重存才对。恢复完立刻按窗口口径重存一对。
+      _snapshotStart = 0;
+      _snapshotLength = tracks.length;
+      _snapshotSuppressed = false;
+      _saveQueueSnapshot();
+      _saveProgressSnapshot();
+      // 歌词恢复显示：快照没存上词时不等点播放，恢复即后台补词
+      final cur = tracks[idx];
+      if (cur.lrc.isEmpty) unawaited(_backfillLyric(cur));
     } catch (_) {
       // 快照损坏不挡启动，清掉下次不再读
       _clearPlaybackSnapshot();
     }
+  }
+
+  /// 双击退出退后台、马上重开（进程没死）：AppShutdown 清算已清
+  /// 队列留快照，回前台复活时重新恢复正在播放，底部条回来；
+  /// 队列还在（普通退后台）不动。冷启动走 onInit 同一恢复。
+  void restoreAfterRevive() {
+    if (queue.isNotEmpty) return;
+    _restorePlaybackSnapshot();
   }
 
   MusicCore get _ensureCore => _core ??= MusicCore.create();
@@ -1304,6 +1335,14 @@ class MusicController extends GetxService {
     if (queue.isEmpty) return;
     cancelPlayIntent();
     _pauseIntent = false;
+    // 定时停播清过快照后自己点播放接着听同一首：裸 play 不走
+    // _startCurrent，抑制标记不解除的话进度永不落盘、退出再进
+    // 播放条没了。真起播即解除并把队列/进度存回去。
+    if (_snapshotSuppressed) {
+      _snapshotSuppressed = false;
+      _saveQueueSnapshot();
+      _saveProgressSnapshot();
+    }
     if (_core == null) {
       // 退出重进恢复态：引擎还没建，点播放从快照位置装载续播
       await _startCurrent(
@@ -1575,6 +1614,7 @@ class MusicController extends GetxService {
     Pref.musicRepeatMode = m.index;
     Pref.musicShuffle = shuffleOn;
     _saveQueueSnapshot(); // 随机序变更同步快照，恢复不重洗
+    _saveProgressSnapshot(); // 队列/进度成对落盘，窗口口径不串位
     if (remind) {
       // 只显示四字方式名（xu 2026-12-15：去掉「播放方式：」）
       modeToastText.value = modeTitle;
@@ -1613,7 +1653,7 @@ class MusicController extends GetxService {
   /// 收藏/取消当前曲（返回 true=已收藏点亮）。置灰轨不可收（判定链 §六）
   Future<bool> toggleFav() async {
     final t = current;
-    if (t == null || !t.canFavorite) {
+    if (t == null || !canFavorite) {
       SmartDialog.showToast('仅音频直链可收藏到我的音乐');
       return false;
     }
@@ -1637,6 +1677,13 @@ class MusicController extends GetxService {
         playState.value != MusicPlayState.idle) {
       _saveQueueSnapshot();
       _saveProgressSnapshot();
+    } else if (keepSnapshot &&
+        !_islandExiting &&
+        queue.isEmpty &&
+        !_snapshotSuppressed &&
+        Pref.musicPlaybackQueue != null) {
+      // 上一次退出清算已清队列、快照留着，这次退出队列仍空：
+      // 保留已有快照，不许二次退出把恢复机会清掉
     } else {
       _clearPlaybackSnapshot();
     }

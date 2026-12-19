@@ -59,6 +59,10 @@ abstract final class AppShutdown {
   static void _revive() {
     if (!_started) return;
     _started = false;
+    // 音乐正在播放恢复：清算清了队列留快照，回前台把底部条恢复回来
+    if (Get.isRegistered<MusicController>()) {
+      MusicController.to.restoreAfterRevive();
+    }
     reviveNodeEngine();
     unawaited(LocalGateway.instance.start());
     debugPrint('[shutdown] 回前台复活：清算链/Node/网关已重置');
