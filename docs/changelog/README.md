@@ -21,6 +21,7 @@
 
 | 版本 | 日期 | 一句话主题 | 依据锚点 |
 |---|---|---|---|
+| [v0.0.79](v0.0.79.md) | 2026-12-19 | **CMplayer Pro 恢复播放全部修好** | Pro 分支；产物 `cmplayer-pro-0.0.79-arm64.apk` |
 | [v0.0.78](v0.0.78.md) | 2026-12-18 | **CMplayer Pro 退出重进恢复正在播放** | Pro 分支；产物 `cmplayer-pro-0.0.78-arm64.apk` |
 | [v0.0.77](v0.0.77.md) | 2026-12-18 | **CMplayer Pro 音乐推荐页平台按钮去色** | Pro 分支；产物 `cmplayer-pro-0.0.77-arm64.apk` |
 | [v0.0.76](v0.0.76.md) | 2026-12-18 | **CMplayer Pro 灵动岛胶囊下移状态栏下点本身展开** | Pro 分支；产物 `cmplayer-pro-0.0.76-arm64.apk` |

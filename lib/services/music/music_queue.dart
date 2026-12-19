@@ -50,6 +50,22 @@ class MusicQueue {
     if (shuffle) _reshuffle();
   }
 
+  /// 随机序快照（正在播放恢复保留顺序用，只读副本）
+  List<int> get order => List.unmodifiable(_order);
+
+  /// 恢复随机序：按保存顺序排，缺失下标按原序补尾、越界/重复丢弃，
+  /// 当前曲位置原样保留，下一首与退出前一致
+  void restoreOrder(List<int> saved) {
+    final seen = <int>{};
+    final order = <int>[
+      for (final i in saved)
+        if (i >= 0 && i < tracks.length && seen.add(i)) i,
+      for (var i = 0; i < tracks.length; i++)
+        if (seen.add(i)) i,
+    ];
+    _order = order;
+  }
+
   MusicTrack? get current =>
       tracks.isEmpty ? null : tracks[index.clamp(0, tracks.length - 1)];
 
@@ -69,11 +85,6 @@ class MusicQueue {
   void _reshuffle() {
     final order = List<int>.generate(tracks.length, (i) => i)..shuffle(random);
     // 当前曲目提到随机序首位：随机后不跳走，从当前继续
-    if (tracks.isNotEmpty) {
-      order
-        ..remove(index)
-        ..insert(0, index);
-    }
     _order = order;
   }
 

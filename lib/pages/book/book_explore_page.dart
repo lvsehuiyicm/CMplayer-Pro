@@ -344,7 +344,7 @@ class _BookExplorePageState extends State<BookExplorePage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
           child: Text(
-            '书源包（点哪个看哪个）',
+            '书源包',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w600,

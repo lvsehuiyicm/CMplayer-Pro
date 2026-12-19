@@ -26,6 +26,8 @@ class MusicMiniBar extends StatelessWidget {
       if (track == null || state == MusicPlayState.stopped) {
         return const SizedBox.shrink();
       }
+      final posMs = c.positionMs.value;
+      final durMs = c.durationMs.value;
       final playing = state == MusicPlayState.playing;
       final buffering =
           state == MusicPlayState.buffering || c.resolving.value;
@@ -86,6 +88,19 @@ class MusicMiniBar extends StatelessWidget {
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
                             color: AppColors.text1,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        // 进度条（0.0.79 补：恢复/播放时看得到播到哪里）
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: durMs > 0
+                                ? (posMs / durMs).clamp(0.0, 1.0)
+                                : 0,
+                            minHeight: 3,
+                            backgroundColor: AppColors.bgHover,
+                            color: AppColors.primary,
                           ),
                         ),
                         const SizedBox(height: 2),

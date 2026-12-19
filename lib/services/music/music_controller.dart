@@ -323,8 +323,15 @@ class MusicController extends GetxService {
   // 队列变更落队列快照，进度随 _publishProgress 每秒节流落盘；
   // 重进恢复为暂停态显示当前歌/进度，不自动出声，点播放从原位置续。
 
+  int _snapshotStart = 0;
+  int _snapshotLength = 0;
+
+  /// 快照已因播完/定时/关闭清除：迟到进度发布/退出清算不许再存回去，
+  /// 下次真起播（_startCurrent）解除
+  bool _snapshotSuppressed = false;
+
   void _saveQueueSnapshot() {
-    if (queue.isEmpty) return;
+    if (queue.isEmpty || _snapshotSuppressed) return;
     // 超长队列只存当前歌前后窗口，防整季/整库 JSON 撑爆设置盒
     var start = 0;
     var tracks = queue.toList();
@@ -332,14 +339,27 @@ class MusicController extends GetxService {
       start = (index.value - 100).clamp(0, tracks.length - 500);
       tracks = tracks.sublist(start, start + 500);
     }
+    _snapshotStart = start;
+    _snapshotLength = tracks.length;
     Pref.musicPlaybackQueue = JsonUtils.encode({
       'start': start,
       'tracks': [for (final tr in tracks) tr.toJson()],
+      // 随机序随队列存（相对窗口下标）：退出重进不重新洗牌
+      'order': [
+        for (final i in _q.order)
+          if (i >= start && i < start + tracks.length) i - start,
+      ],
     });
   }
 
   void _saveProgressSnapshot() {
-    if (queue.isEmpty || index.value < 0) return;
+    if (queue.isEmpty || index.value < 0 || _snapshotSuppressed) return;
+    // 当前歌走出已存窗口（超 500 首连播）先重存队列窗口，
+    // 否则恢复时下标夹回窗口尾、恢复到错歌
+    if (index.value < _snapshotStart ||
+        index.value >= _snapshotStart + _snapshotLength) {
+      _saveQueueSnapshot();
+    }
     Pref.musicPlaybackProgress = JsonUtils.encode({
       'index': index.value,
       'positionMs': positionMs.value,
@@ -348,6 +368,9 @@ class MusicController extends GetxService {
   }
 
   void _clearPlaybackSnapshot() {
+    _snapshotSuppressed = true;
+    _snapshotStart = 0;
+    _snapshotLength = 0;
     Pref.musicPlaybackQueue = null;
     Pref.musicPlaybackProgress = null;
   }
@@ -361,12 +384,12 @@ class MusicController extends GetxService {
       final rawTracks = q['tracks'];
       if (rawTracks is! List || rawTracks.isEmpty) return;
       final start = (q['start'] as num?)?.toInt() ?? 0;
+      // 不滤空标题轨：滤掉会让后面下标整体移位、恢复到错歌
       final tracks = <MusicTrack>[
         for (final e in rawTracks)
-          if (e is Map)
-            MusicTrack.fromJson(e).asPendingIfResolvable(),
-      ].where((tr) => tr.title.isNotEmpty).toList();
-      if (tracks.isEmpty) return;
+          if (e is Map) MusicTrack.fromJson(e).asPendingIfResolvable(),
+      ];
+      if (tracks.isEmpty || tracks.every((tr) => tr.title.isEmpty)) return;
       var idx = 0;
       var pos = 0;
       var dur = 0;
@@ -380,8 +403,21 @@ class MusicController extends GetxService {
         }
       }
       idx = idx.clamp(0, tracks.length - 1);
-      _q = MusicQueue(mode: mode.value, shuffle: shuffle.value)
+      _snapshotStart = start;
+      _snapshotLength = tracks.length;
+      // 先关随机建队防 replaceAll 重洗，再按快照恢复随机序
+      _q = MusicQueue(mode: mode.value)
         ..replaceAll(tracks, startIndex: idx);
+      _q.shuffle = shuffle.value;
+      final rawOrder = q['order'];
+      if (shuffle.value && rawOrder is List) {
+        _q.restoreOrder([
+          for (final e in rawOrder)
+            if (e is num) e.toInt(),
+        ]);
+      } else if (shuffle.value) {
+        _q.restoreOrder(const []);
+      }
       queue.assignAll(tracks);
       index.value = idx;
       durationMs.value = dur > 0 ? dur : tracks[idx].durationMs;
@@ -616,6 +652,8 @@ class MusicController extends GetxService {
     _engineReady = false; // 新一轮起播开始，错误事件通道失能（见字段注释）
     _engineTrackId = '';
     index.value = _q.index;
+    _snapshotSuppressed = false;
+    _saveQueueSnapshot();
     resolving.value = track.pending != null;
     positionMs.value = resumePos?.inMilliseconds ?? 0;
     durationMs.value = track.durationMs;
@@ -1210,12 +1248,24 @@ class MusicController extends GetxService {
     // 位置起播新轨会 seek 超尾立即再触发 completed 连播——清零从头播
     positionMs.value = 0;
     _publishProgress(force: true);
+    // 播完/熔断停止清快照：退出再进播放条不复活（发布后清，
+    // 防 _publishProgress 把进度快照又存回去）
+    _clearPlaybackSnapshot();
     SmartDialog.showToast(reason);
   }
 
   // ============ 对外控制（UI/系统会话/自动化共用）============
 
   Future<void> playPause() async {
+    // 恢复态（引擎未建、队列在、暂停显示）：点播放直接装载续播。
+    // 旧逻辑落进下方装载期意图分支，只翻暂停意图变缓冲、永远不起播
+    // （底部条/播放页/小圆钮/灵动岛四入口同走此处，一并接通）
+    if (_core == null &&
+        queue.isNotEmpty &&
+        playState.value == MusicPlayState.paused) {
+      await resumeFromSystem();
+      return;
+    }
     if (resolving.value ||
         (!_engineReady &&
             queue.isNotEmpty &&
@@ -1264,7 +1314,8 @@ class MusicController extends GetxService {
       // 解析/装载期只清暂停意图，装载完成自会起播；
       // 此刻裸 play 会把旧轨顶出声
       if (playState.value != MusicPlayState.stopped &&
-          playState.value != MusicPlayState.idle) {
+          playState.value != MusicPlayState.idle &&
+        Pref.musicPlaybackQueue != null) {
         playState.value = MusicPlayState.buffering;
         _publishProgress(force: true);
         return;
@@ -1459,6 +1510,7 @@ class MusicController extends GetxService {
   Future<void> _sleepStop() async {
     if (playState.value != MusicPlayState.playing &&
         playState.value != MusicPlayState.buffering) {
+      _clearPlaybackSnapshot();
       SmartDialog.showToast('定时关闭：已停止播放');
       return;
     }
@@ -1470,6 +1522,8 @@ class MusicController extends GetxService {
       await Future<void>.delayed(const Duration(milliseconds: 300));
     }
     await pause();
+    // 定时播完清快照：退出再进播放条不复活（pause 发布后清）
+    _clearPlaybackSnapshot();
     SmartDialog.showToast('定时关闭：已停止播放');
   }
 
@@ -1520,6 +1574,7 @@ class MusicController extends GetxService {
     _q.setShuffle(shuffleOn);
     Pref.musicRepeatMode = m.index;
     Pref.musicShuffle = shuffleOn;
+    _saveQueueSnapshot(); // 随机序变更同步快照，恢复不重洗
     if (remind) {
       // 只显示四字方式名（xu 2026-12-15：去掉「播放方式：」）
       modeToastText.value = modeTitle;
@@ -1574,8 +1629,12 @@ class MusicController extends GetxService {
   /// 进程拉住不退（实测连按返回退出 app 后音乐仍在播、通知残留），各组件
   /// 必须随主体显式销毁；下次起播 _ensureCore 重建引擎，无副作用
   Future<void> stopAndClear({bool keepSnapshot = false}) async {
-    // 退出应用（AppShutdown）保留快照重进恢复；手动关闭/清空才清
-    if (keepSnapshot) {
+    // 退出应用（AppShutdown）保留快照重进恢复；手动关闭/清空才清。
+    // 已播完/定时停/灵动岛关闭退出不清算保留，重进不复活
+    if (keepSnapshot &&
+        !_islandExiting &&
+        playState.value != MusicPlayState.stopped &&
+        playState.value != MusicPlayState.idle) {
       _saveQueueSnapshot();
       _saveProgressSnapshot();
     } else {
@@ -1646,6 +1705,7 @@ class MusicController extends GetxService {
       _islandPauseTimer?.cancel();
       _islandPauseTimer = null;
       IslandOverlay.hide();
+      _clearPlaybackSnapshot(); // 关闭退出按关闭音乐处理，重进不恢复
       await AppShutdown.run();
       await SystemNavigator.pop();
       AppShutdown.armReviveOnResume();
